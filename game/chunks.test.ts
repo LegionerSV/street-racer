@@ -341,6 +341,36 @@ describe('Подготовка кварталов', () => {
     expect(unfinished.structures.indices).toHaveLength(0);
     expect(closed.structures.indices.length).toBeGreaterThan(0);
   });
+  it.each([
+    { fromGate: true, toGate: false, gateZ: [20], top: 1.3 },
+    { fromGate: false, toGate: true, gateZ: [22], top: 2.3 },
+    { fromGate: true, toGate: true, gateZ: [20, 22], top: 2.3 },
+  ])('на крутом проезде рисует ворота в размеченных концах $gateZ', ({ fromGate, toGate, gateZ, top }) => {
+    // Arrange
+    const a = { x: 100, y: 0, z: 20, id: 1, signal: false, gate: fromGate };
+    const b = { x: 100, y: 1, z: 22, id: 2, signal: false, gate: toGate };
+    const middle = { x: 100, y: .5, z: 21 };
+    const world = {
+      center: { lat: 0, lon: 0 }, nodes: [b, a], restrictions: [],
+      edges: [{
+        id: 0, stableId: '1/1/2/0', way: 1, from: 1, to: 2, length: 2, width: 4, lanes: 1, speed: 5,
+        name: 'Служебный проезд', bridge: false, tunnel: false, layer: 0, points: [a, middle, b],
+        blocked: true, blockedReasons: ['grade'],
+      }],
+      buildings: [], areas: [], trees: [], routes: [], warnings: [], spawnEdge: null, drivingSide: 'right',
+      elevation: { width: 2, size: 5600, values: new Float32Array(4) },
+    } as World;
+
+    // Act
+    const structures = buildChunk(world, '0,0', 0).structures;
+
+    // Assert
+    expect(structures.indices).toHaveLength(78 * gateZ.length);
+    const centers = structures.positions.filter((_value, i) => i % 3 === 2).map(Math.round);
+    expect([...new Set(centers)].sort()).toEqual(gateZ);
+    expect(Math.max(...structures.positions.filter((_value, i) => i % 3 === 1))).toBeCloseTo(top);
+    expect(structures.colors?.filter((_value, i) => i % 4 === 0).every(red => red === .26)).toBe(true);
+  });
   it('не оставляет тротуарный отступ на стороне без тротуара', () => {
     // Arrange
     const edge = {

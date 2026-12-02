@@ -364,12 +364,25 @@ export function roadCrossings(edges: Edge[]): RoadCrossing[] {
           if (
             upper.edge.bridge &&
             !lower.edge.bridge &&
+            !lower.edge.tunnel &&
             Math.abs(upperPoint.y - lowerPoint.y) < 1.5
           ) {
+            const parallel = Math.abs(((upper.b.x - upper.a.x) * dx + (upper.b.z - upper.a.z) * dz) / length) > 0.985;
+            const neighbourExit = parallel && distance2(upperPoint, lowerPoint) > 2 &&
+              distanceToEnd(upper.edge, upperPoint) < 12 && distanceToEnd(lower.edge, lowerPoint) < 16 &&
+              [lower.edge.from, lower.edge.to].some((node) =>
+                (links.get(node) || []).some((peer) =>
+                  peer.bridge && peer.layer === upper.edge.layer && peer.name === upper.edge.name &&
+                  peer.name !== 'Безымянная улица' && (
+                    (directionAwayFromNode(peer, node).x * dx + directionAwayFromNode(peer, node).z * dz) *
+                    (node === lower.edge.from ? 1 : -1)
+                  ) < -0.97,
+                ),
+              );
             if (
-              distanceToEnd(upper.edge, upperPoint) <
+              neighbourExit || (distanceToEnd(upper.edge, upperPoint) <
                 Math.min(12, edgeLength(upper.edge) * 0.35) &&
-              distanceToEnd(lower.edge, lowerPoint) < 16
+              distanceToEnd(lower.edge, lowerPoint) < 16)
             )
               continue;
           }

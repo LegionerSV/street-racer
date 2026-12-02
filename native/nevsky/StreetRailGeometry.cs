@@ -66,7 +66,8 @@ internal sealed partial class StreetMapBuilder
                     var sample = PointAt(j / (float)count);
                     var prev = points[^1];
                     points.Add(sample);
-                    DrawTrack(prev, sample, railHalfWidth, station + length * (j - 1) / count, way.Tag("railway") == "tram");
+                    DrawTrack(prev, sample, railHalfWidth, station + length * (j - 1) / count,
+                        way.Tag("railway") == "tram", bridge);
                     if (bridge)
                         DrawDeck(prev, sample, railHalfWidth + 1.25f, station + length * (j - 1) / count,
                             station + length * j / count, bridgeLength);
@@ -127,6 +128,7 @@ internal sealed partial class StreetMapBuilder
         {
             if (!new Rect2(Flat(a), Vector2.Zero).Expand(Flat(b)).Grow(width).Intersects(block)) return;
             var mesh = meshes[MapSurface.Structures];
+            var steel = meshes[MapSurface.BridgeIron];
             var side = Lateral(a, b) * width;
             var surface = Vector3.Down * .18f;
             var baseA = a + surface;
@@ -143,10 +145,10 @@ internal sealed partial class StreetMapBuilder
                 var upA = Vector3.Up * Arch(from, total);
                 var upB = Vector3.Up * Arch(to, total);
                 var band = Vector3.Up * .36f;
-                mesh.Paint(new Color("#485655"));
-                mesh.ClipPolygon([u + upA, v + upB, v + upB + band, u + upA + band], block, top: false);
+                steel.Paint(new Color("#485655"));
+                steel.ClipPolygon([u + upA, v + upB, v + upB + band, u + upA + band], block, top: false);
                 var upright = (v - u).Normalized() * .23f;
-                mesh.ClipPolygon([u, u + upright, u + upright + upA, u + upA], block, top: false);
+                steel.ClipPolygon([u, u + upright, u + upright + upA, u + upA], block, top: false);
             }
             if (total > .05f)
             {
@@ -157,12 +159,13 @@ internal sealed partial class StreetMapBuilder
                     var center = baseA.Lerp(baseB, (joint - from) / (to - from));
                     if (!Own(block, center)) continue;
                     var direction = (baseB - baseA).Normalized();
-                    mesh.Paint(new Color("#858580"));
-                    mesh.Box(center + Vector3.Down * 11, direction * 1.6f, side * 1.3f, 10.4f);
+                    var pier = meshes[MapSurface.BridgeStone];
+                    pier.Paint(new Color("#858580"));
+                    pier.Box(center + Vector3.Down * 11, direction * 1.6f, side * 1.3f, 10.4f);
                     if (span is not (2 or 3)) continue;
-                    mesh.Paint(new Color("#536361"));
+                    steel.Paint(new Color("#536361"));
                     foreach (var shift in new[] { side, -side })
-                        mesh.Box(center + shift, direction * .53f, side.Normalized() * .42f, 12);
+                        steel.Box(center + shift, direction * .53f, side.Normalized() * .42f, 12);
                 }
             }
 
@@ -175,7 +178,7 @@ internal sealed partial class StreetMapBuilder
             }
         }
 
-        void DrawTrack(Vector3 a, Vector3 b, float gauge, float start, bool tram)
+        void DrawTrack(Vector3 a, Vector3 b, float gauge, float start, bool tram, bool bridge)
         {
             if (!new Rect2(Flat(a), Vector2.Zero).Expand(Flat(b)).Grow(3).Intersects(block)) return;
             var side = Lateral(a, b);
@@ -183,6 +186,11 @@ internal sealed partial class StreetMapBuilder
                 meshes[MapSurface.Rail].ClipQuad(a + side * (offset - .05f), a + side * (offset + .05f),
                     b + side * (offset + .05f), b + side * (offset - .05f), block);
             if (tram) return;
+            var shoulder = side * (gauge + .43f);
+            var baseOffset = Vector3.Down * .10f;
+            foreach (var (from, to) in roads.FreeSpans(a, b, bridge: bridge, margin: shoulder.Length()))
+                meshes[MapSurface.Ballast].ClipQuad(from + baseOffset - shoulder, from + baseOffset + shoulder,
+                    to + baseOffset + shoulder, to + baseOffset - shoulder, block);
             var length = Flat(a).DistanceTo(Flat(b));
             var heading = (b - a).Normalized() * .12f;
             for (var at = (1.1f - start % 1.1f) % 1.1f; at < length; at += 1.1f)

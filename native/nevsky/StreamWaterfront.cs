@@ -60,9 +60,15 @@ internal static class StreamWaterfront
                 if (!float.IsFinite(topStart) || !float.IsFinite(topEnd) ||
                     !float.IsFinite(levelStart) || !float.IsFinite(levelEnd) ||
                     topStart <= levelStart && topEnd <= levelEnd) continue;
-                mesh.Paint(new Color(.46f, .44f, .41f));
+                mesh.Paint(new Color("#9b8d82"));
+                var span = end - start;
                 mesh.ClipPolygon([start with { Y = levelStart - 3 }, end with { Y = levelEnd - 3 },
-                    end with { Y = Math.Max(levelEnd, topEnd) }, start with { Y = Math.Max(levelStart, topStart) }], block, top: false);
+                    end with { Y = Math.Max(levelEnd, topEnd) }, start with { Y = Math.Max(levelStart, topStart) }],
+                    block, top: false, texture: point =>
+                    {
+                        var t = (point - start).Dot(span) / span.LengthSquared();
+                        return new Vector2(0, point.Y - Mathf.Lerp(levelStart, levelEnd, t));
+                    });
                 markShore?.Invoke(p, q);
             }
         }

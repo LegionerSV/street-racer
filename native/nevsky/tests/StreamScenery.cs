@@ -43,6 +43,10 @@ public partial class StreamScenery : Node3D
         Check(railway.Rails.Length > 1 && railGeometry?.Surfaces.ContainsKey(MapSurface.Rail) == true &&
             railGeometry.Surfaces.ContainsKey(MapSurface.Sleepers),
             $"Царское Село: {railway.Rails.Length} путей, рельсы и шпалы из кэша");
+        Check(railGeometry?.Surfaces.TryGetValue(MapSurface.Ballast, out var ballast) == true &&
+            ballast.Vertices.Length > 0 && ballast.Normals.All(normal => normal.Y > .65f) &&
+            StreamMaterials.Finish(MapSurface.Rail) == CityFinish.Iron && StreamMaterials.Finish(MapSurface.Sleepers) == CityFinish.Timber,
+            "Балласт, сталь рельсов и дерево шпал отрисовываются раздельно");
         var platforms = new StreetMapBuilder(cache, city).Build(new Vector2I(-2, -7), CancellationToken.None);
         Check(platforms.Surfaces.ContainsKey(MapSurface.Platform), "Витебский вокзал: открытая платформа из OSM получает геометрию");
         mooring = city.ToLocal(60.030752525, 30.38514195);

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Text.RegularExpressions;
 using Godot;
@@ -32,29 +33,46 @@ internal static class StreamFacades
     {
         var material = area.Tag("roof:material") switch
         {
-            "gold" => new Color("#bf9b49"),
+            "gold" or "gilded" => new Color("#bf9b49"),
             "copper" => new Color("#638b82"),
-            "zinc" or "metal" or "steel" => new Color("#81898a"),
+            "zinc" or "metal" or "steel" or "tin" => new Color("#81898a"),
             "slate" => new Color("#676a72"),
-            "roof_tiles" => new Color("#975c48"),
-            "tar_paper" => new Color("#41474a"),
+            "roof_tiles" or "tiles" or "terracotta" => new Color("#975c48"),
+            "tar_paper" or "bitumen" or "asphalt" => new Color("#41474a"),
             _ => wall.Darkened(.23f)
         };
         return OsmColour(area.Tag("roof:colour"), material);
     }
 
-    internal static bool HasWindows(MapArea area, string parentBuilding)
+    internal static bool IsMonument(MapArea area, MapArea? parent = null)
+    {
+        var building = area.Tag("building");
+        if (building is "monument" or "memorial" or "column" or "obelisk") return true;
+        if (building is not ("" or "yes" or "tower" or "triumphal_arch")) return false;
+        var historic = area.Tag("historic");
+        var kind = area.Tag("man_made");
+        return historic == "monument" || historic == "memorial" &&
+            area.Tag("memorial") is "statue" or "bust" or "sculpture" or "stele" or "obelisk" or "stone" or "cross" ||
+            kind == "obelisk" || kind == "beacon" && area.Tag("building:parts") == "vertical" ||
+            parent != null && IsMonument(parent);
+    }
+
+    internal static bool HasWindows(MapArea area, MapArea? parent = null)
     {
         var values = new[] { area.Tag("window"), area.Tag("windows"), area.Tag("building:windows") }
             .Select(v => v.Trim().ToLowerInvariant()).Where(v => v.Length != 0).ToArray();
         if (values.Any(v => v is "no" or "false" or "0" or "none")) return false;
         var kind = area.Tag("building");
         var part = area.Tag("building:part");
-        if ((kind == "service" || area.Tag("man_made") is "tower" or "water_tower" or "lighthouse") && values.Length == 0 ||
-            kind is "bridge" or "bunker" or "carport" or "roof" or "shelter" or "storage_tank" or "triumphal_arch" or "ventilation_kiosk" or "wall" ||
+        if (kind is "bridge" or "bunker" or "carport" or "roof" or "shelter" or "storage_tank" or "triumphal_arch" or "ventilation_kiosk" or "wall" ||
             area.Tag("historic") is "citywalls" or "city_wall" || area.Tag("barrier") is "city_wall" or "wall" ||
             SolidPart.IsMatch(part)) return false;
-        return part != "yes" || values.Length > 0 || Bearing.Contains(kind.Length == 0 ? parentBuilding : kind);
+        if (IsMonument(area, parent))
+            return values.Any(v => v is "yes" or "true" ||
+                int.TryParse(v, NumberStyles.None, CultureInfo.InvariantCulture, out var count) && count > 0);
+        if ((kind == "service" || area.Tag("man_made") is "tower" or "water_tower" or "lighthouse") && values.Length == 0)
+            return false;
+        return part != "yes" || values.Length > 0 || Bearing.Contains(kind.Length == 0 ? parent?.Tag("building") ?? "" : kind);
     }
 
     internal static MapSurface Surface(string material, string kind, bool windows) => material switch

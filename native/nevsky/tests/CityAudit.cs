@@ -20,6 +20,8 @@ public partial class CityAudit : Node
     private string journal = "";
     private int index, frame, failed;
     private ulong deadline;
+    private int radius = 1;
+    private ulong blockTimeout = 25000;
     private bool drawing;
 
     public override void _Ready()
@@ -27,6 +29,9 @@ public partial class CityAudit : Node
         try
         {
             var args = OS.GetCmdlineUserArgs();
+            if (args.Contains("--audit-single-block")) radius = 0;
+            if (radius == 0 || args.Contains("--audit-extended-wait"))
+                blockTimeout = 110000;
             var input = args.First(arg => arg.StartsWith("--city-audit=", StringComparison.Ordinal))[13..];
             directory = args.First(arg => arg.StartsWith("--audit-output=", StringComparison.Ordinal))[15..];
             views = JsonSerializer.Deserialize<View[]>(File.ReadAllText(input), new JsonSerializerOptions
@@ -44,6 +49,8 @@ public partial class CityAudit : Node
                 Path.Combine(Path.GetDirectoryName(OS.GetExecutablePath())!, MapTileCache.FileName);
             city.TileCache = new MapTileCache(cache, city.Center);
             camera = GetParent().GetNode<Camera3D>("Chase");
+            if (args.Contains("--audit-water-reflections") && RenderingServer.GetCurrentRenderingMethod() == "forward_plus")
+                GetParent().GetNode<WorldEnvironment>("Day").Environment.SsrEnabled = true;
             CallDeferred(nameof(NextView));
         }
         catch (Exception error)
@@ -69,9 +76,9 @@ public partial class CityAudit : Node
         var focus = target + Vector3.Up * localHeight;
         camera.Position = focus + new Vector3(view.East, view.Height, -view.North);
         camera.LookAt(focus + Vector3.Up * view.TargetHeight);
-        AddChild(stream = new CityStream(city) { Radius = 1 });
+        AddChild(stream = new CityStream(city) { Radius = radius });
         frame = 0;
-        deadline = Time.GetTicksMsec() + 25000;
+        deadline = Time.GetTicksMsec() + blockTimeout;
         drawing = false;
     }
 
@@ -88,7 +95,7 @@ public partial class CityAudit : Node
             CallDeferred(nameof(NextView));
             return;
         }
-        if (!stream.IsReady(target) || stream.SolidCount < 9 || ++frame < 9) return;
+        if (!stream.IsReady(target) || stream.SolidCount < (2 * radius + 1) * (2 * radius + 1) || ++frame < 9) return;
         drawing = true;
         Record($"{view.Id} · {view.Label} · {stream.SolidCount} кварталов · из OSM {stream.GeneratedCount}");
         var fences = stream.FindChildren("*", "StaticBody3D", true, false).OfType<CityObstacle>()

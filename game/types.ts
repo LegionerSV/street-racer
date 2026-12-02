@@ -45,6 +45,7 @@ export type RoadNode = Point & {
   id: number;
   signal: boolean;
   signalDirection?: string;
+  gate?: boolean;
 };
 export type SignalApproach = {
   nodeId: number;

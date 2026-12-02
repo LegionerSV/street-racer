@@ -7,7 +7,10 @@ internal enum MapSurface
     Terrain, Road, Junction, Sidewalk, Markings, Buildings, Water, Quay, Rail, Sleepers, Paved, Platform, Structures,
     TreeTrunks, Wagons, Vessels, BrickFacade, StoneFacade, ModernFacade, WoodFacade, BareBrickFacade, BareStoneFacade,
     BareModernFacade, BareWoodFacade, FacadeTrim, BrickRecessedFacade, StoneRecessedFacade, ModernRecessedFacade,
-    WoodRecessedFacade, PlasterRecessedFacade, FacadeWindowTrim, FacadeGlass, FacadeArchitecture, BarePlasterFacade
+    WoodRecessedFacade, PlasterRecessedFacade, FacadeWindowTrim, FacadeGlass, FacadeArchitecture, BarePlasterFacade,
+    Sett, PavingSlab, Curb, Ballast, BridgeStone, BridgeIron,
+    RoofTile, RoofSeam, RoofSlate, RoofFelt, RoofCopper, RoofGold, RoofStone, RoofPlaster,
+    MonumentStone, MonumentPlaster, MonumentBronze
 }
 
 internal sealed record SurfaceData(Vector3[] Vertices, Vector3[] Normals, Color[]? Colors = null, Vector2[]? UV = null,
@@ -94,7 +97,8 @@ internal sealed class MeshTriangles
 
     internal void ClipQuad(Vector3 a, Vector3 b, Vector3 c, Vector3 d, Rect2 bounds) => ClipPolygon([a, b, c, d], bounds);
 
-    internal void ClipPolygon(List<Vector3> polygon, Rect2 bounds, bool top = true, Func<Vector3, Vector3>? surface = null)
+    internal void ClipPolygon(List<Vector3> polygon, Rect2 bounds, bool top = true,
+        Func<Vector3, Vector3>? surface = null, Func<Vector3, Vector2>? texture = null)
     {
         Clip(bounds.Position.X, true, true);
         Clip(bounds.End.X, true, false);
@@ -102,7 +106,7 @@ internal sealed class MeshTriangles
         Clip(bounds.End.Y, false, false);
         if (surface != null)
             for (var i = 0; i < polygon.Count; i++) polygon[i] = surface(polygon[i]);
-        for (int i = 2; i < polygon.Count; i++) Add(polygon[0], polygon[i - 1], polygon[i], top);
+        Polygon(polygon, top, texture);
 
         void Clip(float limit, bool x, bool minimum)
         {

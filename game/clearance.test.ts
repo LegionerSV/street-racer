@@ -26,6 +26,16 @@ const road = (id: number, points: Edge['points'], bridge = false): Edge => ({
   blocked: false,
 });
 
+it('отличает параллельные выезды с двух полотен моста от дороги под мостом', () => {
+  const upper = road(101, [{ x: 0, y: 6, z: -6 }, { x: 0, y: 6, z: 0 }], true);
+  const peer = road(102, [{ x: 5, y: 6, z: -60 }, { x: 5, y: 6, z: -3 }], true);
+  const exit = { ...road(103, [{ x: 5, y: 6, z: -3 }, { x: 5, y: 5.5, z: 9 }]), from: peer.to };
+  const under = road(104, [{ x: -15, y: 0, z: -3 }, { x: 15, y: 0, z: -3 }]);
+
+  expect(roadCrossings([upper, peer, exit]).some(c => c.upper.edge === upper && c.lower.edge === exit)).toBe(false);
+  expect(roadCrossings([upper, peer, under]).some(c => c.upper.edge === upper && c.lower.edge === under)).toBe(true);
+});
+
 it('подъём верхней эстакады не подтягивает пересекающий её нижний съезд', () => {
   // Arrange
   const upper = {

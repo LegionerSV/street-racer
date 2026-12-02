@@ -3,6 +3,7 @@ using Godot.Collections;
 
 internal sealed class StreamScene
 {
+    internal StreamMaterials Finishes { get; } = new();
     private readonly System.Collections.Generic.Dictionary<(MapSurface Surface, bool Colored), Material> materials = new();
     private readonly System.Collections.Generic.Dictionary<(Color Color, bool VertexColors), ShaderMaterial> asphalt = new();
     private float wetness;
@@ -78,13 +79,22 @@ internal sealed class StreamScene
             MapSurface.Paved => ("paved", new Color("#858178"), true),
             MapSurface.Platform => ("platforms", new Color("#77736c"), true),
             MapSurface.Structures => ("structures", new Color("#a29b8b"), true),
+            MapSurface.BridgeStone => ("structures-stone", new Color("#989185"), true),
+            MapSurface.BridgeIron => ("structures-iron", new Color("#56615e"), true),
             MapSurface.Sleepers => ("sleepers", new Color("#554b41"), false),
+            MapSurface.Ballast => ("ballast", new Color("#756c60"), false),
+            MapSurface.Curb => ("curbs", new Color("#a99e91"), false),
+            MapSurface.Sett => ("paved-sett", new Color("#918478"), true),
+            MapSurface.PavingSlab => ("paved-slab", new Color("#a7a29a"), true),
+            MapSurface.MonumentBronze or MapSurface.MonumentPlaster or MapSurface.MonumentStone =>
+                ("monument-" + surface, new Color("#a59789"), true),
             MapSurface.Wagons => ("parkedWagons", new Color("#674436"), true),
             MapSurface.Vessels => ("ships", new Color("#575d62"), true),
             MapSurface.FacadeTrim => ("facadeTrim", Colors.White, false),
             MapSurface.FacadeWindowTrim => ("facadeWindowTrim", Colors.White, false),
             MapSurface.FacadeGlass => ("facadeGlass", Colors.White, false),
             MapSurface.FacadeArchitecture => ("facadeArchitecture", Colors.White, false),
+            _ when StreamMaterials.IsRoof(surface) => ("buildings-" + surface, new Color("#ada99b"), true),
             _ when texture != null => ("facade-" + texture, Colors.White, true),
             _ => ("rail", new Color("#51565a"), false)
         };
@@ -102,6 +112,8 @@ internal sealed class StreamScene
             var color = data.Colors == null ? layer.Item2 : Colors.White;
             if (surface is MapSurface.Road or MapSurface.Junction) mat = Asphalt(color, data.Colors != null);
             else if (surface == MapSurface.Water) mat = Water();
+            else if (StreamMaterials.Finish(surface) is { } finish)
+                mat = Finishes.Surface(finish, color, data.Colors != null, surface == MapSurface.Quay);
             else
             {
                 var baseMaterial = Material(color);
@@ -124,18 +136,20 @@ internal sealed class StreamScene
             }
             materials[surfaceKey] = mat;
         }
+        var detailedStructure = StreamMaterials.IsRoof(surface) || surface is MapSurface.BridgeStone or MapSurface.BridgeIron or
+            MapSurface.MonumentStone or MapSurface.MonumentPlaster or MapSurface.MonumentBronze;
         var visual = new MeshInstance3D
         {
             Name = layer.Item1, Mesh = mesh, MaterialOverride = mat,
             Layers = layer.Item3 ? 1u | StreetWeatherEffects.RainOccluderLayer : 1u,
-            CastShadow = texture != null || surface is MapSurface.Buildings or MapSurface.Structures or MapSurface.Wagons or
+            CastShadow = texture != null || detailedStructure || surface is MapSurface.Buildings or MapSurface.Structures or MapSurface.Wagons or
                 MapSurface.Vessels or MapSurface.FacadeTrim or MapSurface.FacadeWindowTrim or MapSurface.FacadeArchitecture or MapSurface.Quay
                 ? GeometryInstance3D.ShadowCastingSetting.On : GeometryInstance3D.ShadowCastingSetting.Off
         };
         node.AddChild(visual);
         if (!layer.Item3) return null;
         return AddCollision(visual, "Collision", data,
-            texture != null || surface is MapSurface.Buildings or MapSurface.Structures or MapSurface.Platform or MapSurface.Wagons or
+            texture != null || detailedStructure || surface is MapSurface.Buildings or MapSurface.Structures or MapSurface.Platform or MapSurface.Wagons or
                 MapSurface.Vessels or MapSurface.Quay);
     }
 

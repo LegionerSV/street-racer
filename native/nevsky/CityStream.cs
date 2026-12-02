@@ -35,7 +35,7 @@ internal partial class CityStream : Node3D
 
     private readonly CityData city;
     private readonly Dictionary<Vector2I, Block> active = new();
-    private readonly CityDecoration decoration = new();
+    private readonly CityDecoration decoration;
     private readonly StreamScene scene = new();
     private readonly StreetMapBuilder builder;
     private readonly CancellationTokenSource cancellation = new();
@@ -63,10 +63,12 @@ internal partial class CityStream : Node3D
         size = city.Size;
         var cache = city.TileCache ?? throw new InvalidOperationException("Кэш карты Петербурга не открыт.");
         builder = new StreetMapBuilder(cache, city);
+        decoration = new CityDecoration(scene.Finishes);
         report = new StreamReport(cache.Count);
     }
 
     internal void SetRoadWetness(float wetness, float rain = 0) => scene.SetRoadWetness(wetness, rain);
+    internal void SetMaterialQuality(int quality) => scene.Finishes.SetQuality(quality);
     internal void SetWaterQuality(int quality) => scene.SetWaterQuality(quality);
     internal void SetWaterLight(Color horizon, float energy) => scene.SetWaterLight(horizon, energy);
     internal bool HasNearbyWater(Vector3 point)

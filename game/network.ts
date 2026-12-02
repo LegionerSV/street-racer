@@ -358,6 +358,7 @@ export function buildWorld(region: RegionData, racePreviews = true): World {
             id,
             signal: nodeTags?.highway === 'traffic_signals',
             signalDirection: nodeTags?.['traffic_signals:direction'],
+            gate: nodeTags?.barrier === 'gate' || nodeTags?.barrier === 'lift_gate' || undefined,
           });
         }
       }

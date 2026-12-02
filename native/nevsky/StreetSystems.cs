@@ -459,6 +459,7 @@ public partial class StreetGame
         Sun.ShadowEnabled = quality < 2;
         GetViewport().Msaa3D = quality == 0 ? Viewport.Msaa.Msaa2X : Viewport.Msaa.Disabled;
         View.GetNode<Camera3D>("Chase").Far = quality == 3 ? 850 : quality == 2 ? 1200 : 1700;
+        stream?.SetMaterialQuality(quality);
         stream?.SetWaterQuality(quality);
     }
 

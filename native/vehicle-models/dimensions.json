@@ -19,6 +19,6 @@
   "metro-suv": {"length": 4.472, "width": 1.841, "height": 1.574, "wheelbase": 2.7, "track": 1.587, "wheelRadius": 0.3449},
   "coupe-suv": {"length": 4.33, "width": 1.8, "height": 1.609, "wheelbase": 2.6, "track": 1.555, "wheelRadius": 0.34685},
   "delivery-van": {"length": 5.23, "width": 1.974, "height": 2.363, "wheelbase": 3.3, "track": 1.7355, "wheelRadius": 0.327, "rideHeight": 0.79},
-  "small-truck": {"length": 5.63, "width": 2.068, "height": 2.137, "wheelbase": 3.145, "track": 1.655, "wheelRadius": 0.342, "rideHeight": 0.9},
+  "small-truck": {"length": 5.63, "width": 2.068, "height": 2.137, "wheelbase": 3.145, "track": 1.655, "wheelRadius": 0.345, "rideHeight": 0.9},
   "box-truck": {"length": 6.45, "width": 2.4, "height": 3.7, "wheelbase": 3.77, "track": 1.715, "wheelRadius": 0.487, "rideHeight": 1.08}
 }

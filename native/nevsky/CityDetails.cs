@@ -11,8 +11,8 @@ internal sealed class CityDecoration
 {
     private readonly StandardMaterial3D wood = new() { AlbedoColor = new Color("#3b3c34"), Roughness = 1 };
     private readonly StandardMaterial3D foliage = new() { AlbedoColor = new Color("#526d3d"), Roughness = 1 };
-    private readonly StandardMaterial3D steel = new() { AlbedoColor = new Color("#555951"), Roughness = .92f };
-    private readonly StandardMaterial3D stone = new() { AlbedoColor = new Color("#8b8c80"), Roughness = .96f };
+    private readonly Material steel;
+    private readonly Material stone;
     private readonly StandardMaterial3D lamp = new() { AlbedoColor = new Color("#b0aaa0"), Roughness = .72f, Emission = new Color("#ffe2a2") };
     private readonly HashSet<string> broken = new();
     private readonly Dictionary<Material, BoxMesh> boxes = new();
@@ -21,6 +21,13 @@ internal sealed class CityDecoration
     private SphereMesh? crown;
     private CylinderMesh? lampPole;
     internal bool Night { set => lamp.EmissionEnabled = value; }
+
+    internal CityDecoration(StreamMaterials? materials = null)
+    {
+        materials ??= new StreamMaterials();
+        steel = materials.Surface(CityFinish.Iron, new Color("#555951"));
+        stone = materials.Surface(CityFinish.Granite, new Color("#a49d90"));
+    }
 
     internal void Populate(Node3D block, StreetProp[] props)
     {
@@ -109,6 +116,7 @@ internal sealed class CityDecoration
                 Position = Vector3.Up * 3.5f
             });
             AddBox(visual, new Vector3(.7f, .14f, 1.4f), new Vector3(0, 6.95f, 0), lamp);
+            AddBox(visual, new Vector3(.26f, .16f, .26f), Vector3.Up * .08f, stone);
             using var poleShape = new CylinderShape3D { Height = 7, Radius = .08f };
             body.AddChild(new CollisionShape3D
             {
@@ -128,7 +136,8 @@ internal sealed class CityDecoration
         {
             AddBox(visual, new Vector3(width, .16f, length), new Vector3(0, .08f, 0), stone);
             AddBox(visual, new Vector3(.46f, .68f, length), new Vector3(0, .5f, 0), stone);
-            AddBox(visual, new Vector3(width, .16f, length), new Vector3(0, .92f, 0), stone);
+            AddBox(visual, new Vector3(width, .12f, length), new Vector3(0, .90f, 0), stone);
+            AddBox(visual, new Vector3(width * .86f, .04f, length), new Vector3(0, .98f, 0), stone);
         }
         else
         {

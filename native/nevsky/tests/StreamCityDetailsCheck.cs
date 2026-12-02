@@ -41,6 +41,9 @@ public partial class StreamCityDetailsCheck : Node3D
             wallAtWater.Vertices.Max(p => p.Y) - water.Vertices.Min(p => p.Y) < 6 &&
             wallAtWater.Vertices.Min(p => p.Y) < water.Vertices.Min(p => p.Y),
             "Октябрьская набережная: вертикальная стена пересекает воду на местной отметке высоты");
+        Check(wallAtWater?.UV is { } shoreUv && shoreUv.Length == wallAtWater.Vertices.Length &&
+            shoreUv.Min(uv => uv.Y) < 0 && shoreUv.Max(uv => uv.Y) > 0,
+            "Камень набережной получает высоту относительно местной воды");
         var (crossing, square) = Build(59.8616838, 30.3186354);
         crossing.Surfaces.TryGetValue(MapSurface.Junction, out var tarmac);
         Check(tarmac?.Normals.All(n => n.Y > .99f) == true,
@@ -50,6 +53,16 @@ public partial class StreamCityDetailsCheck : Node3D
         CheckLandmarkColour();
         CheckJunctionRules();
         CheckWaterfrontRules();
+        if (OS.GetCmdlineUserArgs().Contains("--osm-monument-check"))
+        {
+            CheckColumnShell(Build(59.94467, 30.3050313), "Северная Ростральная колонна");
+            CheckColumnShell(Build(59.9431034, 30.3068997), "Южная Ростральная колонна");
+            var (monument, position) = Build(59.9390433, 30.3158163);
+            Check(monument.Surfaces.TryGetValue(MapSurface.MonumentStone, out var stone) &&
+                stone.Vertices.Any(p => Near(p, position, 8)) &&
+                (monument.Surfaces.GetValueOrDefault(MapSurface.FacadeGlass)?.Vertices.All(p => !Near(p, position, 8)) ?? true),
+                "Александровская колонна и её постамент собраны из тайла без фасадного стекла");
+        }
         if (wall == null || wallAtWater == null || tarmac == null)
         {
             GetTree().Quit(1);
@@ -74,6 +87,18 @@ public partial class StreamCityDetailsCheck : Node3D
             AddChild(stream);
             samples.Add(new Sample(stream, point, mesh));
         }
+
+        void CheckColumnShell((StreamGeometry Geometry, Vector3 Point) sample, string name)
+        {
+            var wall = sample.Geometry.Surfaces.GetValueOrDefault(MapSurface.MonumentPlaster);
+            var facets = wall?.Vertices.Chunk(3).Where(face => face.All(p => Near(p, sample.Point, 2.2f)) &&
+                Mathf.IsEqualApprox(face.Max(p => p.Y) - face.Min(p => p.Y), 19.7f)).ToArray() ?? [];
+            var heights = facets.SelectMany(face => face).Select(p => p.Y).Distinct().Count();
+            Check(facets.Length == 40 && heights == 2, name + " собрана из 40 граней на двух общих уровнях");
+        }
+
+        static bool Near(Vector3 a, Vector3 b, float radius) =>
+            new Vector2(a.X - b.X, a.Z - b.Z).LengthSquared() < radius * radius;
     }
 
     private void CheckLandmarkColour()
@@ -87,6 +112,77 @@ public partial class StreamCityDetailsCheck : Node3D
         Check(StreamFacades.RoofColour(dome, Colors.Black) == new Color("#bf9b49") &&
             StreamFacades.RoofColour(dome with { Tags = new(dome.Tags) { ["roof:colour"] = "unknown; #abc" } },
                 Colors.Black) == new Color("#aabbcc"), "Материал и первый распознанный цвет кровли берутся из OSM");
+        var monument = church with { Tags = new() { ["historic"] = "monument", ["building"] = "yes" } };
+        var beacon = monument with { Tags = new() { ["building"] = "yes", ["man_made"] = "beacon", ["building:parts"] = "vertical" } };
+        var part = monument with { Tags = new() { ["building:part"] = "yes", ["building"] = "yes" } };
+        Check(!StreamFacades.HasWindows(monument) && !StreamFacades.HasWindows(beacon) &&
+            !StreamFacades.HasWindows(part, monument) && !StreamFacades.HasWindows(part, beacon) &&
+            !StreamFacades.HasWindows(monument with { Tags = new(monument.Tags) { ["windows"] = "unknown" } }) &&
+            StreamFacades.HasWindows(part with { Tags = new(part.Tags) { ["windows"] = "2" } }, monument),
+            "Разметка памятника и вертикального маяка наследуется частями. Явно отмеченные окна сохраняются");
+        Check(StreamFacades.HasWindows(monument with { Tags = new() { ["building"] = "yes" } }) &&
+            StreamFacades.HasWindows(monument with { Tags = new() { ["building"] = "church", ["historic"] = "monument" } }) &&
+            StreamFacades.HasWindows(monument with { Tags = new() { ["building"] = "yes", ["historic"] = "memorial", ["memorial"] = "plaque" } }) &&
+            !StreamFacades.HasWindows(monument with { Tags = new() { ["building"] = "yes", ["historic"] = "memorial", ["memorial"] = "statue" } }) &&
+            !StreamFacades.HasWindows(part with { Tags = new(part.Tags) { ["window"] = "no", ["windows"] = "yes" } }, monument),
+            "Обычные здания и здания с памятной табличкой сохраняют окна. Статуя и явный запрет окон дают глухой фасад");
+        var roofTags = new Dictionary<string, string> { ["roof:material"] = "copper" };
+        Check(StreamMaterials.Roof(dome) == MapSurface.RoofGold &&
+            StreamMaterials.Roof(dome with { Tags = roofTags }) == MapSurface.RoofCopper &&
+            StreamMaterials.Roof(church) == MapSurface.Buildings &&
+            StreamMaterials.Paving("sett") == MapSurface.Sett && StreamMaterials.Paving("paving_stones") == MapSurface.PavingSlab &&
+            StreamMaterials.Paving("asphalt") == MapSurface.Paved && StreamMaterials.Paving("") == MapSurface.Paved,
+            "Тип кровли и мощения определяется по известному тегу с запасным материалом для незнакомого");
+        CheckRoofShell();
+    }
+
+    private void CheckRoofShell()
+    {
+        const int sides = 12;
+        var shell = new List<MapArea>();
+        var lower = Enumerable.Range(0, sides).Select(i => Ring(i, 2)).ToArray();
+        var upper = Enumerable.Range(0, sides).Select(i => Ring(i + .5f, 1.5f)).ToArray();
+        for (var i = 0; i < sides; i++)
+        {
+            var next = (i + 1) % sides;
+            AddFace($"left-{i}", [lower[i], lower[next], upper[i]], (lower[i] + lower[next]) / 2 - upper[i]);
+            AddFace($"right-{i}", [upper[i], lower[next], upper[next]], lower[next] - (upper[i] + upper[next]) / 2);
+        }
+        var shells = StreamRoofShells.Assemble(shell);
+        var incomplete = StreamRoofShells.Assemble(shell.SkipLast(1));
+        var missingDirection = shell.Take(1).Select(area => area with { Tags = new(area.Tags) { ["roof:direction"] = "unknown" } })
+            .Concat(shell.Skip(1));
+        var conflicting = shell.Take(1).Select(area => area with { Tags = new(area.Tags) { ["roof:direction"] = "S" } })
+            .Concat(shell.Skip(1));
+        var otherShell = shell.Select(area => new MapArea("other/" + area.Key, area.Id, area.Tags,
+            area.Outer.Select(point => point + Vector3.Right * 10).ToArray(), []));
+        var mesh = new MeshTriangles();
+        foreach (var roofShell in shells) roofShell.Draw(_ => mesh, 2);
+        var surface = mesh.Finish();
+        Check(shells.Length == 1 && surface.Vertices.Length > sides * 6 &&
+            surface.Vertices.All(p => Mathf.IsEqualApprox(p.Y, 8.8f) || Mathf.IsEqualApprox(p.Y, 28.5f)) &&
+            surface.Normals.Any(normal => normal.Y > .99f) && surface.Normals.Any(normal => normal.Y < -.99f),
+            "По высотам и направлениям граней замыкается безымянная оболочка без идентификатора памятника");
+        Check(incomplete.Length == 0 && StreamRoofShells.Assemble(missingDirection).Length == 0 &&
+            StreamRoofShells.Assemble(conflicting).Length == 0 &&
+            StreamRoofShells.Assemble(shell.Concat(otherShell)).Length == 2 &&
+            StreamRoofShells.Assemble(shell.SkipLast(1).Concat(otherShell)).Length == 1,
+            "Неполная или противоречивая разметка сохраняет старую геометрию. Соседние оболочки собираются раздельно");
+
+        void AddFace(string key, Vector3[] points, Vector3 downhill)
+        {
+            var bearing = (Mathf.RadToDeg(Mathf.Atan2(downhill.X, -downhill.Z)) + 360) % 360;
+            var tags = new Dictionary<string, string> { ["building:part"] = "yes", ["building:material"] = "metal",
+                ["roof:shape"] = "skillion", ["min_height"] = "6.8", ["height"] = "26.5", ["roof:height"] = "19.7",
+                ["roof:direction"] = FormattableString.Invariant($"{bearing:F3}") };
+            shell.Add(new MapArea(key, shell.Count, tags, points, []));
+        }
+
+        static Vector3 Ring(float i, float radius)
+        {
+            var angle = i * Mathf.Tau / sides;
+            return new Vector3(Mathf.Cos(angle), 0, Mathf.Sin(angle)) * radius;
+        }
     }
 
     public override void _PhysicsProcess(double delta)
@@ -216,11 +312,12 @@ public partial class StreamCityDetailsCheck : Node3D
     {
         Vector3[] footprint = [new(0, 0, 0), new(7.2f, 0, 0), new(7.2f, 0, 4), new(0, 0, 4)];
         var area = new MapArea("test", 1, new() { ["building:part"] = "yes" }, footprint, []);
-        Check(!StreamFacades.HasWindows(area, "") && StreamFacades.HasWindows(area, "apartments") &&
-            StreamFacades.HasWindows(area with { Tags = new() { ["building:part"] = "yes", ["windows"] = "yes" } }, ""),
+        var apartments = area with { Tags = new() { ["building"] = "apartments" } };
+        Check(!StreamFacades.HasWindows(area) && StreamFacades.HasWindows(area, apartments) &&
+            StreamFacades.HasWindows(area with { Tags = new() { ["building:part"] = "yes", ["windows"] = "yes" } }),
             "Неизвестная часть здания получает глухой фасад; жилой или явно размеченной части доступны окна");
-        Check(!StreamFacades.HasWindows(area with { Tags = new() { ["building"] = "apartments", ["window"] = "no", ["windows"] = "yes" } }, "") &&
-            !StreamFacades.HasWindows(area with { Tags = new() { ["building:part"] = "roof" } }, "apartments"),
+        Check(!StreamFacades.HasWindows(area with { Tags = new() { ["building"] = "apartments", ["window"] = "no", ["windows"] = "yes" } }) &&
+            !StreamFacades.HasWindows(area with { Tags = new() { ["building:part"] = "roof" } }, apartments),
             "Явный запрет окон и секция крыши сохраняются");
         var mesh = new MeshTriangles();
         StreamFacades.AddWall(mesh, footprint[0], footprint[1], 3, 9.2f, 9.2f, 0, 7.2f, 3, 3.1f);

@@ -707,6 +707,7 @@ type Index = {
   buildings: Map<string, Building[]>;
   buildingParts: Map<string, Building[]>;
   junctions: Set<number>;
+  gateNodes: Set<number>;
   crossings: SpatialGrid<{ points: Point[]; mask: Prism }>;
   spatial: SpatialGrid<Segment>;
   paving: SpatialGrid<Paving>;
@@ -768,6 +769,7 @@ export function* prepareWorldIndex(world: World): Generator<void, Index> {
       buildings: new Map(),
       buildingParts: new Map(),
       junctions: new Set(),
+      gateNodes: new Set(),
       crossings: new SpatialGrid(32, coverage),
       spatial: new SpatialGrid(32, coverage),
       paving: new SpatialGrid(32, coverage),
@@ -780,6 +782,10 @@ export function* prepareWorldIndex(world: World): Generator<void, Index> {
     seen = new Set<string>();
   const links = new Map<number, Set<number>>(),
     normals = new Map<string, { x: number; z: number; count: number }>();
+  for (const node of world.nodes) {
+    if (++operations % 256 === 0) yield;
+    if (node.gate) index.gateNodes.add(node.id);
+  }
   const endpoints = new Map<
     number,
     { normal: { x: number; z: number }; x: number; z: number; sign: number }[]
@@ -1768,22 +1774,41 @@ export function buildChunk(
       edge.blocked &&
       (!edge.blockedReasons?.length ||
         edge.blockedReasons.some((reason) => reason !== 'coverage')) &&
-      !edge.unloaded &&
-      s.index === 0 &&
-      (world.loadedTiles || (Math.abs(a.x) < 2490 && Math.abs(a.z) < 2490))
+      !edge.unloaded
     ) {
+      const covered = (p: Point) => world.loadedTiles || (Math.abs(p.x) < 2490 && Math.abs(p.z) < 2490);
       const length = distance2(a, b),
         nx = (b.z - a.z) / length,
         nz = -(b.x - a.x) / length;
-      for (let k = -Math.floor(w / 1.4); k <= Math.floor(w / 1.4); k++)
-        box(
-          result.structures,
-          { x: a.x + nx * k * 1.4, y: a.y, z: a.z + nz * k * 1.4 },
-          1.3,
-          0.9,
-          1.3,
-          k % 2 ? [0.8, 0.33, 0.12] : [0.67, 0.68, 0.58],
-        );
+      const gradeOnly = edge.blockedReasons?.length && edge.blockedReasons.every(reason => reason === 'grade');
+      const fromGate = gradeOnly && index.gateNodes.has(edge.from);
+      const toGate = gradeOnly && index.gateNodes.has(edge.to);
+      if (fromGate || toGate) {
+        const start = fromGate && s.index === 0 ? a : null;
+        const finish = toGate && s.index === edge.points.length - 2 ? b : null;
+        for (const point of [start, finish]) {
+          if (!point || !covered(point)) continue;
+          const end = (offset: number, height: number) =>
+            ({ x: point.x + nx * offset, y: point.y + height, z: point.z + nz * offset });
+          const width = Math.max(1.4, w - 0.15);
+          const metal: Colour = [0.26, 0.30, 0.27];
+          for (const side of [-1, 1])
+            box(result.structures, end(side * width, 0), 0.22, 1.3, 0.22, metal);
+          for (const height of [0.35, 0.7, 1.05])
+            quad(result.structures, end(-width, height), end(width, height),
+              end(width, height + .10), end(-width, height + .10), metal);
+        }
+      } else if (s.index === 0 && covered(a)) {
+        for (let k = -Math.floor(w / 1.4); k <= Math.floor(w / 1.4); k++)
+          box(
+            result.structures,
+            { x: a.x + nx * k * 1.4, y: a.y, z: a.z + nz * k * 1.4 },
+            1.3,
+            0.9,
+            1.3,
+            k % 2 ? [0.8, 0.33, 0.12] : [0.67, 0.68, 0.58],
+          );
+      }
     }
     if (lod === 0 && !edge.tunnel && s.join?.side !== 1)
       for (const d of periodicOffsets(
