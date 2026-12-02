@@ -23,6 +23,11 @@ import {
 import type { CarVisual } from './visuals';
 import { VEHICLE_BODIES } from './vehicle-bodies';
 import { contourHeight, type Contour } from './vehicle-body-shape';
+import { buildSportCoupe } from './vehicle-bodies/sport-coupe-mesh';
+import { buildFocus } from './vehicle-bodies/focus-mesh';
+import { mirrorBridge, type VehicleTuning } from './vehicle-coachwork';
+
+type VehicleBuildOptions = { mergeCoachwork?: boolean };
 
 export function createCar(
   scene: Scene,
@@ -32,6 +37,8 @@ export function createCar(
   racing = false,
   model: VehicleModelId = DEFAULT_MODELS[kind],
   finish: PaintFinish = 'standard',
+  tuning: VehicleTuning = {},
+  options: VehicleBuildOptions = {},
 ): CarVisual {
   const shape = VEHICLE_BODIES[model];
   const p = VEHICLE_PROFILES[model],
@@ -151,13 +158,14 @@ export function createCar(
     positions: number[],
     indices: number[],
     mat: Material,
+    normals: number[] = [],
   ) => {
     const m = new Mesh(name + '-' + id, scene),
-      v = new VertexData(),
-      normals: number[] = [];
+      v = new VertexData();
     v.positions = positions;
     v.indices = indices;
-    VertexData.ComputeNormals(positions, indices, normals);
+    if (normals.length === 0)
+      VertexData.ComputeNormals(positions, indices, normals);
     v.normals = normals;
     v.uvs = Array.from({ length: (positions.length / 3) * 2 }, () => 0);
     v.applyToMesh(m);
@@ -189,12 +197,18 @@ export function createCar(
     point: (u: number, v: number) => number[],
     mat: Material,
     normal: Vector3,
+    normalAt?: (u: number, v: number) => Vector3,
   ) => {
     const positions: number[] = [],
-      indices: number[] = [];
+      indices: number[] = [],
+      normals: number[] = [];
     for (let j = 0; j <= rows; j++)
-      for (let i = 0; i <= columns; i++)
-        positions.push(...point(i / columns, j / rows));
+      for (let i = 0; i <= columns; i++) {
+        const u = i / columns,
+          v = j / rows;
+        positions.push(...point(u, v));
+        if (normalAt) normals.push(...normalAt(u, v).asArray());
+      }
     for (let j = 0; j < rows; j++)
       for (let i = 0; i < columns; i++) {
         const a = j * (columns + 1) + i;
@@ -205,20 +219,54 @@ export function createCar(
           const [pa, pb, pc] = triangle.map((k) =>
             Vector3.FromArray(positions, k * 3),
           );
-          if (
-            Vector3.Dot(
-              Vector3.Cross(pb.subtract(pa), pc.subtract(pa)),
-              normal,
-            ) > 0
-          )
+          const cross = Vector3.Cross(pb.subtract(pa), pc.subtract(pa));
+          if (cross.lengthSquared() < 1e-20) continue;
+          if (Vector3.Dot(cross, normal) > 0)
             triangle.reverse();
           indices.push(...triangle);
         }
       }
-    return surface(id, positions, indices, mat);
+    return surface(id, positions, indices, mat, normals);
   };
   const wheelY = -p.rideHeight + p.wheelRadius,
     axles = [p.wheelbase / 2, -p.wheelbase / 2];
+  const buildBody =
+    model === 'sport-coupe'
+      ? buildSportCoupe
+      : model === 'urban-hatch'
+        ? buildFocus
+        : null;
+  if (buildBody) {
+    const parts = buildBody(
+      {
+        root,
+        profile: p,
+        paint,
+        glass,
+        dark,
+        alloy,
+        lens,
+        front,
+        rear,
+        brake,
+        amber,
+        box,
+        panel,
+        patch,
+        surface,
+      },
+      tuning,
+      racing,
+    );
+    return finishCar(
+      parts.frontLampY,
+      parts.rearLampY,
+      parts.lamps,
+      parts.brakeLights,
+      parts.indicators,
+      parts.rearSpoiler,
+    );
+  }
   const arch = p.wheelRadius + 0.04;
   const zs = Array.from(
     { length: 41 },
@@ -315,7 +363,7 @@ export function createCar(
       const low = bottom(z),
         high = Math.max(low, base + shape.cladding);
       for (const y of [low, high])
-        trimPositions.push(side * (sideWidth(z, y) + 0.005), y, z);
+        trimPositions.push(side * (sideWidth(z, y) + 0.001), y, z);
     }
     for (let i = 0; i < zs.length - 1; i++) {
       const a = i * 2;
@@ -450,21 +498,18 @@ export function createCar(
     );
     const plateY =
       end < 0 && shape.form === 'hatch' ? beltAt(z) - 0.22 : base + 0.25;
-    box(
-      'number-plate-recess',
+    const plateRise = Math.max(
       0,
-      plateY,
-      z + end * 0.06,
-      0.54,
-      0.14,
-      0.025,
-      dark,
+      Math.min(1, (plateY - base) / (top - base + 0.07)),
     );
+    const plateMount =
+      z + end * (0.05 * Math.sin(Math.PI * plateRise) + 0.0115);
+    box('number-plate-recess', 0, plateY, plateMount, 0.54, 0.14, 0.025, dark);
     box(
       'blank-number-plate',
       0,
       plateY,
-      z + end * 0.078,
+      plateMount + end * 0.018,
       0.46,
       0.105,
       0.012,
@@ -745,21 +790,51 @@ export function createCar(
         p.wheelbase - arch * 2,
         dark,
       );
-    box(
-      'mirror-stalk',
-      side * (width + 0.015),
-      beltAt(cf) + 0.09,
+    const mirrorMount = windowPoint(
       cf - 0.16,
-      0.12,
-      0.032,
-      0.06,
+      beltAt(cf) + 0.09 + p.rideHeight,
+      0,
+    );
+    box(
+      'mirror-base',
+      mirrorMount[0],
+      mirrorMount[1],
+      mirrorMount[2],
+      0.028,
+      0.065,
+      0.085,
       dark,
+    );
+    mirrorMount[0] -= side * 0.012;
+    mirrorBridge(
+      { patch },
+      'mirror-stalk',
+      mirrorMount,
+      [side * (width + 0.035), beltAt(cf) + 0.1, cf - 0.18],
+      dark,
+      0.019,
+      0.028,
     );
     const mirror = MeshBuilder.CreateSphere(
       name + '-mirror',
       { diameter: 1, segments: 8 },
       scene,
     );
+    const mirrorPositions = mirror.getVerticesData('position')!;
+    const mirrorFaces = mirror.getIndices()!;
+    const mirrorTriangles: number[] = [];
+    for (let i = 0; i < mirrorFaces.length; i += 3) {
+      const a = Vector3.FromArray(mirrorPositions, mirrorFaces[i] * 3);
+      const b = Vector3.FromArray(mirrorPositions, mirrorFaces[i + 1] * 3);
+      const c = Vector3.FromArray(mirrorPositions, mirrorFaces[i + 2] * 3);
+      if (Vector3.Cross(b.subtract(a), c.subtract(a)).lengthSquared() > 1e-16)
+        mirrorTriangles.push(
+          mirrorFaces[i],
+          mirrorFaces[i + 1],
+          mirrorFaces[i + 2],
+        );
+    }
+    mirror.setIndices(mirrorTriangles);
     mirror.parent = root;
     mirror.position.set(side * (width + 0.065), beltAt(cf) + 0.12, cf - 0.18);
     mirror.scaling.set(0.2, 0.11, 0.24);
@@ -1138,6 +1213,149 @@ export function createCar(
       mat,
       new Vector3(0, 0, end),
     );
+  const lampMountSurfaces = root
+    .getChildMeshes()
+    .filter((mesh) =>
+      /-(body-side|hood-and-deck|bumper|cabin-side|cabin-top|cargo-box|drop-tail|drop-side|bed-floor|rear-underrun|chassis-rail|cargo-frame)$/.test(
+        mesh.name,
+      ),
+    )
+    .flatMap((mesh) => {
+      const raw = mesh.getVerticesData('position')!,
+        indices = mesh.getIndices()!;
+      const transform = mesh.computeWorldMatrix(true);
+      const points = Array.from({ length: raw.length / 3 }, (_, i) =>
+        Vector3.TransformCoordinates(Vector3.FromArray(raw, i * 3), transform),
+      );
+      const triangles: {
+        a: Vector3;
+        b: Vector3;
+        c: Vector3;
+        min: Vector3;
+        max: Vector3;
+      }[] = [];
+      for (let i = 0; i < indices.length; i += 3) {
+        const [a, b, c] = [
+          points[indices[i]],
+          points[indices[i + 1]],
+          points[indices[i + 2]],
+        ];
+        if (Vector3.Cross(b.subtract(a), c.subtract(a)).lengthSquared() === 0)
+          continue;
+        triangles.push({
+          a,
+          b,
+          c,
+          min: Vector3.Minimize(a, Vector3.Minimize(b, c)),
+          max: Vector3.Maximize(a, Vector3.Maximize(b, c)),
+        });
+      }
+      return triangles;
+    });
+  const closestLampMount = (point: Vector3) => {
+    let best = Infinity,
+      foot = point;
+    for (const { a, b, c, min, max } of lampMountSurfaces) {
+      const bound =
+        Math.max(0, min.x - point.x, point.x - max.x) ** 2 +
+        Math.max(0, min.y - point.y, point.y - max.y) ** 2 +
+        Math.max(0, min.z - point.z, point.z - max.z) ** 2;
+      if (bound > best) continue;
+      const ab = b.subtract(a),
+        ac = c.subtract(a),
+        ap = point.subtract(a);
+      const d1 = Vector3.Dot(ab, ap),
+        d2 = Vector3.Dot(ac, ap);
+      let candidate: Vector3;
+      if (d1 <= 0 && d2 <= 0) candidate = a;
+      else {
+        const bp = point.subtract(b),
+          d3 = Vector3.Dot(ab, bp),
+          d4 = Vector3.Dot(ac, bp);
+        if (d3 >= 0 && d4 <= d3) candidate = b;
+        else {
+          const vc = d1 * d4 - d3 * d2;
+          if (vc <= 0 && d1 >= 0 && d3 <= 0)
+            candidate = a.add(ab.scale(d1 / (d1 - d3)));
+          else {
+            const cp = point.subtract(c),
+              d5 = Vector3.Dot(ab, cp),
+              d6 = Vector3.Dot(ac, cp);
+            if (d6 >= 0 && d5 <= d6) candidate = c;
+            else {
+              const vb = d5 * d2 - d1 * d6;
+              if (vb <= 0 && d2 >= 0 && d6 <= 0)
+                candidate = a.add(ac.scale(d2 / (d2 - d6)));
+              else {
+                const va = d3 * d6 - d5 * d4;
+                if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0)
+                  candidate = b.add(
+                    c.subtract(b).scale((d4 - d3) / (d4 - d3 + d5 - d6)),
+                  );
+                else
+                  candidate = a
+                    .add(ab.scale(vb / (va + vb + vc)))
+                    .add(ac.scale(vc / (va + vb + vc)));
+              }
+            }
+          }
+        }
+      }
+      const distance = Vector3.DistanceSquared(point, candidate);
+      if (distance < best) {
+        best = distance;
+        foot = candidate;
+      }
+    }
+    return foot.add(foot.subtract(point).normalize().scale(0.002));
+  };
+  const lampHousing = (
+    id: string,
+    outline: Contour,
+    end: number,
+    offset = 0.02,
+  ) => {
+    const edge = outline.flatMap(([x, y], i) => {
+      const next = outline[(i + 1) % outline.length];
+      return Array.from({ length: 3 }, (_, j) =>
+        Vector3.FromArray(
+          facePoint(
+            x + ((next[0] - x) * j) / 3,
+            y + ((next[1] - y) * j) / 3,
+            end,
+            offset,
+          ),
+        ),
+      );
+    });
+    const feet = edge.map(closestLampMount);
+    const center = edge
+      .reduce((sum, point) => sum.add(point), Vector3.Zero())
+      .scale(1 / edge.length);
+    const positions: number[] = [],
+      indices: number[] = [];
+    for (let i = 0; i < edge.length; i++) {
+      const j = (i + 1) % edge.length,
+        offset = positions.length / 3;
+      const points = [edge[i], edge[j], feet[j], feet[i]];
+      positions.push(...points.flatMap((point) => point.asArray()));
+      const normal = edge[i].add(edge[j]).scale(0.5).subtract(center);
+      const reverse =
+        Vector3.Dot(
+          Vector3.Cross(
+            points[1].subtract(points[0]),
+            points[2].subtract(points[0]),
+          ),
+          normal,
+        ) > 0;
+      indices.push(
+        ...(reverse
+          ? [offset, offset + 2, offset + 1, offset, offset + 3, offset + 2]
+          : [offset, offset + 1, offset + 2, offset, offset + 2, offset + 3]),
+      );
+    }
+    surface(id, positions, indices, dark);
+  };
   facePanel('grille', shape.grille, dark);
   facePanel('lower-grille', shape.lowerGrille, dark);
   for (const detail of shape.frontDetails) {
@@ -1196,6 +1414,8 @@ export function createCar(
     );
     lamps.push(facePanel('headlight-lens', frontOutline, lens, 1, 0.02));
     lamps.push(facePanel('taillight', rearOutline, rear, -1, 0.02));
+    lampHousing('headlight-housing', frontOutline, 1);
+    lampHousing('taillight-housing', rearOutline, -1);
     const center = rearOutline.reduce(
       (a, k) => [
         a[0] + k[0] / rearOutline.length,
@@ -1225,11 +1445,12 @@ export function createCar(
       const pt = facePoint(hx + side * dx, frontY + p.rideHeight, 1, 0.035);
       const reflector = MeshBuilder.CreateCylinder(
         name + '-reflector',
-        { diameter: truck ? 0.105 : 0.087, height: 0.016, tessellation: 12 },
+        { diameter: truck ? 0.105 : 0.087, height: 0.028, tessellation: 12 },
         scene,
       );
       reflector.parent = root;
       reflector.position.copyFromFloats(...(pt as [number, number, number]));
+      reflector.position.z -= 0.006;
       reflector.rotation.x = Math.PI / 2;
       reflector.material = alloy;
       const bulb = MeshBuilder.CreateCylinder(
@@ -1238,27 +1459,21 @@ export function createCar(
         scene,
       );
       bulb.parent = root;
-      bulb.position.copyFrom(reflector.position);
+      bulb.position.copyFromFloats(...(pt as [number, number, number]));
       bulb.position.z += 0.012;
       bulb.rotation.x = Math.PI / 2;
       bulb.material = front;
       lamps.push(bulb);
     }
     const edge = frontOutline.slice(0, 2);
-    lamps.push(
-      facePanel(
-        'headlight-drl',
-        [
-          [edge[0][0], edge[0][1] + 0.012],
-          [edge[1][0], edge[1][1] + 0.012],
-          [edge[1][0], edge[1][1] + 0.025],
-          [edge[0][0], edge[0][1] + 0.025],
-        ],
-        front,
-        1,
-        0.03,
-      ),
-    );
+    const drlOutline: Contour = [
+      [edge[0][0], edge[0][1] + 0.012],
+      [edge[1][0], edge[1][1] + 0.012],
+      [edge[1][0], edge[1][1] + 0.025],
+      [edge[0][0], edge[0][1] + 0.025],
+    ];
+    lamps.push(facePanel('headlight-drl', drlOutline, front, 1, 0.03));
+    lampHousing('headlight-drl-housing', drlOutline, 1, 0.03);
     for (const end of [-1, 1]) {
       const cy = (end > 0 ? frontY : rearY) + p.rideHeight;
       indicators[side < 0 ? 0 : 1].push(
@@ -1384,189 +1599,226 @@ export function createCar(
     );
     wiper.rotation.y = side * 0.12;
   }
-  const wheels: TransformNode[] = [];
-  for (const z of axles)
-    for (const x of [-p.track / 2, p.track / 2]) {
-      const pivot = new TransformNode(name + '-wheel-pivot', scene);
-      pivot.parent = root;
-      pivot.position.set(x, wheelY, z);
-      const tyre = MeshBuilder.CreateLathe(
-        name + '-tyre',
-        {
-          shape: [
-            [0.72, -0.125],
-            [0.94, -0.11],
-            [1, -0.06],
-            [1, 0.06],
-            [0.94, 0.11],
-            [0.72, 0.125],
-          ].map(([r, y]) => new Vector3(p.wheelRadius * r, y, 0)),
-          tessellation: 32,
-          cap: Mesh.NO_CAP,
-        },
-        scene,
-      );
-      tyre.rotation.z = Math.PI / 2;
-      tyre.parent = pivot;
-      tyre.material = dark;
-      const parts: Mesh[] = [];
-      for (const side of [-1, 1]) {
-        const rim = MeshBuilder.CreateCylinder(
-          name + '-rim',
-          {
-            diameter: p.wheelRadius * 2 * shape.rim[1],
-            height: 0.015,
-            tessellation: 24,
-          },
-          scene,
-        );
-        rim.rotation.z = Math.PI / 2;
-        rim.parent = pivot;
-        rim.position.x = side * 0.119;
-        rim.material = alloy;
-        parts.push(rim);
-        const inset = MeshBuilder.CreateCylinder(
-          name + '-rim-inset',
-          {
-            diameter: p.wheelRadius * (2 * shape.rim[1] - 0.15),
-            height: 0.018,
-            tessellation: 24,
-          },
-          scene,
-        );
-        inset.rotation.z = Math.PI / 2;
-        inset.parent = pivot;
-        inset.position.x = side * 0.13;
-        inset.material = dark;
-        for (let i = 0; i < shape.rim[0]; i++)
-          for (const split of shape.rim[2] ? [-1, 1] : [0]) {
-            const angle = (i * Math.PI * 2) / shape.rim[0] + split * 0.047,
-              inner = p.wheelRadius * 0.18,
-              outer = p.wheelRadius * shape.rim[1] * 0.92;
-            const points = [
-              [inner, angle - 0.095],
-              [outer, angle - 0.045],
-              [outer, angle + 0.045],
-              [inner, angle + 0.095],
-            ].map(([r, a]) => [side * 0.149, r * Math.cos(a), r * Math.sin(a)]);
-            const spoke = panel(
-              'spoke',
-              points,
-              alloy,
-              new Vector3(side, 0, 0),
-            );
-            spoke.parent = pivot;
-            parts.push(spoke);
-          }
-        const hub = MeshBuilder.CreateCylinder(
-          name + '-wheel-hub',
-          { diameter: p.wheelRadius * 0.32, height: 0.025, tessellation: 16 },
-          scene,
-        );
-        hub.rotation.z = Math.PI / 2;
-        hub.parent = pivot;
-        hub.position.x = side * 0.15;
-        hub.material = alloy;
-        parts.push(hub);
-      }
-      if (truck && z < 0) {
-        const innerTyre = MeshBuilder.CreateCylinder(
-          name + '-dual-tyre',
-          { diameter: p.wheelRadius * 2, height: 0.2, tessellation: 24 },
-          scene,
-        );
-        innerTyre.rotation.z = Math.PI / 2;
-        innerTyre.parent = pivot;
-        innerTyre.position.x = x > 0 ? -0.23 : 0.23;
-        innerTyre.material = dark;
-      }
-      const merged = Mesh.MergeMeshes(parts, true, true)!;
-      merged.bakeTransformIntoVertices(Matrix.Translation(-x, -wheelY, -z));
-      merged.parent = pivot;
-      merged.name = name + '-wheel-alloy';
-      const rubberParts = pivot
-        .getChildMeshes()
-        .filter((m) => m.material === dark) as Mesh[];
-      const rubber = Mesh.MergeMeshes(rubberParts, true, true)!;
-      rubber.bakeTransformIntoVertices(Matrix.Translation(-x, -wheelY, -z));
-      rubber.parent = pivot;
-      rubber.name = name + '-wheel-tyre';
-      wheels.push(pivot);
+  for (const mesh of root.getChildMeshes()) {
+    const positions = mesh.getVerticesData('position'),
+      indices = mesh.getIndices();
+    if (!positions || !indices) continue;
+    const filtered: number[] = [];
+    for (let i = 0; i < indices.length; i += 3) {
+      const a = Vector3.FromArray(positions, indices[i] * 3),
+        b = Vector3.FromArray(positions, indices[i + 1] * 3),
+        c = Vector3.FromArray(positions, indices[i + 2] * 3);
+      if (Vector3.Cross(b.subtract(a), c.subtract(a)).lengthSquared() !== 0)
+        filtered.push(indices[i], indices[i + 1], indices[i + 2]);
     }
-  const mergeLights = (
-    parts: AbstractMesh[],
-    id: string,
-    y: number,
-    z: number,
-  ) => {
-    if (!parts.length) return [];
-    const merged = Mesh.MergeMeshes(parts as Mesh[], true, true)!;
-    merged.bakeTransformIntoVertices(Matrix.Translation(0, -y, -z));
-    merged.parent = root;
-    merged.position.set(0, y, z);
-    merged.name = name + '-' + id;
-    return [merged];
-  };
-  const constantLights = [
-    ...mergeLights(
-      lamps.filter((m) => m.material === front),
-      'headlight',
-      frontY,
-      half + 0.08,
-    ),
-    ...mergeLights(
-      lamps.filter((m) => m.material === lens),
-      'headlight-lens',
-      frontY,
-      half + 0.08,
-    ),
-    ...mergeLights(
-      lamps.filter((m) => m.material === rear),
-      'taillight',
-      rearY,
-      -half - 0.04,
-    ),
-  ];
-  lamps.splice(0, lamps.length, ...constantLights);
-  brakeLights.splice(
-    0,
-    brakeLights.length,
-    ...mergeLights([...brakeLights], 'brake-light', rearY, -half - 0.06),
-  );
-  for (let i = 0; i < 2; i++)
-    indicators[i] = mergeLights(indicators[i], 'indicator-' + i, 0, 0);
-  const lights = new Set([...lamps, ...brakeLights, ...indicators.flat()]);
-  for (const mat of [paint, glass, dark, alloy, cargo]) {
-    const parts = root
-      .getChildMeshes()
-      .filter(
-        (m) => m.parent === root && m.material === mat && !lights.has(m),
-      ) as Mesh[];
-    if (parts.length) {
-      const m = Mesh.MergeMeshes(parts, true, true)!;
-      m.parent = root;
-      m.name = name + '-trim-' + mat.name;
-      m.isPickable = false;
-    }
+    if (filtered.length !== indices.length)
+      mesh.setIndices(filtered, positions.length / 3);
   }
-  root.getChildMeshes().forEach((m) => {
-    m.isPickable = false;
-    m.receiveShadows = true;
-    m.metadata = { vehicle: true };
-  });
-  brakeLights.forEach((m) => (m.isVisible = false));
-  indicators.flat().forEach((m) => (m.isVisible = false));
-  return {
-    root,
-    wheels,
-    lamps,
-    brakeLights,
-    indicators,
-    materials,
-    profile: p,
-    dispose: () => {
-      root.dispose();
-      materials.forEach((m) => m.dispose());
-    },
-  };
+  return finishCar(frontY, rearY, lamps, brakeLights, indicators);
+
+  function finishCar(
+    frontY: number,
+    rearY: number,
+    lamps: AbstractMesh[],
+    brakeLights: AbstractMesh[],
+    indicators: [AbstractMesh[], AbstractMesh[]],
+    rearSpoiler?: TransformNode,
+  ): CarVisual {
+    const rimSpec =
+      rearSpoiler && tuning.rims === 'sport'
+        ? ([10, 0.81, false] as const)
+        : shape.rim;
+    const wheels: TransformNode[] = [];
+    for (const z of axles)
+      for (const x of [-p.track / 2, p.track / 2]) {
+        const pivot = new TransformNode(name + '-wheel-pivot', scene);
+        pivot.parent = root;
+        pivot.position.set(x, wheelY, z);
+        const tyre = MeshBuilder.CreateLathe(
+          name + '-tyre',
+          {
+            shape: [
+              [0.72, -0.125],
+              [0.94, -0.11],
+              [1, -0.06],
+              [1, 0.06],
+              [0.94, 0.11],
+              [0.72, 0.125],
+            ].map(([r, y]) => new Vector3(p.wheelRadius * r, y, 0)),
+            tessellation: 32,
+            cap: Mesh.NO_CAP,
+          },
+          scene,
+        );
+        tyre.rotation.z = Math.PI / 2;
+        tyre.parent = pivot;
+        tyre.material = dark;
+        const parts: Mesh[] = [];
+        for (const side of [-1, 1]) {
+          const rim = MeshBuilder.CreateCylinder(
+            name + '-rim',
+            {
+              diameter: p.wheelRadius * 2 * rimSpec[1],
+              height: 0.015,
+              tessellation: 24,
+            },
+            scene,
+          );
+          rim.rotation.z = Math.PI / 2;
+          rim.parent = pivot;
+          rim.position.x = side * 0.119;
+          rim.material = alloy;
+          parts.push(rim);
+          const inset = MeshBuilder.CreateCylinder(
+            name + '-rim-inset',
+            {
+              diameter: p.wheelRadius * (2 * rimSpec[1] - 0.15),
+              height: 0.018,
+              tessellation: 24,
+            },
+            scene,
+          );
+          inset.rotation.z = Math.PI / 2;
+          inset.parent = pivot;
+          inset.position.x = side * 0.13;
+          inset.material = dark;
+          for (let i = 0; i < rimSpec[0]; i++)
+            for (const split of rimSpec[2] ? [-1, 1] : [0]) {
+              const angle = (i * Math.PI * 2) / rimSpec[0] + split * 0.047,
+                inner = p.wheelRadius * 0.18,
+                outer = p.wheelRadius * rimSpec[1] * 0.92;
+              const points = [
+                [inner, angle - 0.095],
+                [outer, angle - 0.045],
+                [outer, angle + 0.045],
+                [inner, angle + 0.095],
+              ].map(([r, a]) => [
+                side * 0.149,
+                r * Math.cos(a),
+                r * Math.sin(a),
+              ]);
+              const spoke = panel(
+                'spoke',
+                points,
+                alloy,
+                new Vector3(side, 0, 0),
+              );
+              spoke.parent = pivot;
+              parts.push(spoke);
+            }
+          const hub = MeshBuilder.CreateCylinder(
+            name + '-wheel-hub',
+            { diameter: p.wheelRadius * 0.32, height: 0.025, tessellation: 16 },
+            scene,
+          );
+          hub.rotation.z = Math.PI / 2;
+          hub.parent = pivot;
+          hub.position.x = side * 0.15;
+          hub.material = alloy;
+          parts.push(hub);
+        }
+        if (truck && z < 0) {
+          const innerTyre = MeshBuilder.CreateCylinder(
+            name + '-dual-tyre',
+            { diameter: p.wheelRadius * 2, height: 0.2, tessellation: 24 },
+            scene,
+          );
+          innerTyre.rotation.z = Math.PI / 2;
+          innerTyre.parent = pivot;
+          innerTyre.position.x = x > 0 ? -0.23 : 0.23;
+          innerTyre.material = dark;
+        }
+        const merged = Mesh.MergeMeshes(parts, true, true)!;
+        merged.bakeTransformIntoVertices(Matrix.Translation(-x, -wheelY, -z));
+        merged.parent = pivot;
+        merged.name = name + '-wheel-alloy';
+        const rubberParts = pivot
+          .getChildMeshes()
+          .filter((m) => m.material === dark) as Mesh[];
+        const rubber = Mesh.MergeMeshes(rubberParts, true, true)!;
+        rubber.bakeTransformIntoVertices(Matrix.Translation(-x, -wheelY, -z));
+        rubber.parent = pivot;
+        rubber.name = name + '-wheel-tyre';
+        wheels.push(pivot);
+      }
+    const mergeLights = (
+      parts: AbstractMesh[],
+      id: string,
+      y: number,
+      z: number,
+    ) => {
+      if (!parts.length) return [];
+      if (options.mergeCoachwork === false) return parts;
+      const merged = Mesh.MergeMeshes(parts as Mesh[], true, true)!;
+      merged.bakeTransformIntoVertices(Matrix.Translation(0, -y, -z));
+      merged.parent = root;
+      merged.position.set(0, y, z);
+      merged.name = name + '-' + id;
+      return [merged];
+    };
+    const constantLights = [
+      ...mergeLights(
+        lamps.filter((m) => m.material === front),
+        'headlight',
+        frontY,
+        half + 0.08,
+      ),
+      ...mergeLights(
+        lamps.filter((m) => m.material === lens),
+        'headlight-lens',
+        frontY,
+        half + 0.08,
+      ),
+      ...mergeLights(
+        lamps.filter((m) => m.material === rear),
+        'taillight',
+        rearY,
+        -half - 0.04,
+      ),
+    ];
+    lamps.splice(0, lamps.length, ...constantLights);
+    brakeLights.splice(
+      0,
+      brakeLights.length,
+      ...mergeLights([...brakeLights], 'brake-light', rearY, -half - 0.06),
+    );
+    for (let i = 0; i < 2; i++)
+      indicators[i] = mergeLights(indicators[i], 'indicator-' + i, 0, 0);
+    const lights = new Set([...lamps, ...brakeLights, ...indicators.flat()]);
+    for (const mat of [paint, glass, dark, alloy, cargo]) {
+      if (options.mergeCoachwork === false) continue;
+      const parts = root
+        .getChildMeshes()
+        .filter(
+          (m) => m.parent === root && m.material === mat && !lights.has(m),
+        ) as Mesh[];
+      if (parts.length) {
+        const m = Mesh.MergeMeshes(parts, true, true)!;
+        m.parent = root;
+        m.name = name + '-trim-' + mat.name;
+        m.isPickable = false;
+      }
+    }
+    root.getChildMeshes().forEach((m) => {
+      m.isPickable = false;
+      m.receiveShadows = true;
+      m.metadata = { vehicle: true };
+    });
+    brakeLights.forEach((m) => (m.isVisible = false));
+    indicators.flat().forEach((m) => (m.isVisible = false));
+    return {
+      root,
+      wheels,
+      lamps,
+      brakeLights,
+      indicators,
+      materials,
+      profile: p,
+      rearSpoiler,
+      dispose: () => {
+        root.dispose();
+        materials.forEach((m) => m.dispose());
+      },
+    };
+  }
 }

@@ -1,0 +1,304 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using Godot;
+
+public partial class StreamCityDetailsCheck : Node3D
+{
+    private sealed record Sample(CityStream Stream, Vector3 Point, SurfaceData Mesh);
+    private readonly List<Sample> samples = [];
+    private const float WallRayReach = .4f;
+    private MapTileCache? cache;
+    private int failures, settled;
+    private ulong began;
+    private PlayerCar? car;
+    private Vector3 driveStart, driveDirection;
+    private int driveTicks;
+    private bool droveOnJunction;
+    private const float DriveLength = 16;
+
+    public override void _Ready()
+    {
+        var city = CityData.Read();
+        var arg = OS.GetCmdlineUserArgs().Single(a => a.StartsWith("--map-cache=", StringComparison.Ordinal));
+        city.TileCache = cache = new MapTileCache(arg[12..], city.Center);
+        var builder = new StreetMapBuilder(cache, city);
+
+        var (park, avenue) = Build(59.86568, 30.32072);
+        var wall = park.Surfaces.FirstOrDefault(item => StreamFacades.Texture(item.Key) is { } name && !name.StartsWith("bare-")).Value;
+        Check(wall?.UV?.Length == wall?.Vertices.Length && wall?.UV?.Distinct().Count() > 4 &&
+            park.Surfaces.ContainsKey(MapSurface.FacadeTrim),
+            "Московский проспект: текстурированные фасады и объёмные карнизы");
+        var (bank, embankment) = Build(59.9160078, 30.4139238);
+        bank.Surfaces.TryGetValue(MapSurface.Quay, out var wallAtWater);
+        Check(wallAtWater?.Normals.All(n => Math.Abs(n.Y) < .001f) == true &&
+            bank.Surfaces.TryGetValue(MapSurface.Water, out var water) &&
+            wallAtWater.Vertices.Max(p => p.Y) > water.Vertices.Max(p => p.Y) &&
+            wallAtWater.Vertices.Max(p => p.Y) - water.Vertices.Min(p => p.Y) < 6 &&
+            wallAtWater.Vertices.Min(p => p.Y) < water.Vertices.Min(p => p.Y),
+            "Октябрьская набережная: вертикальная стена пересекает воду на местной отметке высоты");
+        var (crossing, square) = Build(59.8616838, 30.3186354);
+        crossing.Surfaces.TryGetValue(MapSurface.Junction, out var tarmac);
+        Check(tarmac?.Normals.All(n => n.Y > .99f) == true,
+            "Площадь Братьев Стругацких: единая площадка перекрёстка с опорой сверху");
+
+        CheckFacadePolicy();
+        CheckLandmarkColour();
+        CheckJunctionRules();
+        CheckWaterfrontRules();
+        if (wall == null || wallAtWater == null || tarmac == null)
+        {
+            GetTree().Quit(1);
+            return;
+        }
+        Add(avenue, wall);
+        Add(embankment, wallAtWater);
+        Add(square, tarmac);
+        began = Time.GetTicksMsec();
+
+        (StreamGeometry Geometry, Vector3 Point) Build(double lat, double lon)
+        {
+            var point = city.ToLocal(lat, lon);
+            var cell = new Vector2I(Mathf.FloorToInt(point.X / city.Size), Mathf.FloorToInt(-point.Z / city.Size));
+            if (city.HasOriginalCell(cell)) throw new InvalidOperationException("Ожидался квартал вне центра");
+            GD.Print(FormattableString.Invariant($"{lat}, {lon}: {cell}"));
+            return (builder.Build(cell, CancellationToken.None), point);
+        }
+
+        void Add(Vector3 point, SurfaceData mesh)
+        {
+            var stream = new CityStream(city) { Radius = 0 };
+            AddChild(stream);
+            samples.Add(new Sample(stream, point, mesh));
+        }
+    }
+
+    private void CheckLandmarkColour()
+    {
+        var church = new MapArea("way/870663628", 870663628, new() { ["wikidata"] = "Q1636756" },
+            [new(-12, 0, -12), new(12, 0, -12), new(12, 0, 12), new(-12, 0, 12)], []);
+        var parts = StreamLandmarks.Refine([church]).ToArray();
+        Check(parts[0].Tag("building:colour") == "#af777b" && parts.Count(p => p.Tag("roof:shape") == "cone") == 5,
+            "Чесменская церковь: исходный контур, розовый корпус и пять шатров");
+        var dome = church with { Tags = new() { ["roof:material"] = "gold" } };
+        Check(StreamFacades.RoofColour(dome, Colors.Black) == new Color("#bf9b49") &&
+            StreamFacades.RoofColour(dome with { Tags = new(dome.Tags) { ["roof:colour"] = "unknown; #abc" } },
+                Colors.Black) == new Color("#aabbcc"), "Материал и первый распознанный цвет кровли берутся из OSM");
+    }
+
+    public override void _PhysicsProcess(double delta)
+    {
+        if (samples.Count != 3) return;
+        if (car != null)
+        {
+            CheckDrive();
+            return;
+        }
+        foreach (var sample in samples) sample.Stream.UpdateAround(sample.Point, sample.Point);
+        var error = samples.Select(sample => sample.Stream.ErrorMessage).FirstOrDefault(message => message != null);
+        if (error != null || Time.GetTicksMsec() - began > 18000)
+        {
+            Check(false, error ?? "Три контрольных квартала не загрузились");
+            GetTree().Quit(1);
+            return;
+        }
+        if (!samples.All(sample => sample.Stream.IsReady(sample.Point)) || ++settled < 10) return;
+        var facade = samples[0].Stream.FindChildren("facade-*", "MeshInstance3D", true, false).OfType<MeshInstance3D>();
+        Check(facade.Any(mesh => mesh.MaterialOverride is StandardMaterial3D { AlbedoTexture: not null }) &&
+            Hits(samples[0].Mesh, name => name.StartsWith("facade-", StringComparison.Ordinal), WallRayReach),
+            "Фасад виден с исходной текстурой и участвует в физике");
+        Check(Hits(samples[1].Mesh, name => name == "quay", WallRayReach),
+            "Луч в сторону набережной попадает в стену");
+        Check(Hits(samples[2].Mesh, name => name == "junction", .8f),
+            "Асфальт в промежутке между улицами даёт физическую опору");
+        if (!TryPlanDrive())
+        {
+            FinishDrive(false);
+            return;
+        }
+        CallDeferred(nameof(SpawnDriveCar));
+    }
+
+    public override void _ExitTree() => cache?.Dispose();
+
+    private bool Hits(SurfaceData mesh, Func<string, bool> accepts, float reach)
+    {
+        for (var i = 0; i < mesh.Vertices.Length; i += 3)
+        {
+            var center = (mesh.Vertices[i] + mesh.Vertices[i + 1] + mesh.Vertices[i + 2]) / 3;
+            var offset = mesh.Normals[i] * reach;
+            if (accepts(Hit(center + offset, center - offset).Name) || accepts(Hit(center - offset, center + offset).Name)) return true;
+        }
+        return false;
+    }
+
+    private (string Name, Vector3 Point) Hit(Vector3 from, Vector3 to)
+    {
+        using var ray = PhysicsRayQueryParameters3D.Create(from, to, 1);
+        var hit = GetWorld3D().DirectSpaceState.IntersectRay(ray);
+        return hit.TryGetValue("collider", out var item) && item.AsGodotObject() is Node node &&
+            node.GetParent() is { } parent ? (parent.Name, hit["position"].AsVector3()) : ("", Vector3.Inf);
+    }
+
+    private (string Name, Vector3 Point) Surface(Vector3 point) =>
+        Hit(point + Vector3.Up * 2, point - Vector3.Up * 1.5f);
+
+    private bool TryPlanDrive()
+    {
+        var mesh = samples[2].Mesh;
+        for (var i = 0; i < mesh.Vertices.Length; i += 3)
+        {
+            var center = (mesh.Vertices[i] + mesh.Vertices[i + 1] + mesh.Vertices[i + 2]) / 3;
+            if (Surface(center).Name != "junction") continue;
+            foreach (var direction in new[] { Vector3.Forward, Vector3.Right, new Vector3(1, 0, 1).Normalized(), new Vector3(1, 0, -1).Normalized() })
+            {
+                // Both wheel tracks must stay on the road throughout the maneuver.
+                var side = direction.Cross(Vector3.Up) * .95f;
+                if (Enumerable.Range(-10, 21).Any(step => !OnRoad(center + direction * step + side) ||
+                    !OnRoad(center + direction * step - side))) continue;
+                var support = Surface(center - direction * (DriveLength / 2));
+                driveStart = support.Point + Vector3.Up * .85f;
+                driveDirection = direction;
+                return true;
+            }
+        }
+        return false;
+
+        bool OnRoad(Vector3 point)
+        {
+            var surface = Surface(point);
+            return surface.Name is "road" or "junction" && Math.Abs(point.Y - surface.Point.Y) < .25f;
+        }
+    }
+
+    private void SpawnDriveCar()
+    {
+        foreach (var action in new[] { "accelerate", "brake", "left", "right", "handbrake", "boost" })
+            if (!InputMap.HasAction(action)) InputMap.AddAction(action);
+        car = new PlayerCar { Name = "JunctionCar", StreetMode = true };
+        var player = GD.Load<PackedScene>("res://assets/traffic/player.glb");
+        car.AddChild(player.Instantiate<Node3D>());
+        AddChild(car);
+        car.ResetPose(driveStart, Mathf.Atan2(-driveDirection.X, -driveDirection.Z));
+    }
+
+    private void CheckDrive()
+    {
+        var player = car!;
+        driveTicks++;
+        if (driveTicks == 30) Input.ActionPress("accelerate");
+        var distance = (player.Position - driveStart).Dot(driveDirection);
+        if (driveTicks > 30)
+        {
+            droveOnJunction |= player.Grounded && Surface(player.Position).Name == "junction";
+            if (!player.Grounded || player.BodyContact)
+            {
+                FinishDrive(false);
+                return;
+            }
+        }
+        if (distance >= DriveLength) FinishDrive(droveOnJunction);
+        else if (driveTicks > 240) FinishDrive(false);
+    }
+
+    private void FinishDrive(bool passed)
+    {
+        Input.ActionRelease("accelerate");
+        SetPhysicsProcess(false);
+        Check(passed, "Машина проехала 16 м через площадку с опорой на колёса и без контакта кузова");
+        GetTree().Quit(failures == 0 ? 0 : 1);
+    }
+
+    private void CheckFacadePolicy()
+    {
+        Vector3[] footprint = [new(0, 0, 0), new(7.2f, 0, 0), new(7.2f, 0, 4), new(0, 0, 4)];
+        var area = new MapArea("test", 1, new() { ["building:part"] = "yes" }, footprint, []);
+        Check(!StreamFacades.HasWindows(area, "") && StreamFacades.HasWindows(area, "apartments") &&
+            StreamFacades.HasWindows(area with { Tags = new() { ["building:part"] = "yes", ["windows"] = "yes" } }, ""),
+            "Неизвестная часть здания получает глухой фасад; жилой или явно размеченной части доступны окна");
+        Check(!StreamFacades.HasWindows(area with { Tags = new() { ["building"] = "apartments", ["window"] = "no", ["windows"] = "yes" } }, "") &&
+            !StreamFacades.HasWindows(area with { Tags = new() { ["building:part"] = "roof" } }, "apartments"),
+            "Явный запрет окон и секция крыши сохраняются");
+        var mesh = new MeshTriangles();
+        StreamFacades.AddWall(mesh, footprint[0], footprint[1], 3, 9.2f, 9.2f, 0, 7.2f, 3, 3.1f);
+        var uv = mesh.Finish().UV;
+        Check(uv is { Length: 6 } && Mathf.IsEqualApprox(uv.Max(v => v.X), 1) && Mathf.IsEqualApprox(uv.Max(v => v.Y), 1),
+            "Одна текстура покрывает две секции шириной 3,6 м и два этажа");
+    }
+
+    private void CheckJunctionRules()
+    {
+        Vector3[] corners = [new(0, 0, 0), new(14, 0, 0), new(14, 0, 14), new(0, 0, 14)];
+        var roads = corners.SelectMany((p, i) =>
+        {
+            var next = (i + 1) % 4;
+            return new[]
+            {
+                new StreamJunctions.Link(i, next, p, corners[next], 10, 14),
+                new StreamJunctions.Link(i, i + 4, p, p + Vector3.Right * 100, 10, 100)
+            };
+        }).ToArray();
+        var complete = StreamJunctions.Build(roads);
+        Check(complete is { Length: 1 } && complete[0].Covers(new Vector3(7, 0, 7), .01f),
+            "Компактный цикл из четырёх узлов закрывает середину");
+        Check(StreamJunctions.Build([]).Length == 0 && StreamJunctions.Build(roads.Skip(1).ToArray()).Length == 0 &&
+            StreamJunctions.Build(roads.Select(r => r with { Length = r.Length * 5 }).ToArray()).Length == 0 &&
+            StreamJunctions.Build(roads.Select(r => r with { A = Raised(r.A), B = Raised(r.B) }).ToArray()).Length == 0 &&
+            StreamJunctions.Build(roads.Select(r => r with { A = r.A with { Y = float.NaN } }).ToArray()).Length == 0,
+            "Пустой, неполный, широкий, разноуровневый и неизвестный узел не перекрываются асфальтом");
+        var atGrade = new MeshTriangles();
+        var bridge = new MeshTriangles();
+        var block = new Rect2(-30, -30, 60, 60);
+        StreamJunctions.AddOutside(atGrade, Sidewalk(0), block, complete);
+        StreamJunctions.AddOutside(bridge, Sidewalk(5), block, complete);
+        Check(atGrade.Count == 0 && bridge.Count == 6, "Тротуар убирается в пределах площадки только на её уровне");
+
+        static Vector3 Raised(Vector3 p) => p with { Y = p.X > 0 ? 5 : 0 };
+        static List<Vector3> Sidewalk(float y) => [new(6, y, 6), new(8, y, 6), new(8, y, 8), new(6, y, 8)];
+    }
+
+    private void CheckWaterfrontRules()
+    {
+        Vector3[] polygon = [new(-10, 0, 2), new(10, 0, 2), new(10, 0, 14), new(-10, 0, 14)];
+        var area = new MapArea("water", 1, new() { ["water"] = "river" }, polygon, []);
+        var west = new Rect2(-20, -1, 20, 8);
+        var east = new Rect2(0, -1, 20, 8);
+        var roads = new StreamRoadside();
+        static float WaterLevel(Vector3 p) => 1;
+        var unavailable = new MeshTriangles();
+        var overpass = new MeshTriangles();
+        StreamWaterfront.Add(area, WaterLevel, east, 5, roads, _ => 4, unavailable);
+        var road = new StreamRoadside.Road(new Vector3(-10, 5, 0), new Vector3(10, 5, 0), 4, 1, true, false, false, false);
+        roads.Add(road);
+        StreamWaterfront.Add(area, WaterLevel, east, 5, roads, _ => 4, overpass);
+        roads.Add(road with { Bridge = false });
+        var left = new MeshTriangles();
+        var right = new MeshTriangles();
+        var invalid = new MeshTriangles();
+        StreamWaterfront.Add(area, WaterLevel, west, 5, roads, p => 4 + p.X / 20, left);
+        StreamWaterfront.Add(area, WaterLevel, east, 5, roads, p => 4 + p.X / 20, right);
+        StreamWaterfront.Add(area, WaterLevel, east, 5, roads, _ => float.NaN, invalid);
+        Check(unavailable.Count == 0 && overpass.Count == 0 && invalid.Count == 0 &&
+            !StreamWaterfront.IsRiver(area with { Tags = new() { ["water"] = "pond" } }),
+            "Пруд, неподтверждённая отметка берега и один мост над берегом не создают стену");
+        var seamA = left.Finish().Vertices.Where(p => Mathf.IsZeroApprox(p.X)).Distinct().ToHashSet();
+        var seamB = right.Finish().Vertices.Where(p => Mathf.IsZeroApprox(p.X)).Distinct().ToHashSet();
+        Check(seamA.Count == 2 && seamA.SetEquals(seamB), "Две секции подпорной стены совпадают по высоте на шве");
+        var terrain = new StreamShoreTerrain(new Rect2(0, 0, 5, 5), 5);
+        terrain.Add(area, WaterLevel, [new Rect2(0, 1.9f, 5, .2f)]);
+        var cell = new MeshTriangles();
+        terrain.AddCell(cell, Vector2I.Zero, new Vector3(0, 4, 0), new Vector3(5, 4, 0),
+            new Vector3(5, 4, 5), new Vector3(0, 4, 5));
+        var ground = cell.Finish().Vertices;
+        Check(ground.Any(p => Mathf.IsEqualApprox(p.Z, 2) && Mathf.IsEqualApprox(p.Y, 4)) &&
+            ground.Where(p => p.Z > 2.001f).All(p => p.Y < .11f),
+            "Сухой берег доходит до верха стены, рельеф со стороны воды уходит под поверхность");
+    }
+
+    private void Check(bool ok, string description)
+    {
+        if (!ok) failures++;
+        GD.Print((ok ? "PASS: " : "FAIL: ") + description);
+    }
+}

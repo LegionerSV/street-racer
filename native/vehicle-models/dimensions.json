@@ -1,0 +1,6 @@
+{
+  "sport-coupe": {"length": 4.295, "width": 1.760, "height": 1.230, "wheelbase": 2.425, "track": 1.460, "wheelRadius": 0.3157},
+  "urban-hatch": {"length": 4.358, "width": 1.823, "height": 1.484, "wheelbase": 2.648, "track": 1.547, "wheelRadius": 0.32115},
+  "city-sedan": {"length": 4.400, "width": 1.740, "height": 1.470, "wheelbase": 2.600, "track": 1.520, "wheelRadius": 0.31075},
+  "stream-sedan": {"length": 4.405, "width": 1.729, "height": 1.469, "wheelbase": 2.600, "track": 1.514, "wheelRadius": 0.31045}
+}

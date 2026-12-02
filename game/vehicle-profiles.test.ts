@@ -30,7 +30,7 @@ it('автопарк включает обе городские десятки, 
   for (const p of profiles) {
     expect(p.wheelbase).toBeLessThan(p.length - 0.5);
     expect(p.width).toBeGreaterThan(1.6);
-    expect(p.height).toBeGreaterThan(1.3);
+    expect(p.height).toBeGreaterThan(p.kind === 'sport' ? 1.2 : 1.3);
   }
 });
 

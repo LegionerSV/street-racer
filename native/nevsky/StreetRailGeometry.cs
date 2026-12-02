@@ -1,0 +1,211 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Godot;
+
+internal sealed partial class StreetMapBuilder
+{
+    private static bool IsRailway(MapWay way) => way.Tag("railway") is "rail" or "narrow_gauge" or "tram" &&
+        way.Tag("tunnel") is "" or "no" && way.Tag("location") != "underground" &&
+        way.Tag("usage") != "disused" && way.Tag("access") != "no";
+
+    private static RailTrack[] BuildRailways(List<(MapWay Way, MapPoint[] Points)> railways, IEnumerable<Vector3> stations,
+        Rect2 block, Func<Vector3, Vector3> ground, StreamRoadside roads, Dictionary<MapSurface, MeshTriangles> meshes)
+    {
+        if (railways.Count == 0) return [];
+        var links = new Dictionary<long, List<(long Node, float Length)>>();
+        var distances = new Dictionary<long, float>();
+        var nearbyBridges = new PriorityQueue<long, float>();
+        var tracks = new List<RailTrack>();
+        foreach (var (way, nodes) in railways)
+        {
+            if (way.Tag("bridge") is not ("" or "no"))
+                foreach (var node in nodes)
+                    if (distances.TryAdd(node.Id, 0)) nearbyBridges.Enqueue(node.Id, 0);
+            for (var i = 1; i < nodes.Length; i++)
+            {
+                var a = nodes[i - 1]; var b = nodes[i];
+                var length = Flat(a.Position).DistanceTo(Flat(b.Position));
+                if (!links.TryGetValue(a.Id, out var from)) links[a.Id] = from = [];
+                if (!links.TryGetValue(b.Id, out var to)) links[b.Id] = to = [];
+                from.Add((b.Id, length)); to.Add((a.Id, length));
+            }
+        }
+        while (nearbyBridges.TryDequeue(out var node, out var distance))
+        {
+            if (distance != distances[node] || !links.TryGetValue(node, out var neighbors)) continue;
+            foreach (var (target, length) in neighbors)
+            {
+                var next = distance + length;
+                if (next > 350 || next >= distances.GetValueOrDefault(target, float.PositiveInfinity)) continue;
+                distances[target] = next;
+                nearbyBridges.Enqueue(target, next);
+            }
+        }
+
+        foreach (var (way, nodes) in railways)
+        {
+            var points = new List<Vector3>();
+            var bridge = way.Tag("bridge") is not ("" or "no");
+            var finlandBridge = bridge && way.Tag("wikidata") == "Q3562936";
+            var bridgeLength = finlandBridge ? nodes.Zip(nodes.Skip(1),
+                (a, b) => Flat(a.Position).DistanceTo(Flat(b.Position))).Sum() : 0;
+            var firstBank = finlandBridge ? ground(nodes[0].Position).Y : 0;
+            var lastBank = finlandBridge ? ground(nodes[^1].Position).Y : 0;
+            var railHalfWidth = Math.Clamp(Number(way.Tag("gauge"), way.Tag("railway") == "narrow_gauge" ? 750 : 1520), 500, 2200) / 2000;
+            var station = 0f;
+            for (var i = 1; i < nodes.Length; i++)
+            {
+                var a = nodes[i - 1]; var b = nodes[i];
+                var length = Flat(a.Position).DistanceTo(Flat(b.Position));
+                if (length < .05f) continue;
+                var count = Math.Clamp(Mathf.CeilToInt(length / 8), 1, 512);
+                if (points.Count == 0) points.Add(PointAt(0));
+                for (var j = 1; j <= count; j++)
+                {
+                    var sample = PointAt(j / (float)count);
+                    var prev = points[^1];
+                    points.Add(sample);
+                    DrawTrack(prev, sample, railHalfWidth, station + length * (j - 1) / count, way.Tag("railway") == "tram");
+                    if (bridge)
+                        DrawDeck(prev, sample, railHalfWidth + 1.25f, station + length * (j - 1) / count,
+                            station + length * j / count, bridgeLength);
+                }
+                station += length;
+
+                Vector3 PointAt(float t)
+                {
+                    var p = ground(a.Position.Lerp(b.Position, t));
+                    if (bridgeLength > .05f) p.Y = Mathf.Lerp(firstBank, lastBank, (station + t * length) / bridgeLength);
+                    var approach = Math.Min(distances.GetValueOrDefault(a.Id, float.PositiveInfinity) + t * length,
+                        distances.GetValueOrDefault(b.Id, float.PositiveInfinity) + (1 - t) * length);
+                    p.Y += (bridge ? 5 : 5 * Smoother(1 - approach / 350)) + .16f;
+                    return p;
+                }
+            }
+            if (points.Count >= 2 && way.Tag("railway") != "tram")
+                tracks.Add(new RailTrack(way.Id, points.Select(ArrayPoint).ToArray(), way.Tag("service"), way.Nodes));
+        }
+        var sidings = tracks.Where(t => t.Service is "siding" or "yard" or "spur")
+            .Select(track => (Track: track, Path: new TravelPath(track.Points))).Where(t => t.Path.Length >= 85).ToArray();
+        var used = new HashSet<long>();
+        foreach (var station in stations.Where(s => Own(block.Grow(300), s)).OrderBy(s => s.X).ThenBy(s => s.Z))
+        {
+            var best = 250f * 250;
+            TravelPath? found = null;
+            float along = 0;
+            long id = 0;
+            foreach (var (track, path) in sidings)
+            {
+                if (used.Contains(track.Id)) continue;
+                for (var i = 1; i < track.Points.Length; i++)
+                {
+                    var a = CityData.Point(track.Points[i - 1]); var b = CityData.Point(track.Points[i]);
+                    var d = Flat(b - a);
+                    if (d.LengthSquared() <= .01f) continue;
+                    var t = Mathf.Clamp(Flat(station - a).Dot(d) / d.LengthSquared(), 0, 1);
+                    var distance = Flat(a.Lerp(b, t) - station).LengthSquared();
+                    if (distance >= best) continue;
+                    found = path; id = track.Id; best = distance;
+                    along = path.DistanceAt(i - 1) + a.DistanceTo(b) * t;
+                }
+            }
+            if (found == null) continue;
+            used.Add(id);
+            var count = Math.Clamp(Mathf.FloorToInt((found.Length - 35) / 20), 2, 4);
+            var first = Math.Clamp(along - (count - 1) * 10, 15, found.Length - 15 - (count - 1) * 20);
+            for (var i = 0; i < count; i++)
+            {
+                var model = found.Sample(first + i * 20);
+                if (!Own(block, model.Point) || new[] { -7, 0, 7 }.Any(m => roads.Occupied(model.Point + model.Forward * m, 1.6f))) continue;
+                AddWagon(model.Point, model.Forward, meshes[MapSurface.Wagons]);
+            }
+        }
+        return tracks.ToArray();
+
+        void DrawDeck(Vector3 a, Vector3 b, float width, float from, float to, float total)
+        {
+            if (!new Rect2(Flat(a), Vector2.Zero).Expand(Flat(b)).Grow(width).Intersects(block)) return;
+            var mesh = meshes[MapSurface.Structures];
+            var side = Lateral(a, b) * width;
+            var surface = Vector3.Down * .18f;
+            var baseA = a + surface;
+            var baseB = b + surface;
+            var thickness = Vector3.Down * .65f;
+            mesh.Paint(new Color("#666968"));
+            mesh.ClipQuad(baseA - side, baseA + side, baseB + side, baseB - side, block);
+            foreach (var shift in new[] { side, -side })
+            {
+                var u = baseA + shift;
+                var v = baseB + shift;
+                mesh.ClipPolygon([u + thickness, v + thickness, v, u], block, top: false);
+                if (total <= .05f) continue;
+                var upA = Vector3.Up * Arch(from, total);
+                var upB = Vector3.Up * Arch(to, total);
+                var band = Vector3.Up * .36f;
+                mesh.Paint(new Color("#485655"));
+                mesh.ClipPolygon([u + upA, v + upB, v + upB + band, u + upA + band], block, top: false);
+                var upright = (v - u).Normalized() * .23f;
+                mesh.ClipPolygon([u, u + upright, u + upright + upA, u + upA], block, top: false);
+            }
+            if (total > .05f)
+            {
+                for (var span = 1; span <= 4; span++)
+                {
+                    var joint = total * span / 5;
+                    if (joint < from || joint >= to) continue;
+                    var center = baseA.Lerp(baseB, (joint - from) / (to - from));
+                    if (!Own(block, center)) continue;
+                    var direction = (baseB - baseA).Normalized();
+                    mesh.Paint(new Color("#858580"));
+                    mesh.Box(center + Vector3.Down * 11, direction * 1.6f, side * 1.3f, 10.4f);
+                    if (span is not (2 or 3)) continue;
+                    mesh.Paint(new Color("#536361"));
+                    foreach (var shift in new[] { side, -side })
+                        mesh.Box(center + shift, direction * .53f, side.Normalized() * .42f, 12);
+                }
+            }
+
+            static float Arch(float station, float total)
+            {
+                var span = Math.Clamp(station / total * 5, 0, 5);
+                var fraction = span % 1;
+                if (span is >= 2 and < 3) return 1.1f;
+                return 1.1f + 9 * Mathf.Sin(fraction * Mathf.Pi);
+            }
+        }
+
+        void DrawTrack(Vector3 a, Vector3 b, float gauge, float start, bool tram)
+        {
+            if (!new Rect2(Flat(a), Vector2.Zero).Expand(Flat(b)).Grow(3).Intersects(block)) return;
+            var side = Lateral(a, b);
+            foreach (var offset in new[] { -gauge, gauge })
+                meshes[MapSurface.Rail].ClipQuad(a + side * (offset - .05f), a + side * (offset + .05f),
+                    b + side * (offset + .05f), b + side * (offset - .05f), block);
+            if (tram) return;
+            var length = Flat(a).DistanceTo(Flat(b));
+            var heading = (b - a).Normalized() * .12f;
+            for (var at = (1.1f - start % 1.1f) % 1.1f; at < length; at += 1.1f)
+            {
+                var p = a.Lerp(b, at / length) - Vector3.Up * .025f;
+                var cross = side * (gauge + .45f);
+                if (roads.Occupied(p, .20f)) continue;
+                meshes[MapSurface.Sleepers].ClipQuad(p - cross - heading, p + cross - heading,
+                    p + cross + heading, p - cross + heading, block);
+            }
+        }
+    }
+
+    private static void AddWagon(Vector3 point, Vector3 forward, MeshTriangles mesh)
+    {
+        var cross = forward.Cross(Vector3.Up);
+        Box(point + Vector3.Up * .30f, 7.5f, 1.28f, .40f);
+        Box(point + Vector3.Up * .70f, 7.2f, 1.46f, 2.3f);
+        Box(point + Vector3.Up * 3, 7.14f, 1.52f, .16f);
+        for (var i = -6; i <= 6; i += 2)
+            foreach (var r in new[] { -1, 1 }) Box(point + forward * i + cross * (r * 1.48f) + Vector3.Up * .72f, .08f, .09f, 2.25f);
+
+        void Box(Vector3 p, float halfLength, float halfWidth, float h) =>
+            mesh.Box(p, forward * halfLength, cross * halfWidth, h);
+    }
+}

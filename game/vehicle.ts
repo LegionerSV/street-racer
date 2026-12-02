@@ -58,6 +58,7 @@ export class PlayerCar {
     const tyreCompensation=!handbrake&&this.speed>3?requestedYaw*1200/2.75*(1.4/(2*frontStiffness)-1.35/(2*rearStiffness)):0;
     const steerAngle=clamp(baseAngle+tyreCompensation,-.58,.58);
     const world=mesh.getWorldMatrix(),physics=this.scene.getPhysicsEngine() as unknown as PhysicsEngine;
+    const { wheelRadius } = this.visual.profile;
     let contacts=0;
     for(let i=0;i<4;i++){
       const wheel=this.visual.wheels[i],mount=Vector3.TransformCoordinates(new Vector3(i%2?.82:-.82,.05,i<2?1.35:-1.4),world),result=new PhysicsRaycastResult();
@@ -76,10 +77,10 @@ export class PlayerCar {
           const lateral=clamp(-sideSpeed*stiffness,-capacity,capacity);
           body.applyForce(wheelRight.scale(lateral),mount);
         }
-        wheel.position.y+=(clamp(.05-distance+.37,-.8,-.12)-wheel.position.y)*Math.min(1,dt*24);
+        wheel.position.y+=(clamp(.05-distance+wheelRadius,-.8,-.12)-wheel.position.y)*Math.min(1,dt*24);
       }else wheel.position.y+=(-.7-wheel.position.y)*Math.min(1,dt*16);
       wheel.rotation.y=i<2?steerAngle:0;
-      if(!(handbrake&&i>=2))for(const child of wheel.getChildMeshes())child.rotation.x+=this.speed/.37*dt;
+      if(!(handbrake&&i>=2))for(const child of wheel.getChildMeshes())child.rotation.x+=this.speed/wheelRadius*dt;
     }
     this.grounded=contacts>=2;this.slip=Math.atan2(Vector3.Dot(velocity,r),Math.abs(this.speed)+.1);
     const boost=this.nitro.step(dt,boostRequest,this.grounded&&this.speed>=0&&!brake&&!handbrake,hold);

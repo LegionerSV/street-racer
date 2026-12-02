@@ -1,0 +1,44 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Выбор района Петербурга</title>
+<style>
+*{box-sizing:border-box}body{margin:24px;background:#142127;color:#e7f1ee;font:16px system-ui}p{max-width:76ch}main{display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:20px}.view{position:relative;background:#182e35;width:100%;aspect-ratio:1.7;overflow:hidden;border-radius:7px}.view canvas{position:absolute;inset:0;width:100%;height:100%}.menu,.mapbar{position:absolute;background:#152630ee;padding:.65em;color:white;border-radius:6px;font-size:clamp(10px,1.4vw,15px)}.menu{left:2%;top:7%;width:29%}.menu b{display:block;font-size:1.28em;margin-bottom:.5em}.menu>span,.menu strong{display:block;margin:.45em 0;padding:.45em;background:#29444b;border-radius:4px}.menu strong{background:#a0e6c2;color:#142925}.mapbar{right:3%;top:7%;max-width:60%}.mapbar button{border:0;padding:.4em .65em;background:#2b454e;color:#fff;border-radius:4px;cursor:pointer}.view .pill{display:inline-block;margin-top:.4em}.foot{position:absolute;right:3%;bottom:3%;font-size:9px}.variants{margin-bottom:18px}label{color:#a2c1bc}
+</style>
+<h1>Карта выбора района</h1>
+<p>Мой выбор — А. При первом запуске виден весь доступный Петербург, а колесо мыши приближает улицы. Панораму можно двигать правой кнопкой мыши.</p>
+<div class="variants"><label>Состояние в обоих вариантах <select id="state"><option>Карта готова</option><option>Подготовка района</option><option>Вне покрытия</option><option>Кэш отсутствует</option></select></label></div>
+<main>
+<article><h2>А · Весь Петербург при открытии</h2><div class="view"><canvas width="760" height="450" aria-label="Обзор города"></canvas><div class="menu"><b>Street Racer</b>Выбери район<span>Невский проспект ▾</span><span class="coords">59.93450, 30.33550</span><strong class="action">Выехать на улицы</strong><small class="message">Карта доступна без сети</small></div><div class="mapbar"><button>−</button> <button>+</button> <button>Весь Петербург</button></div><div class="foot">© OpenStreetMap contributors</div></div><p>Левое меню и управление выездом остаются знакомыми. Для улиц нужен один жест приближения.</p></article>
+<article><h2>Б · Центр при открытии</h2><div class="view"><canvas width="760" height="450" aria-label="Масштаб центра"></canvas><div class="menu"><b>Street Racer</b>Выбери район<span>Невский проспект ▾</span><span class="coords">59.93450, 30.33550</span><strong class="action">Выехать на улицы</strong><small class="message">Карта доступна без сети</small></div><div class="mapbar"><button>−</button> <button>+</button> <button>Весь Петербург</button></div><div class="foot">© OpenStreetMap contributors</div></div><p>В центре сразу различимы улицы. Для внешних районов нужно сначала выйти на обзор города.</p></article>
+</main>
+<script>
+const outline=[[.29,.29],[.37,.24],[.41,.15],[.55,.15],[.61,.21],[.81,.27],[.87,.41],[.84,.58],[.91,.7],[.75,.84],[.53,.82],[.49,.75],[.34,.76],[.24,.69],[.28,.55],[.28,.47],[.33,.42],[.3,.36]];
+const rivers=[[[.22,.49],[.4,.46],[.48,.41],[.57,.47],[.61,.55],[.74,.62],[.81,.55]]];
+const views=[...document.querySelectorAll('.view')];
+function paint(el,i) {
+ const c=el.querySelector('canvas'), g=c.getContext('2d'), scale=Number(el.dataset.z|| (i?2.65:1));
+ const transform = ([x,y]) => [(x-.58)*c.width*scale+c.width*.65,(y-.48)*c.height*scale+c.height*.54];
+ const draw=(points,close,fill,stroke,width)=>{
+  g.beginPath(); points.forEach((p,i)=>g[i?'lineTo':'moveTo'](...transform(p))); if(close)g.closePath();
+  if(fill){g.fillStyle=fill;g.fill()} if(stroke){g.lineWidth=width;g.strokeStyle=stroke;g.stroke()}
+ };
+ g.fillStyle='#16303a';g.fillRect(0,0,c.width,c.height);
+ draw(outline,true,'#233e3d','#6a998f',1.7);
+ for(let k=0;k<24;k++){
+  const z=k/24,y=.22+z*.55,x=.36+.21*(Math.sin(k*.37)*.5+.5);
+  draw([[x-.03,y-.1],[x+.12,y],[x+.22,y-.02],[.78+z*.06,y+.08]],false,null,k%5===0?'#95a095':'#536d68',k%5===0?1.2:.75);
+ }
+ rivers.forEach(r=>draw(r,false,null,'#33576b',Math.max(5,scale*7)));
+ const [x,y]=transform([.58,.48]);g.fillStyle='#a1eed0';g.beginPath();g.arc(x,y,5,0,Math.PI*2);g.fill();
+}
+views.forEach((el,i)=> {
+ paint(el,i);
+ [...el.querySelectorAll('button')].forEach((b,j)=>b.onclick=()=> {
+  const z=Number(el.dataset.z||(i?2.65:1));el.dataset.z=j===2?1:Math.max(.7,Math.min(7,z*(j===0?.72:1.38)));paint(el,i);
+ });
+});
+state.onchange=()=>views.forEach(el=>{
+ el.querySelector('.action').textContent=['Выехать на улицы','Подготовка района…','Выехать на улицы','Выехать на улицы'][state.selectedIndex];
+ el.querySelector('.message').textContent=['Карта доступна без сети','Подготовка ближайших кварталов','Для этой точки нет тайла в кэше','Доступна карта центра'][state.selectedIndex];
+});
+</script>

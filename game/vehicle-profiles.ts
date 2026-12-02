@@ -54,9 +54,9 @@ export const VEHICLE_PROFILES = {
   'sport-coupe': profile(
     'sport',
     'Спортивное купе',
-    'Собирательное купе',
-    [4.34, 1.84, 1.4, 2.75],
-    { wheelRadius: 0.37, weights: [0, 0] },
+    'Mazda RX-7 FD',
+    [4.295, 1.76, 1.23, 2.425],
+    { wheelRadius: 0.322, track: 1.46, weights: [0, 0] },
   ),
   'city-sedan': profile(
     'sedan',
@@ -83,8 +83,8 @@ export const VEHICLE_PROFILES = {
     'hatch',
     'Городской хэтчбек',
     'Ford Focus',
-    [4.34, 1.82, 1.5, 2.65],
-    { aged: true, weights: [10, 14] },
+    [4.358, 1.823, 1.484, 2.648],
+    { aged: true, track: 1.548, weights: [10, 14] },
   ),
   'long-liftback': profile(
     'sedan',

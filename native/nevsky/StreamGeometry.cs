@@ -1,0 +1,127 @@
+using System;
+using System.Collections.Generic;
+using Godot;
+
+internal enum MapSurface
+{
+    Terrain, Road, Junction, Sidewalk, Markings, Buildings, Water, Quay, Rail, Sleepers, Paved, Platform, Structures,
+    TreeTrunks, Wagons, Vessels, BrickFacade, StoneFacade, ModernFacade, WoodFacade, BareBrickFacade, BareStoneFacade,
+    BareModernFacade, BareWoodFacade, FacadeTrim
+}
+
+internal sealed record SurfaceData(Vector3[] Vertices, Vector3[] Normals, Color[]? Colors = null, Vector2[]? UV = null);
+
+internal sealed record StreamGeometry(
+    Dictionary<MapSurface, SurfaceData> Surfaces, RoadInfo[] Roads, StreetProp[] Props,
+    StreamTree[] Trees, float[][][] Buildings, float[][][] Water, float[][][] Parks, StreamTurnRules TurnRules, RailTrack[] Rails);
+
+internal readonly record struct StreamTree(long Id, Vector3 Point, float Height);
+
+internal sealed class MeshTriangles
+{
+    private readonly List<Vector3> vertices = [];
+    private readonly List<Vector3> normals = [];
+    private List<Color>? colors;
+    private List<Vector2>? uv;
+    private Color tint = Colors.White;
+    internal int Count => vertices.Count;
+
+    private void Add(Vector3 a, Vector3 b, Vector3 c, bool top, Vector2 ua, Vector2 ub, Vector2 uc)
+    {
+        var normal = (c - a).Cross(b - a);
+        if (normal.LengthSquared() < .000001f) return;
+        if (top && normal.Y < 0)
+        {
+            (b, c) = (c, b);
+            (ub, uc) = (uc, ub);
+            normal = -normal;
+        }
+        normal = normal.Normalized();
+        vertices.Add(a); vertices.Add(b); vertices.Add(c);
+        normals.Add(normal); normals.Add(normal); normals.Add(normal);
+        if (colors != null) { colors.Add(tint); colors.Add(tint); colors.Add(tint); }
+        if (uv != null) { uv.Add(ua); uv.Add(ub); uv.Add(uc); }
+    }
+
+    internal void Add(Vector3 a, Vector3 b, Vector3 c, bool top = false) => Add(a, b, c, top, default, default, default);
+
+    internal void Paint(Color color)
+    {
+        if (colors == null)
+        {
+            colors = new List<Color>(vertices.Count);
+            for (var i = 0; i < vertices.Count; i++) colors.Add(tint);
+        }
+        tint = color;
+    }
+
+    internal void Quad(Vector3 a, Vector3 b, Vector3 c, Vector3 d, bool top = false)
+    {
+        Add(a, b, c, top);
+        Add(a, c, d, top);
+    }
+
+    internal void Polygon(IReadOnlyList<Vector3> polygon, bool top, Func<Vector3, Vector2>? texture = null)
+    {
+        if (polygon.Count < 3) return;
+        var a = polygon[0];
+        if (texture == null)
+        {
+            for (var i = 2; i < polygon.Count; i++) Add(a, polygon[i - 1], polygon[i], top);
+            return;
+        }
+        uv ??= new List<Vector2>(new Vector2[vertices.Count]);
+        var origin = texture(a);
+        for (var i = 2; i < polygon.Count; i++)
+            Add(a, polygon[i - 1], polygon[i], top, origin, texture(polygon[i - 1]), texture(polygon[i]));
+    }
+
+    internal void Box(Vector3 center, Vector3 halfLength, Vector3 halfWidth, float height)
+    {
+        var a = center - halfLength - halfWidth;
+        var b = center - halfLength + halfWidth;
+        var c = center + halfLength + halfWidth;
+        var d = center + halfLength - halfWidth;
+        var up = Vector3.Up * height;
+        Quad(a, b, b + up, a + up);
+        Quad(b, c, c + up, b + up);
+        Quad(c, d, d + up, c + up);
+        Quad(d, a, a + up, d + up);
+        Quad(a + up, b + up, c + up, d + up, true);
+    }
+
+    internal void ClipQuad(Vector3 a, Vector3 b, Vector3 c, Vector3 d, Rect2 bounds) => ClipPolygon([a, b, c, d], bounds);
+
+    internal void ClipPolygon(List<Vector3> polygon, Rect2 bounds, bool top = true, Func<Vector3, Vector3>? surface = null)
+    {
+        Clip(bounds.Position.X, true, true);
+        Clip(bounds.End.X, true, false);
+        Clip(bounds.Position.Y, false, true);
+        Clip(bounds.End.Y, false, false);
+        if (surface != null)
+            for (var i = 0; i < polygon.Count; i++) polygon[i] = surface(polygon[i]);
+        for (int i = 2; i < polygon.Count; i++) Add(polygon[0], polygon[i - 1], polygon[i], top);
+
+        void Clip(float limit, bool x, bool minimum)
+        {
+            if (polygon.Count == 0) return;
+            var result = new List<Vector3>(polygon.Count + 2);
+            var previous = polygon[^1];
+            var lastDistance = Distance(previous);
+            foreach (var point in polygon)
+            {
+                var distance = Distance(point);
+                if ((distance >= 0) != (lastDistance >= 0))
+                    result.Add(previous.Lerp(point, lastDistance / (lastDistance - distance)));
+                if (distance >= 0) result.Add(point);
+                previous = point;
+                lastDistance = distance;
+            }
+            polygon = result;
+
+            float Distance(Vector3 p) => ((x ? p.X : p.Z) - limit) * (minimum ? 1 : -1);
+        }
+    }
+
+    internal SurfaceData Finish() => new(vertices.ToArray(), normals.ToArray(), colors?.ToArray(), uv?.ToArray());
+}

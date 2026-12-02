@@ -1,4 +1,5 @@
 import { createCar } from './vehicle-model';
+import type { VehicleTuning } from './vehicle-coachwork';
 import {
   DEFAULT_MODELS,
   type CarKind,
@@ -7,6 +8,7 @@ import {
   type VehicleProfile,
 } from './vehicle-profiles';
 export { createCar } from './vehicle-model';
+export type { VehicleTuning } from './vehicle-coachwork';
 export type { CarKind } from './vehicle-profiles';
 import {
   Color3,
@@ -37,6 +39,7 @@ export type CarVisual = {
   root: Mesh;
   profile: VehicleProfile;
   wheels: TransformNode[];
+  rearSpoiler?: TransformNode;
   lamps: AbstractMesh[];
   brakeLights: AbstractMesh[];
   indicators: [AbstractMesh[], AbstractMesh[]];
@@ -68,13 +71,15 @@ export function createTrafficCar(
   racing = false,
   model: VehicleModelId = DEFAULT_MODELS[kind],
   finish: PaintFinish = 'standard',
+  tuning: VehicleTuning = {},
 ): CarVisual {
   let palette = trafficModels.get(scene);
   if (!palette) {
     palette = new Map();
     trafficModels.set(scene, palette);
   }
-  const key = model + color + finish + (racing ? '-racing' : '');
+  const geometryKey = `${model}/${finish}/${racing}/${tuning.rearSpoiler ?? 'stock'}/${tuning.rims ?? 'stock'}/${tuning.headlights ?? 'raised'}/${tuning.frontFogLights ?? false}`;
+  const key = `${geometryKey}/${color}`;
   let source = palette.get(key);
   if (!source) {
     source = createCar(
@@ -85,14 +90,14 @@ export function createTrafficCar(
       racing,
       model,
       finish,
+      tuning,
     );
     let geometries = trafficGeometry.get(scene);
     if (!geometries) {
       geometries = new Map();
       trafficGeometry.set(scene, geometries);
     }
-    const geometryKey = model + finish + (racing ? '-racing' : ''),
-      meshes = [source.root, ...source.root.getChildMeshes()] as Mesh[];
+    const meshes = [source.root, ...source.root.getChildMeshes()] as Mesh[];
     const template = geometries.get(geometryKey);
     if (template)
       meshes.forEach((mesh, i) => {
@@ -133,6 +138,7 @@ export function createTrafficCar(
     lamps: AbstractMesh[] = [],
     brakeLights: AbstractMesh[] = [],
     indicators: [AbstractMesh[], AbstractMesh[]] = [[], []];
+  let rearSpoiler: TransformNode | undefined;
   function copy(parent: TransformNode, target: TransformNode) {
     for (const child of parent.getChildren()) {
       if (!(child instanceof TransformNode)) continue;
@@ -168,6 +174,7 @@ export function createTrafficCar(
           if (source!.indicators[i].includes(child)) indicators[i].push(m);
       }
       if (source!.wheels.includes(child)) wheels.push(instance);
+      if (child === source!.rearSpoiler) rearSpoiler = instance;
       copy(child, instance);
     }
   }
@@ -176,6 +183,7 @@ export function createTrafficCar(
     root,
     profile: source.profile,
     wheels,
+    rearSpoiler,
     lamps,
     brakeLights,
     indicators,

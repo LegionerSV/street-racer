@@ -1,0 +1,89 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Godot;
+
+internal sealed class StreamBuildingCuts
+{
+    private const float EdgeMargin = .004f;
+    private readonly List<Prism> masks = [];
+
+    internal readonly record struct Passage(Vector3 A, Vector3 B, float Width)
+    {
+        internal Rect2 Bounds => new Rect2(Flat(A), Vector2.Zero).Expand(Flat(B)).Grow(Width / 2);
+    }
+
+    private sealed record Prism(Vector3[] Ring, Rect2 Bounds, float Floor, float Ceiling, Vector3 Origin, Vector2 Slope);
+
+    internal void AddPart(MapArea area, float floor, float ceiling, Rect2 target)
+    {
+        foreach (var (a, b, c, d) in MapAreas.GroundSlices(area, target))
+            Add([a, b, c, d], floor, ceiling, default, default);
+    }
+
+    internal void AddPassage(Passage passage, float clearance = 5.5f, float approach = 0)
+    {
+        var line = Flat(passage.B - passage.A);
+        if (line.LengthSquared() < .0001f || passage.Width <= 0) return;
+        var side = new Vector3(line.Y, 0, -line.X).Normalized() * (passage.Width / 2);
+        var along = new Vector3(line.X, 0, line.Y).Normalized() * approach;
+        Add([passage.A - along + side, passage.B + along + side, passage.B + along - side, passage.A - along - side], -1000, clearance,
+            passage.A, line * ((passage.B.Y - passage.A.Y) / line.LengthSquared()));
+    }
+
+    internal void AddArchedOpening(MapArea area, float floor, float height)
+    {
+        var ring = area.Outer;
+        var edge = ring.Select((p, i) => Flat(ring[(i + 1) % ring.Length] - p))
+            .MaxBy(side => side.LengthSquared());
+        if (edge.LengthSquared() < .01f) return;
+        var center = ring.Aggregate(Vector3.Zero, (sum, p) => sum + p) / ring.Length;
+        var axis = new Vector3(-edge.Y, 0, edge.X).Normalized();
+        var half = ring.Max(p => Math.Abs((p - center).Dot(axis))) + 2;
+        center.Y = floor;
+        AddPassage(new Passage(center - axis * half, center + axis * half, Math.Min(14, edge.Length() * .42f)),
+            Math.Min(14, height * .58f));
+    }
+
+    internal void Draw(MeshTriangles mesh, List<Vector3> polygon, bool top = false, Func<Vector3, Vector2>? uv = null)
+    {
+        if (masks.Count == 0)
+        {
+            mesh.Polygon(polygon, top, uv);
+            return;
+        }
+        var bounds = Bounds(polygon).Grow(EdgeMargin);
+        var low = polygon.Min(p => p.Y);
+        var high = polygon.Max(p => p.Y);
+        List<List<Vector3>> pieces = [polygon];
+        foreach (var mask in masks)
+        {
+            if (!bounds.Intersects(mask.Bounds)) continue;
+            var delta = bounds.Size.Length() * mask.Slope.Length();
+            var grade = mask.Origin.Y + (bounds.GetCenter() - Flat(mask.Origin)).Dot(mask.Slope);
+            if (high < grade + mask.Floor - delta - EdgeMargin || low > grade + mask.Ceiling + delta + EdgeMargin) continue;
+            var next = new List<List<Vector3>>();
+            foreach (var piece in pieces)
+            {
+                var inside = StreamMeshClip.Keep(piece, p => AtHeight(p) - mask.Floor + EdgeMargin, next);
+                inside = StreamMeshClip.Keep(inside, p => mask.Ceiling - AtHeight(p) + EdgeMargin, next);
+                StreamMeshClip.Convex(inside, mask.Ring, next, EdgeMargin);
+            }
+            pieces = next;
+            if (pieces.Count == 0) return;
+
+            float AtHeight(Vector3 p) => p.Y - mask.Origin.Y - Flat(p - mask.Origin).Dot(mask.Slope);
+        }
+        foreach (var piece in pieces) mesh.Polygon(piece, top, uv);
+    }
+
+    private void Add(Vector3[] ring, float floor, float ceiling, Vector3 origin, Vector2 slope)
+    {
+        if (float.IsFinite(floor) && float.IsFinite(ceiling) && ceiling > floor)
+            masks.Add(new Prism(ring, Bounds(ring).Grow(EdgeMargin), floor, ceiling, origin, slope));
+    }
+
+    private static Rect2 Bounds(IReadOnlyList<Vector3> points) => points.Aggregate(new Rect2(Flat(points[0]), Vector2.Zero),
+        (bounds, point) => bounds.Expand(Flat(point)));
+    private static Vector2 Flat(Vector3 p) => new(p.X, p.Z);
+}

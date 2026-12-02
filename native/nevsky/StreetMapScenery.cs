@@ -1,0 +1,176 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Text.RegularExpressions;
+using Godot;
+
+internal sealed partial class StreetMapBuilder
+{
+    private static readonly Regex ParkName = new(@"(^|\s)парк(\s|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static bool IsWater(MapArea a) => a.Tag("natural") == "water" || a.Tag("waterway") == "riverbank" ||
+        a.Tag("landuse") is "reservoir" or "basin";
+
+    private static bool IsBuilding(MapArea a) => a.Tag("building") is not ("" or "no") || a.Tag("building:part") is not ("" or "no") ||
+        a.Tag("man_made") is "tower" or "lighthouse" or "water_tower" or "ship";
+
+    private static bool IsPaved(MapArea a) => a.Tag("indoor") == "" && a.Tag("location") != "underground" &&
+        (a.Tag("place") == "square" || a.Tag("area:highway") != "" || a.Tag("highway") == "pedestrian" && a.Tag("area") == "yes");
+
+    private static bool IsPlatform(MapArea a) => (a.Tag("railway") == "platform" ||
+        a.Tag("public_transport") == "platform" && a.Tag("train") == "yes") &&
+        a.Tag("location") != "underground" && a.Tag("subway") != "yes" && a.Tag("tunnel") is "" or "no";
+
+    private static bool IsGreen(MapArea a) => a.Tag("landuse") is "grass" or "forest" or "recreation_ground" or "meadow" ||
+        a.Tag("leisure") == "park" || a.Tag("natural") == "wood";
+
+    private static string? Barrier(MapWay way) => way.Tag("barrier") switch
+    {
+        "wall" or "city_wall" or "retaining_wall" => "wall",
+        "fence" or "railing" => "park",
+        "guard_rail" => "bridge",
+        _ when way.Tag("historic") == "citywalls" => "wall",
+        _ => null
+    };
+
+    private static void AddParkTrees(MapArea area, Vector2I key, Rect2 block, Func<Vector3, float> height,
+        StreamRoadside roadside, List<StreamTree> trees)
+    {
+        for (var i = 0; i < 24; i++)
+        {
+            var p = new Vector3(
+                block.Position.X + (float)(Seed(area.Id + key.X * 771L + key.Y * 991L + i * 31L) * block.Size.X), 0,
+                block.End.Y - (float)(Seed(area.Id + key.X * 887L + key.Y * 773L + i * 87L) * block.Size.Y));
+            if (!area.Contains(p)) continue;
+            p.Y = height(p);
+            if (!roadside.Occupied(p, 3)) trees.Add(new StreamTree(area.Id * 31 + key.X * 771L + key.Y * 991L + i, p, 0));
+        }
+    }
+
+    internal static double Seed(long id)
+    {
+        var n = unchecked((uint)id);
+        n = unchecked((n ^ n >> 16) * 73244475);
+        n = unchecked((n ^ n >> 16) * 73244475);
+        return (n ^ n >> 16) / 4294967296.0;
+    }
+
+    private static void AddFences(MapArea[] areas, MapArea[] water, List<(MapWay Way, Vector3[] Points)> barriers,
+        List<(string Id, long Way, Vector3 A, Vector3 B)> bridges, StreamRoadside roadside, Rect2 block,
+        Func<Vector3, float> height, List<StreetProp> props, StreamJunctions.Crossing[] crossings, CancellationToken token)
+    {
+        var explicitFences = new List<(Vector3 A, Vector3 B)>();
+        foreach (var (way, line) in barriers)
+        {
+            token.ThrowIfCancellationRequested();
+            var fence = Barrier(way)!;
+            var taggedHeight = Number(way.Tag("height"), fence == "wall" ? 1.7f : fence == "bridge" ? 1.04f : 1.82f);
+            var taggedWidth = Number(way.Tag("width"), fence == "wall" ? .65f : .12f);
+            for (var i = 1; i < line.Length; i++)
+                AddLine($"osm-fence/{way.Id}/{i}", line[i - 1], line[i], fence,
+                    Math.Clamp(taggedHeight, .25f, 25), Math.Clamp(taggedWidth, .05f, 6), snap: fence == "park", explicitSource: true);
+        }
+        foreach (var area in areas)
+        {
+            if (area.Tag("leisure") != "park") continue;
+            var name = area.Tags.GetValueOrDefault("name:ru", area.Tag("name"));
+            if (!ParkName.IsMatch(name) || name.Contains("сквер", StringComparison.OrdinalIgnoreCase)) continue;
+            for (var i = 0; i < area.Outer.Length; i++)
+                AddLine($"park/{area.Key}/{i}", area.Outer[i], area.Outer[(i + 1) % area.Outer.Length],
+                    "park", 0, 0, snap: true);
+        }
+        foreach (var (id, way, a, b) in bridges)
+            AddSection(id, a, b, "bridge", 1.04f, .12f, way);
+
+        const float reach = 60;
+        var banks = water.Where(StreamWaterfront.IsRiver).ToArray();
+        if (banks.Length == 0) return;
+        var shores = banks.SelectMany(a => a.Holes.Prepend(a.Outer))
+            .SelectMany(ring => ring.Select((a, i) => (A: a, B: ring[(i + 1) % ring.Length])))
+            .Where(s => new Rect2(Flat(s.A), Vector2.Zero).Expand(Flat(s.B)).Grow(reach).Intersects(block))
+            .ToArray();
+        foreach (var road in roadside.Roads)
+        {
+            if (road.Bridge || road.Tunnel || !Own(block.Grow(14), road.A.Lerp(road.B, .5f))) continue;
+            var normal = new Vector3(road.Line.Y, 0, -road.Line.X).Normalized();
+            var left = Bank(road.WalkLeft, 1);
+            var right = Bank(road.WalkRight, -1);
+            var side = left.Score < right.Score ? left : right;
+            if (side.Score >= reach || Math.Abs(left.Score - right.Score) <= .2f) continue;
+            if (!roadside.FacesWater(side.A.Lerp(side.B, .5f), side.Shore, road.Way)) continue;
+            var tag = FormattableString.Invariant($"bank/{road.Way}/{road.A.X:F2}/{road.A.Z:F2}");
+            AddSection(tag, side.A, side.B, "embankment", 0, 0, road.Way);
+
+            (Vector3 A, Vector3 B, Vector3 Shore, float Score) Bank(bool walk, int sign)
+            {
+                var offset = normal * ((road.HalfWidth + (walk ? 1.48f : .35f)) * sign) + Vector3.Up * (walk ? .1f : 0);
+                var a = road.A + offset; var b = road.B + offset;
+                var middle = a.Lerp(b, .5f);
+                if (banks.Any(bank => bank.Contains(middle))) return (a, b, middle, 0);
+                var best = reach * reach;
+                var closest = middle;
+                foreach (var (start, end) in shores)
+                {
+                    var edge = Flat(end - start);
+                    var squared = edge.LengthSquared();
+                    if (squared <= .0001f) continue;
+                    var nearest = Flat(start) + edge * Math.Clamp(Flat(middle - start).Dot(edge) / squared, 0, 1);
+                    var toBank = nearest - Flat(middle);
+                    if (toBank.Dot(Flat(normal * sign)) <= 0 || toBank.LengthSquared() >= best) continue;
+                    best = toBank.LengthSquared();
+                    closest = new Vector3(nearest.X, middle.Y, nearest.Y);
+                }
+                return (a, b, closest, Mathf.Sqrt(best));
+            }
+        }
+
+        void AddLine(string id, Vector3 a, Vector3 b, string fence, float tall, float wide, bool snap = false, bool explicitSource = false)
+        {
+            var length = Flat(a).DistanceTo(Flat(b));
+            var limits = new Rect2(Flat(a), Vector2.Zero).Expand(Flat(b));
+            if (length < .25f || !limits.Grow(3).Intersects(block)) return;
+            var count = Math.Max(1, Mathf.CeilToInt(length / 10));
+            for (var i = 0; i < count; i++)
+            {
+                var p = a.Lerp(b, i / (float)count); var q = a.Lerp(b, (i + 1) / (float)count);
+                if (!Own(block.Grow(5), p.Lerp(q, .5f))) continue;
+                p.Y = height(p);
+                q.Y = height(q);
+                if (snap)
+                {
+                    var along = q - p;
+                    p = roadside.SnapParkEdge(p, along);
+                    q = roadside.SnapParkEdge(q, along);
+                }
+                AddSection($"{id}/{i}", p, q, fence, tall, wide, 0, snap, explicitSource);
+            }
+        }
+
+        void AddSection(string id, Vector3 a, Vector3 b, string fence, float tall, float wide, long skip,
+            bool fallback = false, bool explicitSource = false)
+        {
+            var part = 0;
+            foreach (var (p, q) in roadside.FreeSpans(a, b, skip, bridge: fence == "bridge", crossings: crossings,
+                margin: fence == "embankment" ? .62f : Math.Max(.22f, wide / 2 + .12f)))
+            {
+                var piece = part++;
+                var center = p.Lerp(q, .5f);
+                if (!Own(block, center) || fallback && explicitFences.Any(pair => NearExplicit(pair, center, q - p))) continue;
+                var length = Flat(p).DistanceTo(Flat(q));
+                var heading = Mathf.Atan2(p.X - q.X, p.Z - q.Z);
+                props.Add(new StreetProp($"{id}/{piece}", fence == "wall" ? "wall" : "fence", fence,
+                    ArrayPoint(center), heading, length, q.Y - p.Y, tall, wide));
+                if (explicitSource) explicitFences.Add((p, q));
+            }
+        }
+    }
+
+    private static bool NearExplicit((Vector3 A, Vector3 B) line, Vector3 point, Vector3 direction)
+    {
+        var axis = Flat(line.B - line.A); var offset = Flat(point - line.A);
+        if (axis.LengthSquared() < .01f || Math.Abs(axis.Normalized().Dot(Flat(direction).Normalized())) < .85f) return false;
+        var t = offset.Dot(axis) / axis.LengthSquared();
+        return t >= -.15f && t <= 1.15f && offset.DistanceSquaredTo(axis * Mathf.Clamp(t, 0, 1)) < .85f * .85f;
+    }
+}
