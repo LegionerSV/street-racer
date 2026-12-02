@@ -32,7 +32,7 @@ public partial class StreetGame
             catch (OperationCanceledException) { }
             catch (Exception e) { GD.PushWarning("Не удалось построить маршруты района. " + e.Message); }
         }
-        if (raceSearch != null || map.HasOriginalCell(stream.Cell(point)) || stream.GeneratedCount < 5 ||
+        if (raceSearch != null || map.HasCuratedRouteCell(stream.Cell(point)) || stream.GeneratedCount < 5 ||
             raceSearchCenter is { } last && point.DistanceSquaredTo(last) < 550 * 550) return;
         var key = stream.Cell(point);
         var anchor = new Vector3((key.X + .5f) * map.Size, 0, -(key.Y + .5f) * map.Size);
@@ -50,9 +50,9 @@ public partial class StreetGame
     {
         foreach (var marker in streamedMarkers) marker.QueueFree();
         streamedMarkers.Clear();
-        map.StreamedRaces = routes;
+        map.StreamedRaces = Array.FindAll(routes, map.HasRouteCoverage);
         if (raceMarkers == null) return;
-        foreach (var route in routes)
+        foreach (var route in map.StreamedRaces)
         {
             var marker = Marker(new Color(.34f, .92f, .60f));
             raceMarkers.AddChild(marker);

@@ -1,0 +1,18 @@
+[gd_resource type="NoiseTexture2D" load_steps=3 format=3]
+
+[sub_resource type="FastNoiseLite" id="PlasterNoise"]
+noise_type = 3
+frequency = 0.115
+fractal_octaves = 5
+fractal_gain = 0.57
+
+[sub_resource type="Gradient" id="PlasterTone"]
+offsets = PackedFloat32Array(0, 0.28, 0.75, 1)
+colors = PackedColorArray(0.81, 0.8, 0.78, 1, 0.895, 0.888, 0.874, 1, 0.95, 0.946, 0.936, 1, 0.97, 0.966, 0.958, 1)
+
+[resource]
+width = 256
+height = 256
+seamless = true
+color_ramp = SubResource("PlasterTone")
+noise = SubResource("PlasterNoise")

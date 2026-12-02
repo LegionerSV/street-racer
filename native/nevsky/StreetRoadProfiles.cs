@@ -40,8 +40,7 @@ internal sealed partial class StreetMapBuilder
                     Math.Min(6.5f, ramp * .08f / 1.875f);
                 h = level + rise * Smoother(Math.Min(station, span - station) / Math.Max(.1f, ramp));
             }
-            var elevated = h + .14f + (correction?.Lift(road, station) ?? 0);
-            p.Y = city.NearOriginalMap(p, 120) ? city.BlendRoadHeight(road.Way.Id, p, elevated) : elevated;
+            p.Y = h + .14f + (correction?.Lift(road, station) ?? 0);
             points[j] = p;
         }
         return points;

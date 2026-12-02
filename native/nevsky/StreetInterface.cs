@@ -291,13 +291,7 @@ public partial class StreetGame
         }
         var chosen = city.Districts[selected];
         var distance = city.ToLocal(chosen.Lat, chosen.Lon).DistanceTo(point);
-        if (city.TileCache != null && city.HasSourceCell(new Vector2I(
-                Mathf.FloorToInt(point.X / city.Size), Mathf.FloorToInt(-point.Z / city.Size))))
-        {
-            BeginAt(distance < 2 ? chosen.Start : [point.X, point.Y, point.Z, 0], findRoad: true, alignSpawn: distance < 2);
-            return;
-        }
-        BeginAt(distance < 2 ? chosen.Start : city.RoadPose(point, 0, out _, forSpawn: true));
+        BeginAt(distance < 2 ? chosen.Start : [point.X, point.Y, point.Z, 0], findRoad: true, alignSpawn: distance < 2);
     }
 
     private void ShowLoading()
@@ -471,6 +465,7 @@ public partial class StreetGame
             profile.SetValue("ride", "pose", lastPose);
             profile.SetValue("ride", "valid", true);
             profile.SetValue("ride", "filtered_elevation", city?.TileCache?.Terrain != null);
+            profile.SetValue("ride", "generated_city", true);
         }
         profile.SetValue("settings", "quality", quality);
         profile.SetValue("settings", "traffic", density);
@@ -491,7 +486,8 @@ public partial class StreetGame
         var pose = profile.GetValue("ride", "pose", Array.Empty<float>()).AsFloat32Array();
         if (pose.Length == 4 && pose.All(float.IsFinite))
         {
-            var updateHeight = city?.TileCache?.Terrain != null && !profile.GetValue("ride", "filtered_elevation", false).AsBool();
+            var updateHeight = !profile.GetValue("ride", "generated_city", false).AsBool() ||
+                city?.TileCache?.Terrain != null && !profile.GetValue("ride", "filtered_elevation", false).AsBool();
             BeginAt(pose, findRoad: updateHeight, alignSpawn: updateHeight);
         }
         else BeginDistrict(selected);

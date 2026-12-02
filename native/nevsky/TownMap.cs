@@ -101,10 +101,12 @@ internal partial class TownMap : Control
             return;
         }
         var area = new Rect2(Vector2.Zero, Size);
-        var parks = City.Details.Parks ?? [];
-        FillPolygons(Mini ? parks.Concat(City.NearbyGeneratedParks(PositionOnMap)) : parks, new Color(.15f, .29f, .22f));
-        if (Mini) FillPolygons(City.NearbyFootprints(PositionOnMap), new Color(.22f, .32f, .34f));
-        foreach (var water in Mini ? City.Water.Concat(City.NearbyGeneratedWater(PositionOnMap)) : City.Water)
+        if (Mini)
+        {
+            FillPolygons(City.NearbyGeneratedParks(PositionOnMap), new Color(.15f, .29f, .22f));
+            FillPolygons(City.NearbyFootprints(PositionOnMap), new Color(.22f, .32f, .34f));
+        }
+        foreach (var water in Mini ? City.NearbyGeneratedWater(PositionOnMap) : City.Water)
         {
             for (int i = 1; i < water.Length; i++)
             {

@@ -59,7 +59,7 @@ public partial class StreetGame
     {
         raceMarkers = new Node3D { Name = "RaceMarkers" };
         AddChild(raceMarkers);
-        foreach (var route in city!.Routes)
+        foreach (var route in city!.CoveredRoutes)
         {
             var n = Marker(new Color(.34f, .92f, .60f));
             raceMarkers.AddChild(n);

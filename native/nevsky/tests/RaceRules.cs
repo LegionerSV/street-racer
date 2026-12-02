@@ -14,6 +14,24 @@ public partial class RaceRules : Node
             CheckCheckpoints(sprint);
             CheckLaps(circuit);
             CheckStartWithSprintOnly(city);
+            CheckCoverageBetweenCheckpoints();
+            CheckLaneNearCoverageEdge(city);
+            var args = OS.GetCmdlineUserArgs();
+            if (args.Any(arg => arg.StartsWith("--map-cache=", StringComparison.Ordinal)))
+            {
+                using var cache = MapTileCache.OpenForGame(city.Center);
+                city.TileCache = cache;
+                var partial = args.Contains("--partial-race-cache");
+                Require(city.HasCoverage(CityData.Point(sprint.Points[0])) &&
+                    city.HasCoverage(CityData.Point(sprint.Points[^1])) != partial,
+                    "Проверочный кэш должен покрывать старт, а покрытие финиша зависит от сценария.");
+                Require(city.AvailableRaces.Contains(sprint) != partial, "Доступность спринта не соответствует покрытию.");
+                var start = CityData.Point(sprint.Points[0]);
+                var startCell = new Vector2I(Mathf.FloorToInt(start.X / city.Size), Mathf.FloorToInt(-start.Z / city.Size));
+                Require(city.HasCuratedRouteCell(startCell) != partial, "Зона готовых гонок сохранена без доступных маршрутов.");
+                GD.Print(partial ? "PASS: при неполном кэше недоступный спринт скрыт" :
+                    "PASS: спринт доступен при полном покрытии маршрута");
+            }
             GetTree().Quit();
         }
         catch (InvalidOperationException error)
@@ -68,5 +86,31 @@ public partial class RaceRules : Node
     private static void Require(bool condition, string message)
     {
         if (!condition) throw new InvalidOperationException(message);
+    }
+
+    private static void CheckCoverageBetweenCheckpoints()
+    {
+        Vector3[] diagonal = [new(249.8f, 0, -249.7f), new(251, 0, -250.1f)];
+        bool Covered(Vector2I cell) => cell != new Vector2I(1, 0);
+        Require(!CityData.RouteFits(diagonal, 250, Covered) &&
+            !CityData.RouteFits(diagonal.Reverse().ToArray(), 250, Covered) &&
+            CityData.RouteFits(diagonal, 250, _ => true), "Проверка маршрута пропустила промежуточный квартал.");
+        GD.Print("PASS: проверяются кварталы между контрольными точками");
+    }
+
+    private static void CheckLaneNearCoverageEdge(CityData city)
+    {
+        RoadInfo Road(string id, float z) => new(id, "Проверочная улица", 7, 2, false, [1.75f], 13,
+            false, false, [[0, 0, z], [24, 0, z]], -1, [], Category: "secondary");
+        var outside = Road("outside", -.4f);
+        var inside = Road("inside", -4);
+        city.AddGenerated(Vector2I.Zero, new StreamGeometry(new(), [outside, inside], [], [], [], [], [], new([], []), []));
+        var start = new Vector3(12, 0, -.5f);
+        Require(city.TryRoadPose(start, 0, out var pose, out var road, forSpawn: true, eligible: lane => lane.Z < 0) &&
+            road == inside && pose[2] < 0 &&
+            !city.TryRoadPose(start, 0, out _, out _, forSpawn: true, eligible: _ => false),
+            "Старт должен выбирать доступную полосу и возвращать отказ при отсутствии подходящей.");
+        city.RemoveGenerated(Vector2I.Zero);
+        GD.Print("PASS: у края покрытия выбирается доступная полоса");
     }
 }

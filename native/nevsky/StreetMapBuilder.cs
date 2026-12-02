@@ -20,7 +20,7 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
         ["motorway", "motorway_link", "trunk", "trunk_link", "primary", "primary_link", "secondary", "secondary_link",
             "tertiary", "tertiary_link", "unclassified", "residential", "living_street", "service", "road", "track"];
 
-    internal StreamGeometry Build(Vector2I key, CancellationToken token)
+    internal StreamGeometry Build(Vector2I key, CancellationToken token, StreamFacadeMode facadeMode = StreamFacadeMode.Recessed)
     {
         var length = city.Size;
         var block = new Rect2(key.X * length, -(key.Y + 1) * length, length, length);
@@ -47,6 +47,7 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
         // The source grids use absolute elevations. The existing map uses the elevation at its origin.
         float datum = cache.Datum;
         var role = Enum.GetValues<MapSurface>().ToDictionary(kind => kind, _ => new MeshTriangles());
+        var facadeCollisions = new Dictionary<MapSurface, MeshTriangles>();
         var roads = new List<RoadSegment>();
         var junctionLinks = new List<StreamJunctions.Link>();
         var sidewalks = new List<List<Vector3>>();
@@ -163,7 +164,8 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
         var turns = StreamTurnRules.Read(relations.Values);
         var graph = BuildRoads(roads, points, turns.Nodes);
         var parks = areas.Where(IsGreen).Where(a => a.Bounds.Intersects(block)).Select(a => a.Outer.Select(ArrayPoint).ToArray()).ToArray();
-        return new StreamGeometry(role.Where(x => x.Value.Count != 0).ToDictionary(x => x.Key, x => x.Value.Finish()),
+        return new StreamGeometry(role.Where(x => x.Value.Count != 0).ToDictionary(x => x.Key, x =>
+            x.Value.Finish() with { CollisionVertices = facadeCollisions.GetValueOrDefault(x.Key)?.Finish().Vertices }),
             graph, props.ToArray(), trees.ToArray(), footprints.ToArray(), waters.ToArray(), parks, turns, tracks);
 
         float Height(float x, float z, bool road = false)
@@ -439,6 +441,7 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
             var top = ground + surfaceHeight;
             var mesh = role[MapSurface.Buildings];
             var material = area.Tags.GetValueOrDefault("building:material", area.Tag("material"));
+            material = StreamFacades.VisibleMaterial(area, material);
             var wall = material switch
             {
                 "brick" => new Color("#9e7164"),
@@ -460,8 +463,11 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
             if (StreamFacades.RoofOnly(area)) return;
             var kind = area.Tag("building");
             var windowed = StreamFacades.HasWindows(area, parent?.Tag("building") ?? "");
-            var facade = role[StreamFacades.Surface(material, kind, windowed)];
+            var facadeSurface = StreamFacades.Surface(material, kind, windowed);
+            var facade = role[facadeSurface];
             var bare = role[StreamFacades.Surface(material, kind, false)];
+            var recessedSurface = StreamFacades.Recessed(facadeSurface, material);
+            var classical = facadeMode == StreamFacadeMode.Architecture && StreamFacades.HasClassicalDetails(area, parent);
             facade.Paint(wall);
             bare.Paint(wall);
             var floorHeight = Math.Max(2.5f, (roof.Eaves - baseY) /
@@ -475,6 +481,17 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
                     if (reverse) (a, b) = (b, a);
                     var distance = Flat(a).DistanceTo(Flat(b));
                     if (distance < .01f) continue;
+                    var recessed = facadeMode != StreamFacadeMode.Flat && windowed && kind is not ("construction" or "ruins") &&
+                        StreamFacadeWindows.TryAdd(area, a, b, baseY, roof.Eaves,
+                            floorHeight, wall, classical, role[recessedSurface], role[MapSurface.FacadeWindowTrim],
+                            role[MapSurface.FacadeGlass], role[MapSurface.FacadeArchitecture], cuts);
+                    var wallMesh = facade;
+                    if (recessed)
+                    {
+                        if (!facadeCollisions.TryGetValue(recessedSurface, out var hull))
+                            facadeCollisions.Add(recessedSurface, hull = new MeshTriangles());
+                        wallMesh = hull;
+                    }
                     var slices = roof.Raised ? Math.Clamp(Mathf.CeilToInt(distance / 5), 1, 64) : 1;
                     for (var j = 0; j < slices; j++)
                     {
@@ -484,7 +501,7 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
                         var from = j * distance / slices;
                         var to = (j + 1) * distance / slices;
                         var wallTop = windowed ? Math.Max(baseY, roof.Eaves) : Math.Max(topA, topB);
-                        StreamFacades.AddWall(facade, p, q, baseY, Math.Min(topA, wallTop), Math.Min(topB, wallTop),
+                        StreamFacades.AddWall(wallMesh, p, q, baseY, Math.Min(topA, wallTop), Math.Min(topB, wallTop),
                             from, to, baseY, floorHeight, cuts);
                         if (windowed)
                             StreamFacades.AddWall(bare, p, q, wallTop, Math.Max(topA, wallTop), Math.Max(topB, wallTop),

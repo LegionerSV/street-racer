@@ -15,6 +15,41 @@ internal sealed class StreamBuildingCuts
 
     private sealed record Prism(Vector3[] Ring, Rect2 Bounds, float Floor, float Ceiling, Vector3 Origin, Vector2 Slope);
 
+    internal bool TouchesFacade(Vector3 a, Vector3 b, float bottom, float top)
+    {
+        if (masks.Count == 0) return false;
+        const float reach = .26f;
+        var start = Flat(a);
+        var end = Flat(b);
+        var bounds = new Rect2(start, Vector2.Zero).Expand(end).Grow(reach);
+        foreach (var mask in masks)
+        {
+            if (!bounds.Intersects(mask.Bounds)) continue;
+            var entry = 0f;
+            var exit = 1f;
+            for (var i = 0; i < mask.Ring.Length; i++)
+            {
+                var vertex = Flat(mask.Ring[i]);
+                var edge = Flat(mask.Ring[(i + 1) % mask.Ring.Length]) - vertex;
+                var margin = (reach + EdgeMargin) * edge.Length();
+                var from = edge.Cross(start - vertex) + margin;
+                var to = edge.Cross(end - vertex) + margin;
+                if (from < 0 && to < 0) { entry = 2; break; }
+                if (from < 0) entry = Math.Max(entry, from / (from - to));
+                else if (to < 0) exit = Math.Min(exit, from / (from - to));
+                if (entry > exit) break;
+            }
+            if (entry > exit) continue;
+            var origin = Flat(mask.Origin);
+            var low = mask.Origin.Y + (start.Lerp(end, entry) - origin).Dot(mask.Slope);
+            var high = mask.Origin.Y + (start.Lerp(end, exit) - origin).Dot(mask.Slope);
+            var allowance = reach * mask.Slope.Length() + EdgeMargin;
+            if (top >= Math.Min(low, high) + mask.Floor - allowance &&
+                bottom <= Math.Max(low, high) + mask.Ceiling + allowance) return true;
+        }
+        return false;
+    }
+
     internal void AddPart(MapArea area, float floor, float ceiling, Rect2 target)
     {
         foreach (var (a, b, c, d) in MapAreas.GroundSlices(area, target))

@@ -30,6 +30,9 @@ public partial class StreamCityDetailsCheck : Node3D
         Check(wall?.UV?.Length == wall?.Vertices.Length && wall?.UV?.Distinct().Count() > 4 &&
             park.Surfaces.ContainsKey(MapSurface.FacadeTrim),
             "Московский проспект: текстурированные фасады и объёмные карнизы");
+        Check(park.Surfaces.Values.Any(surface => surface.CollisionVertices is { Length: > 0 } hull &&
+                hull.Length < surface.Vertices.Length) && park.Surfaces.ContainsKey(MapSurface.FacadeGlass),
+            "Московский проспект: окна рисуются отдельной геометрией");
         var (bank, embankment) = Build(59.9160078, 30.4139238);
         bank.Surfaces.TryGetValue(MapSurface.Quay, out var wallAtWater);
         Check(wallAtWater?.Normals.All(n => Math.Abs(n.Y) < .001f) == true &&
@@ -61,7 +64,6 @@ public partial class StreamCityDetailsCheck : Node3D
         {
             var point = city.ToLocal(lat, lon);
             var cell = new Vector2I(Mathf.FloorToInt(point.X / city.Size), Mathf.FloorToInt(-point.Z / city.Size));
-            if (city.HasOriginalCell(cell)) throw new InvalidOperationException("Ожидался квартал вне центра");
             GD.Print(FormattableString.Invariant($"{lat}, {lon}: {cell}"));
             return (builder.Build(cell, CancellationToken.None), point);
         }
@@ -225,6 +227,65 @@ public partial class StreamCityDetailsCheck : Node3D
         var uv = mesh.Finish().UV;
         Check(uv is { Length: 6 } && Mathf.IsEqualApprox(uv.Max(v => v.X), 1) && Mathf.IsEqualApprox(uv.Max(v => v.Y), 1),
             "Одна текстура покрывает две секции шириной 3,6 м и два этажа");
+
+        var classical = area with { Tags = new() { ["building:architecture"] = " Stalinist neoclassicism; modern" } };
+        var mixed = area with { Tags = new() { ["building:architecture"] = "modern;classicISm" } };
+        var empty = area with { Tags = new() { ["building:architecture"] = "" } };
+        Check(StreamFacades.HasClassicalDetails(classical, null) && StreamFacades.HasClassicalDetails(area, classical) &&
+            !StreamFacades.HasClassicalDetails(mixed, classical) && !StreamFacades.HasClassicalDetails(empty, classical) &&
+            !StreamFacades.HasClassicalDetails(area, null), "Классический декор определяется явным основным стилем OSM");
+        var clad = area with { Tags = new() { ["building:cladding"] = "plaster" } };
+        var unknown = area with { Tags = new() { ["building:cladding"] = "mixed" } };
+        Check(StreamFacades.VisibleMaterial(clad, "brick") == "plaster" && StreamFacades.VisibleMaterial(unknown, "stone") == "stone" &&
+            StreamFacades.Recessed(MapSurface.StoneFacade, "plaster") == MapSurface.PlasterRecessedFacade &&
+            StreamFacades.Recessed(MapSurface.StoneFacade, "stone") == MapSurface.StoneRecessedFacade,
+            "Разметка внешней отделки отличает штукатурку от камня и сохраняет запасной материал при неизвестном значении");
+        var officeFinish = StreamFacades.VisibleMaterial(clad, "brick");
+        Check(StreamFacades.Recessed(StreamFacades.Surface(officeFinish, "office", true), officeFinish) ==
+            MapSurface.PlasterRecessedFacade && StreamFacades.Surface(officeFinish, "office", false) == MapSurface.BarePlasterFacade &&
+            StreamFacades.Surface("stone", "office", true) == MapSurface.StoneFacade &&
+            StreamFacades.Surface("", "office", true) == MapSurface.ModernFacade,
+            "Явная облицовка офиса имеет приоритет над назначением здания на стенах с окнами и без окон");
+
+        var wall = new MeshTriangles();
+        var trim = new MeshTriangles();
+        var glass = new MeshTriangles();
+        var ornaments = new MeshTriangles();
+        var a = footprint[1];
+        var b = footprint[0];
+        var painted = StreamFacadeWindows.TryAdd(area, a, b, 0, 6.2f, 3.1f, Colors.White, false, wall, trim, glass, ornaments);
+        Check(painted && wall.Count > 6 && trim.Count > 0 && ornaments.Count == 0 && glass.Count == 24 &&
+            glass.Finish().Vertices.All(p => Mathf.IsEqualApprox(p.Z, .2f)) && wall.Finish().Vertices.All(p => p.Z == 0),
+            "Два этажа с двумя секциями: стекло на 20 см глубже стены без архитектурного декора");
+        painted = StreamFacadeWindows.TryAdd(area, a, b, 0, 6.2f, 3.1f, Colors.White, true, wall, trim, glass, ornaments);
+        Check(painted && ornaments.Count > 0 && ornaments.Finish().Vertices.Any(p => p.Z < -.2f),
+            "Явный классический стиль даёт выступающие наличники и межэтажные пояса");
+
+        var before = (wall.Count, trim.Count, glass.Count, ornaments.Count);
+        var shortEdge = StreamFacadeWindows.TryAdd(area, a, a.Lerp(b, .1f), 0, 6.2f, 3.1f, Colors.White, true, wall, trim, glass, ornaments);
+        var low = StreamFacadeWindows.TryAdd(area, a, b, 0, 2, 2, Colors.White, true, wall, trim, glass, ornaments);
+        var outside = StreamFacadeWindows.TryAdd(area, b, a, 0, 6.2f, 3.1f, Colors.White, true, wall, trim, glass, ornaments);
+        Check(!shortEdge && !low && !outside && before == (wall.Count, trim.Count, glass.Count, ornaments.Count),
+            "Узкая, низкая и выходящая за контур ниша оставляют фасад без новых деталей");
+
+        var masks = new StreamBuildingCuts();
+        var passage = new StreamBuildingCuts.Passage(new Vector3(3.6f, 0, -2), new Vector3(3.6f, 0, 5), 2);
+        Check(!masks.TouchesFacade(a, b, 0, 6.2f), "Свободная стена доступна для оконных ниш");
+        masks.AddPassage(passage);
+        Check(masks.TouchesFacade(a, b, 0, 6.2f) && !masks.TouchesFacade(a, b, 6, 9.1f) &&
+            !masks.TouchesFacade(a, a.Lerp(b, .15f), 0, 6.2f), "Проезд блокирует ниши только на пересекающейся стене и высоте");
+        var diagonal = new StreamBuildingCuts();
+        diagonal.AddPassage(new StreamBuildingCuts.Passage(new Vector3(0, 0, 0), new Vector3(10, 0, 10), 2));
+        Check(diagonal.TouchesFacade(new Vector3(0, 0, 1), new Vector3(10, 0, 11), 0, 6) &&
+            !diagonal.TouchesFacade(new Vector3(0, 0, 4), new Vector3(10, 0, 14), 0, 6),
+            "Диагональная дорога возле стены не убирает окна, когда проезд проходит в стороне");
+        var partial = new StreamBuildingCuts();
+        partial.AddPassage(passage with { A = passage.A with { X = 1.8f }, B = passage.B with { X = 1.8f } }, 4.5f);
+        var remaining = new MeshTriangles();
+        painted = StreamFacadeWindows.TryAdd(area, a, b, 0, 9.3f, 3.1f, Colors.White, false,
+            new MeshTriangles(), new MeshTriangles(), remaining, new MeshTriangles(), partial);
+        Check(painted && remaining.Count == 24 && remaining.Finish().Vertices.Where(p => p.Y < 4.5f).All(p => p.X > 3.6f),
+            "У проезда остаются свободные окна сбоку и над ним");
     }
 
     private void CheckJunctionRules()

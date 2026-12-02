@@ -1,31 +1,20 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { brotliDecompressSync } from 'node:zlib';
-import sharpImport from 'sharp';
 import { buildWorld, createRoutes, outgoing, allowedTurn } from '../game/network';
-import { buildChunk } from '../game/chunks';
-import { prepareChunkTransfer } from '../game/chunk-transfer';
 import { CHUNK_SIZE, toGeo, toLocal } from '../game/geo';
 import { respawnPose } from '../game/driving-safety';
 import { laneOffsets } from '../game/lanes';
 import { signalApproaches } from '../game/signal-approaches';
 import { sourceTilesForLocalBounds } from '../game/stream-coverage';
 import { sourceTileKey } from '../game/source-tiles';
-import { facadeSurface } from '../game/surface-textures';
-import { treeInstances } from '../game/tree-instances';
-import { breakableKey } from '../game/breakables';
-import type { ChunkData, Edge, ElevationGrid, OSMElement, Point, RegionData } from '../game/types';
-import { GltfScene } from './native-gltf';
-import { groupUnassignedBuildingParts } from './native-building-parts';
-import { refineNativeLandmarks } from './native-landmark-details';
+import type { Edge, ElevationGrid, OSMElement, Point, RegionData } from '../game/types';
 
-const sharp = sharpImport as (
-  pixels: Uint8Array,
-  options: { raw: { width: number; height: number; channels: 4 } },
-) => { png(): { toBuffer(): Promise<Buffer> } };
 const folder = 'native/nevsky/assets/city';
-const detailsOnly = process.argv.includes('--details-only');
-const tiles = process.argv.slice(2).find(arg => !arg.startsWith('--')) ?? 'work/map-full/saint-petersburg';
+const inputs = process.argv.slice(2);
+if (inputs.length > 1 || inputs.some(arg => arg.startsWith('--')))
+  throw new Error('Укажите один каталог исходных тайлов или запустите без аргументов.');
+const tiles = inputs[0] ?? 'work/map-full/saint-petersburg';
 const tileSources = path.resolve(tiles) === path.resolve('work/map-full/saint-petersburg')
   ? ['work/map-overlays/spb-station-platforms-20261003',
      'work/map-overlays/rail-ships-saint-petersburg-20260928',
@@ -67,39 +56,7 @@ const world = buildWorld({
   ...fixture, center, elements: [...elements.values()], loadedTiles,
   elevation: grid(read('game/fixtures/nevsky-wide-elevation.json.br')),
 }, false);
-groupUnassignedBuildingParts(world.buildings);
-refineNativeLandmarks(world);
-console.log('Город построен', world.edges.length, world.buildings.length);
-
-const photos = await Promise.all([true, false].map(async windows =>
-  Promise.all((['brick', 'stone', 'modern', 'wood'] as const).map(async style => {
-    const { diffuse } = facadeSurface(style, 128, windows);
-    return sharp(diffuse, { raw: { width: 128, height: 128, channels: 4 } }).png().toBuffer();
-  })),
-));
-const roles = ['terrain', 'shoulders', 'sidewalks', 'paved', 'road', 'structures', 'buildings',
-  'landmarks', 'markings', 'windows', 'water', 'treeTrunks'] as const;
-const nonSolid = new Set(['markings', 'windows', 'water']);
-const upward = new Set(['terrain', 'shoulders', 'sidewalks', 'paved', 'road', 'markings', 'water']);
-function writeChunk(chunk: ChunkData, file: string) {
-  const model = new GltfScene();
-  const base = model.material('Окраска по вершинам');
-  const water = model.material('Вода', [0.032, 0.147, 0.216]);
-  for (const role of roles) {
-    const mesh = chunk[role];
-    if (mesh) model.mesh(role + (nonSolid.has(role) ? '' : '-col'), mesh,
-      role === 'water' ? water : base, undefined, upward.has(role));
-  }
-  for (const [i, layers] of [chunk.facades, chunk.bareFacades].entries()) {
-    layers?.forEach((mesh, index) => {
-      if (!mesh.indices.length) return;
-      if (mesh.uvs) mesh.uvs = mesh.uvs.map(v => v * .5);
-      const material = model.material('Фасад ' + i + ' ' + index, [1, 1, 1], photos[i][index]);
-      model.mesh('Facade' + i + '_' + index + '-col', mesh, material);
-    });
-  }
-  model.save(file);
-}
+console.log('Дорожная сеть', world.edges.length, 'дуг');
 
 const graphEdges = world.edges.filter(e => !e.unloaded && !e.blocked && e.length > 1 &&
   e.points.every(p => inside(p, 18)));
@@ -141,15 +98,6 @@ const roadData = graphEdges.map(e => ({
   next: outgoing(world, e.to).filter(next => allowed.has(next.stableId) &&
     allowedTurn(world, e, next)).map(next => next.stableId),
 }));
-const wayRestrictions = world.restrictions.filter(r => r.viaWays?.length)
-  .map(r => ({ chain: [r.fromWay, ...r.viaWays!], target: r.toWay, only: r.only }));
-if (process.argv.includes('--turn-rules-only')) {
-  const metadata = path.join(folder, 'city.json');
-  const existing = JSON.parse(fs.readFileSync(metadata, 'utf8'));
-  fs.writeFileSync(metadata, JSON.stringify({ ...existing, wayRestrictions }));
-  console.log('Ограничения поворотов через цепочки дорог:', wayRestrictions.length);
-  process.exit(0);
-}
 const insideRoads = new Set(graphEdges.filter(e => e.points.every(p => insideRace(p, 100))).map(e => e.stableId));
 const excludedFromRace = world.edges.filter(edge => !edge.blocked && !insideRoads.has(edge.stableId));
 for (const edge of excludedFromRace) edge.blocked = true;
@@ -200,62 +148,14 @@ const newRoutes = routes.filter(route => !verifiedRoutes.some(original => origin
 for (const edge of excludedFromRace) edge.blocked = false;
 
 fs.mkdirSync(folder, { recursive: true });
-const importTemplate = fs.readFileSync('native/nevsky/assets/nevsky.glb.import', 'utf8');
-const chunks: { x: number; z: number; file: string; solid: boolean }[] = [];
-const details = [];
-function compactTransforms(values: Float32Array) {
-  const items: number[] = [];
-  const round = (v: number) => Math.round(v * 10000) / 10000;
-  for (let i = 0; i < values.length; i += 16) {
-    const m = values.subarray(i, i + 16);
-    // Reflect both the origin and the local Z axis when converting the basis.
-    items.push(...[m[0], m[1], -m[2], m[4], m[5], -m[6],
-      -m[8], -m[9], m[10], m[12], m[13], -m[14]].map(round));
-  }
-  return items;
-}
+const chunks: { x: number; z: number }[] = [];
 for (let x = minX; x < maxX; x++) {
   for (let z = minZ; z < maxZ; z++) {
-    const file = 'block_' + x + '_' + z + '.glb';
-    const full = path.join(folder, file);
-    const { chunk } = prepareChunkTransfer(buildChunk(world, x + ',' + z, 0));
-    if (!detailsOnly || !fs.existsSync(full)) writeChunk(chunk, full);
-    const trees = treeInstances(chunk.trees);
-    details.push({
-      x, z, trees: [trees.trunks, trees.branches, trees.leaves].map(compactTransforms),
-      props: chunk.breakables.map(prop => ({
-        id: breakableKey(prop), kind: prop.kind, fence: prop.fenceType, point: position(prop.point),
-        heading: -prop.heading, length: prop.length ?? 2, rise: prop.rise ?? 0,
-      })),
-      lamps: chunk.lamps.map(position),
-    });
-    if (!fs.existsSync(full + '.import')) {
-      const src = 'res://assets/city/' + file;
-      const params = importTemplate.slice(importTemplate.indexOf('[params]'))
-        .replace('meshes/generate_lods=true', 'meshes/generate_lods=false')
-        .replace('meshes/light_baking=1', 'meshes/light_baking=0');
-      fs.writeFileSync(full + '.import', '[remap]\n\nimporter="scene"\nimporter_version=1\ntype="PackedScene"\n\n[deps]\n\nsource_file="' + src + '"\n\n' + params);
-    }
-    const solid = roles.some(role => !nonSolid.has(role) && !!chunk[role]?.indices.length) ||
-      [chunk.facades, chunk.bareFacades].some(group => group?.some(mesh => mesh.indices.length > 0));
-    chunks.push({ x, z, file, solid });
+    chunks.push({ x, z });
   }
-  console.log('Кварталы:', chunks.length);
 }
 const meta = { center, size: CHUNK_SIZE, districts: starts, chunks, roads: roadData,
-  routes: [...verifiedRoutes, ...newRoutes], drive, wayRestrictions,
+  routes: [...verifiedRoutes, ...newRoutes], drive,
   water: world.areas.filter(a => a.kind === 'water' && a.points.some(p => inside(p, 0))).map(a => a.points.map(position)) };
 fs.writeFileSync(path.join(folder, 'city.json'), JSON.stringify(meta));
-const rails = (world.railways ?? []).filter(line => line.points.some(p => inside(p, 0)))
-  .map(line => ({ id: line.id, points: line.points.map(position), service: line.service, nodes: line.nodes }));
-const structures = world.buildings.filter(building => building.footprint.length >= 3 &&
-  building.footprint.some(p => inside(p, 0))).map(building => building.footprint.map(position));
-const parks = world.areas.filter(area => area.kind === 'park' && area.points.some(p => inside(p, 0)))
-  .map(area => area.points.map(position));
-fs.writeFileSync(path.join(folder, 'details.json'), JSON.stringify({ blocks: details, rails, structures, parks }));
-console.log('Суда:', world.buildings.filter(b => b.footprint.some(p => inside(p, 0)) && b.kind === 'ship').length,
-  'станционные вагоны:', world.parkedWagons?.filter(w => inside(w.point, 0)).length ?? 0);
-console.log('Кроны:', details.reduce((sum, block) => sum + block.trees[2].length / 12, 0),
-  'разрушаемые объекты:', details.reduce((sum, block) => sum + block.props.length, 0),
-  'линии:', rails.length);
-console.log('Готово:', chunks.length, 'кварталов,', roadData.length, 'дуг,', routes.length, 'маршрутов');
+console.log('Готово:', starts.length, 'стартов,', meta.routes.length, 'маршрутов');

@@ -5,6 +5,8 @@ using Godot;
 public partial class CityParity : Node3D
 {
     private CityStream stream = null!;
+    private CityData city = null!;
+    private MapTileCache cache = null!;
     private CityStream water = null!;
     private PlayerCar player = null!;
     private TrafficVehicle target = null!;
@@ -19,7 +21,9 @@ public partial class CityParity : Node3D
     private float airGap;
     private CityDecoration decoration = null!;
     private Node3D propBlock = null!;
-    private CityBlockDetails propDetails = null!;
+    private StreetProp[] props = [];
+
+    public override void _ExitTree() => cache?.Dispose();
 
     public override void _Ready()
     {
@@ -88,11 +92,8 @@ public partial class CityParity : Node3D
         batch.Hide(2);
         Check(oneRemoved && batch.Mesh.VisibleInstanceCount == 1,
             "Повреждение одного объекта не скрывает соседние и не ломает повторное удаление");
-        var city = CityData.Read();
-        var point = city.ToLocal(59.9402896, 30.3358731);
-        var spawn = city.RoadPose(point, 0, out var spawnRoad, forSpawn: true);
-        Check(spawnRoad.Name == "Садовая улица" && CityData.Point(spawn).DistanceTo(point) < 20,
-            "Выбор точки у перекрёстка ставит машину вдоль Садовой, вне поперечного соединения");
+        city = CityData.Read();
+        city.TileCache = cache = MapTileCache.OpenForGame(city.Center);
         park = city.ToLocal(59.9395, 30.3358);
         stream = new CityStream(city) { Radius = 1 };
         AddChild(stream);
@@ -138,6 +139,10 @@ public partial class CityParity : Node3D
         if (tick == 285)
         {
             Input.ActionRelease("accelerate");
+            var point = city.ToLocal(59.9402896, 30.3358731);
+            Check(city.TryRoadPose(point, 0, out var spawn, out var spawnRoad, forSpawn: true) &&
+                spawnRoad?.Name == "Садовая улица" && CityData.Point(spawn).DistanceTo(point) < 20,
+                "Сгенерированные дороги у перекрёстка дают старт вдоль Садовой");
             var canopies = stream.FindChildren("TreeCanopies", "MultiMeshInstance3D", true, false)
                 .OfType<MultiMeshInstance3D>().Sum(n => n.Multimesh.InstanceCount);
             Check(canopies > 0, $"У загруженного парка есть видимые кроны: {canopies}");
@@ -170,9 +175,8 @@ public partial class CityParity : Node3D
             decoration = new CityDecoration();
             propBlock = new Node3D();
             AddChild(propBlock);
-            propDetails = new CityBlockDetails(0, 0, [], [new StreetProp("pole-check", "pole", null,
-                [6000, 0, -25], 0, 2, 0)], []);
-            decoration.Populate(propBlock, propDetails);
+            props = [new StreetProp("pole-check", "pole", null, [6000, 0, -25], 0, 2, 0)];
+            decoration.Populate(propBlock, props);
             return;
         }
         if (tick == 330) Input.ActionPress("accelerate");
@@ -185,7 +189,7 @@ public partial class CityParity : Node3D
             "После удара исчезает исходный инстанс фонаря");
         var reloaded = new Node3D();
         AddChild(reloaded);
-        decoration.Populate(reloaded, propDetails);
+        decoration.Populate(reloaded, props);
         Check(reloaded.GetChildCount() == 0, "Разбитый фонарь не появляется при повторной загрузке квартала");
         GetTree().Quit(failed == 0 ? 0 : 1);
     }

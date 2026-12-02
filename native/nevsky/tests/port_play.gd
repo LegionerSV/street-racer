@@ -75,7 +75,7 @@ func _ready() -> void:
 			profile_name = arg.trim_prefix("--test-profile=")
 		if arg.begins_with("--expect-record-title="):
 			expected_record_title = arg.trim_prefix("--expect-record-title=")
-	if mode not in ["drive", "race", "streamed-race", "record", "menu", "flow", "scenery", "circuit", "focus", "weather", "reopen", "reopen-legacy", "stream", "stream-raw", "map-coverage", "highway", "pause-speed", "underpass"]:
+	if mode not in ["drive", "race", "streamed-race", "record", "menu", "flow", "scenery", "circuit", "focus", "weather", "reopen", "reopen-legacy", "stream", "stream-raw", "map-coverage", "highway", "pause-speed", "underpass", "cache-missing", "cache-invalid"]:
 		set_physics_process(false)
 		return
 	if not report_path.is_empty():
@@ -97,6 +97,11 @@ func begin() -> void:
 	if mode == "record":
 		var saved := find_label(game, "Рекордов:") and (expected_record_title.is_empty() or find_label(game,expected_record_title+" · "))
 		finish("PASS: после перезапуска показан сохранённый рекорд" if saved else "FAIL: рекорд отсутствует", 0 if saved else 1)
+		return
+	if mode == "cache-missing" or mode == "cache-invalid":
+		var message := "Не найден кэш карты SaintPetersburg.srtmap." if mode == "cache-missing" else "Не удалось прочитать кэш карты SaintPetersburg.srtmap."
+		var shown := find_label(game, message) and find_button(game, "Повторить") != null and game.get_node_or_null("Car") == null
+		finish("PASS: показана ошибка кэша карты и доступен повтор" if shown else "FAIL: нет ожидаемой ошибки кэша карты", 0 if shown else 1)
 		return
 	if mode == "map-coverage":
 		await check_map_selection()
@@ -254,6 +259,10 @@ func _physics_process(_delta: float) -> void:
 		if car == null or car.freeze:
 			return
 		if mode == "drive":
+			if not game.IsGeneratedRoadReady(car.position) or game.get_node("City").find_child("facadeGlass", true, false) == null:
+				finish("FAIL: на старте нет сгенерированных дороги и объёмных окон", 1)
+				return
+			trace("Старт в квартале из тайлов, объёмные окна в сцене")
 			for name in ["BrakeLights", "LeftIndicator", "RightIndicator"]:
 				var light := car.find_child(name, true, false) as Node3D
 				if light == null or light.visible:
@@ -359,7 +368,7 @@ func _physics_process(_delta: float) -> void:
 		last_progress_tick=ticks
 	var old_stall := ticks-last_progress_tick>720
 	var traffic_detour := ticks-last_avoid<1100
-	if mode=="circuit" and ticks-last_progress_tick>600 and recoveries<4 and car.linear_velocity.length()<1.5:
+	if mode in ["circuit", "race"] and ticks-last_progress_tick>600 and recoveries<4 and car.linear_velocity.length()<1.5:
 		recoveries+=1
 		recovery_gate=game.VerificationGate()
 		last_progress_tick=ticks

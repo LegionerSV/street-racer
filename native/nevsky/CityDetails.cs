@@ -1,30 +1,11 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
-using System.Text.Json;
 using Godot;
 
 internal sealed record StreetProp(string Id, string Kind, string? Fence, float[] Point, float Heading, float Length, float Rise,
     float Height = 0, float Width = 0);
-internal sealed record CityBlockDetails(int X, int Z, float[][] Trees, StreetProp[] Props, float[][] Lamps);
 internal sealed record RailTrack(long Id, float[][] Points, string Service, long[] Nodes);
-internal sealed record CityDetails(CityBlockDetails[] Blocks, RailTrack[] Rails,
-    float[][][]? Structures = null, float[][][]? Parks = null)
-{
-    private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
-
-    internal static CityDetails Read(string directory)
-    {
-        using var file = Godot.FileAccess.Open(directory + "details.json", Godot.FileAccess.ModeFlags.Read);
-        if (file == null) throw new InvalidDataException("Отсутствуют данные объектов района.");
-        var details = JsonSerializer.Deserialize<CityDetails>(file.GetAsText(), JsonOptions);
-        if (details is not { Blocks.Length: > 0, Rails: not null } ||
-            details.Blocks.Any(b => b.Trees.Length != 3 || b.Trees.Any(v => v.Length % 12 != 0)))
-            throw new InvalidDataException("Данные объектов района повреждены.");
-        return details;
-    }
-}
 
 internal sealed class CityDecoration
 {
@@ -41,25 +22,15 @@ internal sealed class CityDecoration
     private CylinderMesh? lampPole;
     internal bool Night { set => lamp.EmissionEnabled = value; }
 
-    internal void Populate(Node3D block, CityBlockDetails details)
+    internal void Populate(Node3D block, StreetProp[] props)
     {
-        if (details.Trees.Length == 3 && details.Trees[0].Length != 0)
-        {
-            EnsureTreeMeshes();
-            foreach (var mesh in block.FindChildren("treeTrunks*", "MeshInstance3D", true, false).OfType<MeshInstance3D>())
-                mesh.Hide();
-            AddInstances(block, "TreeTrunks", details.Trees[0], trunk!);
-            AddInstances(block, "TreeBranches", details.Trees[1], branch!);
-            AddInstances(block, "TreeCanopies", details.Trees[2], crown!);
-        }
         var instances = new Dictionary<Mesh, List<(CityObstacle Body, Transform3D Transform)>>();
-        var lamps = details.Lamps.Select(CityData.Point).ToLookup(point => new Vector2(point.X, point.Z));
-        foreach (var prop in details.Props)
+        foreach (var prop in props)
         {
             if (broken.Contains(prop.Id)) continue;
             var body = CreateProp(prop);
             if (prop.Kind == "pole")
-                body.Lamp = lamps[new Vector2(prop.Point[0], prop.Point[2])].Select(point => (Vector3?)point).FirstOrDefault();
+                body.Lamp = body.Position + Vector3.Up * 6.7f;
             block.AddChild(body);
             var visual = body.GetNode<Node3D>("Visual");
             foreach (var mesh in visual.GetChildren().OfType<MeshInstance3D>())
@@ -115,26 +86,6 @@ internal sealed class CityDecoration
         trunk ??= new CylinderMesh { Height = 7, TopRadius = .275f, BottomRadius = .275f, RadialSegments = 5, Rings = 1, Material = wood };
         branch ??= new CylinderMesh { Height = 3.5f, TopRadius = .07f, BottomRadius = .17f, RadialSegments = 5, Rings = 1, Material = wood };
         crown ??= new SphereMesh { Radius = 3.1f, Height = 6.2f, RadialSegments = 12, Rings = 5, Material = foliage };
-    }
-
-    private static void AddInstances(Node3D block, string name, float[] values, Mesh mesh)
-    {
-        if (values.Length == 0) return;
-        var multimesh = new MultiMesh
-        {
-            TransformFormat = MultiMesh.TransformFormatEnum.Transform3D, Mesh = mesh,
-            InstanceCount = values.Length / 12
-        };
-        for (int i = 0; i < multimesh.InstanceCount; i++)
-        {
-            var j = i * 12;
-            var basis = new Basis(new Vector3(values[j], values[j + 1], values[j + 2]),
-                new Vector3(values[j + 3], values[j + 4], values[j + 5]),
-                new Vector3(values[j + 6], values[j + 7], values[j + 8]));
-            multimesh.SetInstanceTransform(i, new Transform3D(basis,
-                new Vector3(values[j + 9], values[j + 10], values[j + 11])));
-        }
-        block.AddChild(new MultiMeshInstance3D { Name = name, Multimesh = multimesh });
     }
 
     private CityObstacle CreateProp(StreetProp prop)

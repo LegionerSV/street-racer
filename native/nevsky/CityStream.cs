@@ -17,7 +17,6 @@ internal partial class CityStream : Node3D
         internal ulong VisibleFrame { get; set; }
         internal ulong SolidFrame { get; set; }
         internal bool Installed { get; set; }
-        internal bool Generated { get; init; }
     }
 
     private sealed record BuiltBlock(Vector2I Key, StreamGeometry Geometry, double BuildMs);
@@ -32,14 +31,12 @@ internal partial class CityStream : Node3D
     }
 
     private readonly CityData city;
-    private readonly Dictionary<Vector2I, CityChunk> sources;
-    private readonly Dictionary<Vector2I, CityBlockDetails> details;
     private readonly Dictionary<Vector2I, Block> active = new();
     private readonly CityDecoration decoration = new();
     private readonly StreamScene scene = new();
-    private readonly StreetMapBuilder? builder;
+    private readonly StreetMapBuilder builder;
     private readonly CancellationTokenSource cancellation = new();
-    private readonly StreamReport? report;
+    private readonly StreamReport report;
     private Task<BuiltBlock>? preparing;
     private Vector2I preparingKey;
     private Installation? installation;
@@ -54,19 +51,15 @@ internal partial class CityStream : Node3D
     internal int SolidCount => active.Values.Count(HasSolid);
     internal int ReleasedCount { get; private set; }
     internal int GeneratedCount { get; private set; }
-    internal bool IsGeneratedAt(Vector3 p) => active.TryGetValue(Cell(p), out var b) && b.Generated && HasSolid(b);
+    internal bool IsGeneratedAt(Vector3 p) => IsReady(p);
 
     internal CityStream(CityData city)
     {
         this.city = city;
         size = city.Size;
-        sources = city.Chunks.ToDictionary(c => new Vector2I(c.X, c.Z));
-        details = city.Details.Blocks.ToDictionary(c => new Vector2I(c.X, c.Z));
-        if (city.TileCache is { } cache)
-        {
-            builder = new StreetMapBuilder(cache, city);
-            report = new StreamReport(cache.Count);
-        }
+        var cache = city.TileCache ?? throw new InvalidOperationException("Кэш карты Петербурга не открыт.");
+        builder = new StreetMapBuilder(cache, city);
+        report = new StreamReport(cache.Count);
     }
 
     internal void SetRoadWetness(float wetness) => scene.SetRoadWetness(wetness);
@@ -74,23 +67,22 @@ internal partial class CityStream : Node3D
     public override void _ExitTree()
     {
         cancellation.Cancel();
-        foreach (var (key, block) in active)
-            if (block.Generated) city.RemoveGenerated(key);
+        foreach (var key in active.Keys) city.RemoveGenerated(key);
         active.Clear();
         installation = null;
         if (preparing != null)
             _ = preparing.ContinueWith(task => _ = task.Exception, TaskContinuationOptions.OnlyOnFaulted);
         preparing = null;
-        report?.Dispose();
+        report.Dispose();
         cancellation.Dispose();
     }
 
     internal void Frame(bool driving)
     {
-        if (driving) report?.Frame();
-        else report?.PauseFrames();
+        if (driving) report.Frame();
+        else report.PauseFrames();
     }
-    internal void Held() => report?.Hold();
+    internal void Held() => report.Hold();
 
     internal void UpdateLighting(Vector3 player, float seconds, float daylight, bool localLights, Vector3 forward = default,
         float dt = .1f)
@@ -163,12 +155,24 @@ internal partial class CityStream : Node3D
 
     internal Vector2I Cell(Vector3 p) => new(Mathf.FloorToInt(p.X / size), Mathf.FloorToInt(-p.Z / size));
     internal bool InBounds(Vector3 p) => HasSource(Cell(p));
-    private bool HasSource(Vector2I key) => sources.ContainsKey(key) || city.HasSourceCell(key);
+    private bool HasSource(Vector2I key) => city.HasSourceCell(key);
     internal int StartupCount(Vector3 point)
     {
         var key = Cell(point);
         return Math.Min(4, new[] { key, key + Vector2I.Left, key + Vector2I.Right, key + Vector2I.Up,
             key + Vector2I.Down }.Count(HasSource));
+    }
+
+    internal bool RoadSearchReady(Vector3 point)
+    {
+        var key = Cell(point);
+        for (var x = -1; x <= 1; x++)
+        for (var z = -1; z <= 1; z++)
+        {
+            var candidate = key + new Vector2I(x, z);
+            if (HasSource(candidate) && (!active.TryGetValue(candidate, out var block) || !HasSolid(block))) return false;
+        }
+        return true;
     }
     private static bool HasSolid(Block b) => b.SolidFrame != 0 && Engine.GetPhysicsFrames() >= b.SolidFrame;
     internal bool IsReady(Vector3 p) => active.TryGetValue(Cell(p), out var b) && HasSolid(b);
@@ -195,7 +199,7 @@ internal partial class CityStream : Node3D
             if (installation?.Source.Key == key) installation = null;
             block.Scene?.QueueFree();
             active.Remove(key);
-            if (block.Generated) city.RemoveGenerated(key);
+            city.RemoveGenerated(key);
             ReleasedCount++;
         }
         var frame = Engine.GetPhysicsFrames();
@@ -206,8 +210,7 @@ internal partial class CityStream : Node3D
                 var started = Stopwatch.GetTimestamp();
                 foreach (var body in b.Bodies) body.CollisionLayer = 1;
                 b.SolidFrame = frame + 2;
-                if (b.Generated)
-                    report?.Record("collision", new { block = b.Path, elapsedMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds });
+                report.Record("collision", new { block = b.Path, elapsedMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds });
             }
             if (b.SolidFrame != 0 && (frame % 12 == 0 || b.SolidFrame == frame + 2))
                 foreach (var prop in b.Props)
@@ -228,7 +231,7 @@ internal partial class CityStream : Node3D
                 if (candidates.Contains(built.Key))
                 {
                     var path = $"stream_{built.Key.X}_{built.Key.Y}";
-                    var block = new Block(path) { Scene = new Node3D { Name = path }, VisibleFrame = frame, Generated = true };
+                    var block = new Block(path) { Scene = new Node3D { Name = path }, VisibleFrame = frame };
                     AddChild(block.Scene);
                     active[built.Key] = block;
                     installation = new Installation(built, block);
@@ -241,59 +244,26 @@ internal partial class CityStream : Node3D
                 if (candidates.Contains(preparingKey))
                 {
                     ErrorMessage = $"Не удалось собрать квартал {preparingKey}. {e.Message}";
-                    report?.Record("error", new { x = preparingKey.X, z = preparingKey.Y, message = e.ToString() });
+                    report.Record("error", new { x = preparingKey.X, z = preparingKey.Y, message = e.ToString() });
                     return;
                 }
             }
         }
-        foreach (var key in wanted)
+        if (preparing == null)
         {
-            if (active.ContainsKey(key)) continue;
-            if (builder != null && !sources.ContainsKey(key) && city.HasSourceCell(key))
+            foreach (var key in wanted)
             {
-                if (preparing == null)
+                if (active.ContainsKey(key)) continue;
+                preparingKey = key;
+                var token = cancellation.Token;
+                preparing = Task.Run(() =>
                 {
-                    preparingKey = key;
-                    var token = cancellation.Token;
-                    preparing = Task.Run(() =>
-                    {
-                        var start = Stopwatch.GetTimestamp();
-                        var data = builder.Build(key, token);
-                        return new BuiltBlock(key, data, Stopwatch.GetElapsedTime(start).TotalMilliseconds);
-                    }, token);
-                }
-                continue;
+                    var start = Stopwatch.GetTimestamp();
+                    var data = builder.Build(key, token);
+                    return new BuiltBlock(key, data, Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+                }, token);
+                break;
             }
-            if (!sources.TryGetValue(key, out var source)) continue;
-            var b = new Block(CityData.BasePath + source.File);
-            var resource = ResourceLoader.Load<PackedScene>(b.Path, cacheMode: ResourceLoader.CacheMode.Reuse);
-            if (resource == null)
-            {
-                ErrorMessage = "Повреждён квартал " + key;
-                return;
-            }
-            var node = resource.Instantiate<Node3D>();
-            b.Bodies = node.FindChildren("*", "StaticBody3D", true, false).OfType<StaticBody3D>().ToArray();
-            if (b.Bodies.Length == 0 && source.Solid)
-            {
-                node.Free();
-                ErrorMessage = "У квартала отсутствуют коллизии: " + key;
-                return;
-            }
-            scene.ApplyBakedAsphalt(node);
-            if (details.TryGetValue(key, out var props))
-            {
-                decoration.Populate(node, props);
-                b.Props = node.GetChildren().OfType<CityObstacle>().ToArray();
-                foreach (var prop in b.Props) prop.CollisionLayer = 0;
-            }
-            foreach (var body in b.Bodies) body.CollisionLayer = 0;
-            b.Scene = node;
-            b.VisibleFrame = frame;
-            b.Installed = true;
-            AddChild(node);
-            active[key] = b;
-            break;
         }
 
         void AddSquare(Vector2I center, int radius)
@@ -319,9 +289,7 @@ internal partial class CityStream : Node3D
         decoration.PopulateTrees(node, data.Trees);
         if (data.Props.Length > 0)
         {
-            var lamps = data.Props.Where(p => p.Kind == "pole")
-                .Select(p => StreetMapBuilder.ArrayPoint(CityData.Point(p.Point) + Vector3.Up * 6.7f)).ToArray();
-            decoration.Populate(node, new CityBlockDetails(part.Source.Key.X, part.Source.Key.Y, [[], [], []], data.Props, lamps));
+            decoration.Populate(node, data.Props);
             part.Block.Props = node.GetChildren().OfType<CityObstacle>().ToArray();
             foreach (var prop in part.Block.Props) prop.CollisionLayer = 0;
         }

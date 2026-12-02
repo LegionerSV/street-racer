@@ -33,7 +33,6 @@ public partial class StreetGame
     private readonly List<Driver> traffic = [];
     private readonly Random random = new(7307);
     private int trafficSequence = 10;
-    private Dictionary<string, RoadInfo> roadsById = new();
     private TrafficTurns trafficTurns = null!;
     private int trafficNetworkVersion;
     private readonly Dictionary<long, (int Occupant, float Until)> junctions = new();
@@ -55,14 +54,13 @@ public partial class StreetGame
 
     private void StartCitySystems()
     {
-        roadsById = city!.Roads.ToDictionary(r => r.Id);
-        trafficTurns = new TrafficTurns(city.ActiveWayRestrictions.ToArray());
+        trafficTurns = new TrafficTurns(city!.ActiveWayRestrictions.ToArray());
         trafficNetworkVersion = city.NetworkVersion;
         lastSystems = nextSpawn = saveAt = 0;
         rollingNoise = rollingBass = 0;
         trafficSequence = 10;
         AddRaceMarkers();
-        trains = new RailTraffic(this, stream!, city.Details.Rails, () => city.GeneratedRailTracks);
+        trains = new RailTraffic(this, stream!, [], () => city.GeneratedRailTracks);
         ApplyQuality();
         Sky.TonemapMode = Godot.Environment.ToneMapper.Agx;
         AdjustWeather();
@@ -376,7 +374,7 @@ public partial class StreetGame
     private RoadInfo? SelectContinuation(Driver driver)
     {
         var current = city!.GeneratedRoad(driver.Road.Id) ?? driver.Road;
-        var options = current.Next.Select(id => city.GeneratedRoad(id) ?? roadsById.GetValueOrDefault(id))
+        var options = current.Next.Select(city.GeneratedRoad)
             .OfType<RoadInfo>().Where(r => r.To != driver.Road.From && trafficTurns.Allows(driver.Ways, driver.Road.Way, r.Way)).ToArray();
         return options.Length == 0 ? null : options[(int)(NativeFleet.Seed(driver.Id * 91 + driver.Road.Id.Length) * options.Length)];
     }

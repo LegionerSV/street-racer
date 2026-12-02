@@ -1,22 +1,27 @@
 using System;
 using System.Linq;
+using System.Threading;
 using Godot;
 
 public partial class RailParity : Node3D
 {
     private CityStream stream = null!;
+    private MapTileCache cache = null!;
     private RailTraffic traffic = null!;
     private Camera3D camera = null!;
     private Vector3 station;
     private Vector3 initial;
     private int tick;
+    private ulong began;
 
     public override void _Ready()
     {
         var city = CityData.Read();
+        city.TileCache = cache = MapTileCache.OpenForGame(city.Center);
         stream = new CityStream(city) { Radius = 2 };
         AddChild(stream);
-        var track = city.Details.Rails.Single(t => t.Id == 72301303);
+        var track = new StreetMapBuilder(cache, city).Build(new Vector2I(-2, -7), CancellationToken.None)
+            .Rails.Single(t => t.Id == 72301303);
         var path = new TravelPath(track.Points);
         var frame = path.Sample(path.Length * .45f);
         station = frame.Point;
@@ -24,12 +29,19 @@ public partial class RailParity : Node3D
         camera = new Camera3D { Position = station + frame.Forward.Cross(Vector3.Up) * 28 + Vector3.Up * 5 };
         AddChild(camera);
         camera.LookAt(station);
+        began = Time.GetTicksMsec();
     }
 
     public override void _PhysicsProcess(double delta)
     {
-        tick++;
         stream.UpdateAround(station, station);
+        if (stream.ErrorMessage != null || Time.GetTicksMsec() - began > 20000)
+        {
+            Require(false, stream.ErrorMessage ?? "Кварталы у Витебского вокзала не готовы.");
+            return;
+        }
+        if (!stream.IsReady(station) || stream.SolidCount < 9) return;
+        tick++;
         if (tick == 90)
         {
             traffic.Step(479, station, camera);
@@ -55,6 +67,7 @@ public partial class RailParity : Node3D
     }
 
     private bool failed;
+    public override void _ExitTree() => cache?.Dispose();
     private void Require(bool valid, string text)
     {
         if (valid) return;

@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using Godot;
@@ -8,69 +9,63 @@ internal sealed partial record CityData
         StreamTurnRules TurnRules, RailTrack[] Rails);
     private readonly Dictionary<Vector2I, GeneratedBlock> generated = new();
     private readonly Dictionary<string, (RoadInfo Road, int Uses)> generatedRoads = new();
-    internal MapTileCache? TileCache { get; set; }
-    private Rect2 originalBounds;
-    private HashSet<Vector2I> originalCells = new();
+    private MapTileCache? tileCache;
+    internal MapTileCache? TileCache
+    {
+        get => tileCache;
+        set
+        {
+            tileCache = value;
+            CoveredRoutes = value == null ? [] : Routes.Where(HasRouteCoverage).ToArray();
+        }
+    }
+
+    internal RaceInfo[] CoveredRoutes { get; private set; } = [];
+    private HashSet<Vector2I> curatedRouteCells = new();
     internal int NetworkVersion { get; private set; }
-    internal IEnumerable<WayRestriction> ActiveWayRestrictions => (WayRestrictions ?? []).Concat(generated.Values.SelectMany(b => b.TurnRules.Ways))
+    internal IEnumerable<WayRestriction> ActiveWayRestrictions => generated.Values.SelectMany(b => b.TurnRules.Ways)
         .DistinctBy(rule => (rule.Target, rule.Only, string.Join(',', rule.Chain)));
     internal IEnumerable<RailTrack> GeneratedRailTracks => generated.Values.SelectMany(b => b.Rails).DistinctBy(track => track.Id);
 
-    private void IndexOriginalBounds()
+    private void IndexCuratedRouteCells() =>
+        curatedRouteCells = Chunks.Select(chunk => new Vector2I(chunk.X, chunk.Z)).ToHashSet();
+
+    internal bool HasCuratedRouteCell(Vector2I key) => CoveredRoutes.Length != 0 && curatedRouteCells.Contains(key);
+
+    internal bool HasCoverage(Vector3 point) => HasSourceCell(Key(point));
+
+    internal bool HasRouteCoverage(RaceInfo route) => RouteFits(route.Points.Select(Point).ToArray(), Size, HasSourceCell);
+
+    internal static bool RouteFits(Vector3[] points, int size, Func<Vector2I, bool> covered)
     {
-        originalCells = Chunks.Select(chunk => new Vector2I(chunk.X, chunk.Z)).ToHashSet();
-        originalBounds = new Rect2(Chunks.Min(c => c.X) * Size, -(Chunks.Max(c => c.Z) + 1) * Size,
-            (Chunks.Max(c => c.X) - Chunks.Min(c => c.X) + 1) * Size,
-            (Chunks.Max(c => c.Z) - Chunks.Min(c => c.Z) + 1) * Size);
-    }
+        if (points.Length < 2 || points.Any(p => !p.IsFinite())) return false;
+        var cell = Cell(points[0]);
+        if (!covered(cell)) return false;
+        for (var i = 1; i < points.Length; i++)
+        {
+            var end = Cell(points[i]);
+            if (cell == end) continue;
+            var start = new Vector2(points[i - 1].X, -points[i - 1].Z) / size;
+            var delta = new Vector2(points[i].X, -points[i].Z) / size - start;
+            var dx = Math.Sign(end.X - cell.X);
+            var dz = Math.Sign(end.Y - cell.Y);
+            while (cell != end)
+            {
+                var x = cell.X == end.X ? float.PositiveInfinity : (cell.X + (dx > 0 ? 1 : 0) - start.X) / delta.X;
+                var z = cell.Y == end.Y ? float.PositiveInfinity : (cell.Y + (dz > 0 ? 1 : 0) - start.Y) / delta.Y;
+                cell += new Vector2I(x <= z ? dx : 0, z <= x ? dz : 0);
+                if (!covered(cell)) return false;
+            }
+        }
+        return true;
 
-    internal bool HasOriginalCell(Vector2I key) => originalCells.Contains(key);
-
-    internal bool NearOriginalMap(Vector3 p, float distance = 0) =>
-        originalBounds.Grow(distance).HasPoint(new Vector2(p.X, p.Z));
-
-    internal bool HasCoverage(Vector3 point)
-    {
-        if (NearOriginalMap(point)) return true;
-        return HasSourceCell(Key(point));
+        Vector2I Cell(Vector3 p) => new(Mathf.FloorToInt(p.X / size), Mathf.FloorToInt(-p.Z / size));
     }
 
     internal bool HasSourceCell(Vector2I key)
     {
         var center = new Vector3((key.X + .5f) * Size, 0, -(key.Y + .5f) * Size);
         return TileCache?.Contains(TileCache.Source(center)) == true;
-    }
-
-    internal float BlendRoadHeight(long way, Vector3 point, float height)
-    {
-        var cell = Key(point);
-        var closest = 80 * 80f;
-        var target = height;
-        for (int x = -1; x <= 1; x++)
-        for (int z = -1; z <= 1; z++)
-        {
-            if (!spatial.TryGetValue(cell + new Vector2I(x, z), out var bucket)) continue;
-            foreach (var road in bucket)
-            {
-                if (way != road.Way) continue;
-                for (int i = 1; i < road.Points.Length; i++)
-                {
-                    var a = Point(road.Points[i - 1]);
-                    var b = Point(road.Points[i]);
-                    var d = new Vector2(b.X - a.X, b.Z - a.Z);
-                    if (d.LengthSquared() < .001f) continue;
-                    var t = Mathf.Clamp(new Vector2(point.X - a.X, point.Z - a.Z).Dot(d) / d.LengthSquared(), 0, 1);
-                    var p = a.Lerp(b, t);
-                    var dd = new Vector2(point.X - p.X, point.Z - p.Z).LengthSquared();
-                    if (dd >= closest) continue;
-                    closest = dd;
-                    target = p.Y;
-                }
-            }
-        }
-        var bdist = new Vector2(point.X - Mathf.Clamp(point.X, originalBounds.Position.X, originalBounds.End.X),
-            point.Z - Mathf.Clamp(point.Z, originalBounds.Position.Y, originalBounds.End.Y)).Length();
-        return Mathf.Lerp(target, height, Mathf.SmoothStep(0, 80, bdist));
     }
 
     internal void AddGenerated(Vector2I cell, StreamGeometry block)

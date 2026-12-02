@@ -4,6 +4,8 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using Godot;
 
+internal enum StreamFacadeMode { Flat, Recessed, Architecture }
+
 internal static class StreamFacades
 {
     private static readonly Regex SolidPart = new(
@@ -59,6 +61,8 @@ internal static class StreamFacades
     {
         "brick" => windows ? MapSurface.BrickFacade : MapSurface.BareBrickFacade,
         "wood" or "timber" or "logs" => windows ? MapSurface.WoodFacade : MapSurface.BareWoodFacade,
+        "stone" or "block" or "masonry" => windows ? MapSurface.StoneFacade : MapSurface.BareStoneFacade,
+        "plaster" or "stucco" => windows ? MapSurface.StoneFacade : MapSurface.BarePlasterFacade,
         _ when material is "glass" or "metal" or "steel" || kind is "office" or "commercial" or "industrial" =>
             windows ? MapSurface.ModernFacade : MapSurface.BareModernFacade,
         _ => windows ? MapSurface.StoneFacade : MapSurface.BareStoneFacade
@@ -70,12 +74,36 @@ internal static class StreamFacades
         MapSurface.StoneFacade => "stone",
         MapSurface.ModernFacade => "modern",
         MapSurface.WoodFacade => "wood",
-        MapSurface.BareBrickFacade => "bare-brick",
-        MapSurface.BareStoneFacade => "bare-stone",
-        MapSurface.BareModernFacade => "bare-modern",
-        MapSurface.BareWoodFacade => "bare-wood",
+        MapSurface.BareBrickFacade or MapSurface.BrickRecessedFacade => "bare-brick",
+        MapSurface.BareStoneFacade or MapSurface.StoneRecessedFacade => "bare-stone",
+        MapSurface.BareModernFacade or MapSurface.ModernRecessedFacade => "bare-modern",
+        MapSurface.BareWoodFacade or MapSurface.WoodRecessedFacade => "bare-wood",
+        MapSurface.BarePlasterFacade or MapSurface.PlasterRecessedFacade => "plaster",
         _ => null
     };
+
+    internal static MapSurface Recessed(MapSurface windowed, string material) => windowed switch
+    {
+        MapSurface.BrickFacade => MapSurface.BrickRecessedFacade,
+        MapSurface.ModernFacade => MapSurface.ModernRecessedFacade,
+        MapSurface.WoodFacade => MapSurface.WoodRecessedFacade,
+        _ when material is "stone" or "block" or "masonry" => MapSurface.StoneRecessedFacade,
+        _ => MapSurface.PlasterRecessedFacade
+    };
+
+    internal static string VisibleMaterial(MapArea area, string fallback)
+    {
+        var cladding = area.Tag("building:cladding");
+        return cladding is "brick" or "wood" or "timber" or "logs" or "stone" or "glass" or "metal" or "steel"
+            or "block" or "masonry" or "concrete" or "plaster" or "stucco" ? cladding : fallback;
+    }
+
+    internal static bool HasClassicalDetails(MapArea area, MapArea? parent)
+    {
+        var value = area.Tags.GetValueOrDefault("building:architecture", parent?.Tag("building:architecture") ?? "");
+        var primary = value.Split(';', 2)[0].Trim().ToLowerInvariant();
+        return primary is "stalinist_neoclassicism" or "stalinist neoclassicism" or "classicism" or "neoclassicism" or "empire";
+    }
 
     internal static void AddWall(MeshTriangles mesh, Vector3 a, Vector3 b, float bottom, float topA, float topB,
         float distanceA, float distanceB, float floor, float floorHeight, StreamBuildingCuts? cuts = null)

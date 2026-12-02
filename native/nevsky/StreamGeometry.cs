@@ -6,10 +6,12 @@ internal enum MapSurface
 {
     Terrain, Road, Junction, Sidewalk, Markings, Buildings, Water, Quay, Rail, Sleepers, Paved, Platform, Structures,
     TreeTrunks, Wagons, Vessels, BrickFacade, StoneFacade, ModernFacade, WoodFacade, BareBrickFacade, BareStoneFacade,
-    BareModernFacade, BareWoodFacade, FacadeTrim
+    BareModernFacade, BareWoodFacade, FacadeTrim, BrickRecessedFacade, StoneRecessedFacade, ModernRecessedFacade,
+    WoodRecessedFacade, PlasterRecessedFacade, FacadeWindowTrim, FacadeGlass, FacadeArchitecture, BarePlasterFacade
 }
 
-internal sealed record SurfaceData(Vector3[] Vertices, Vector3[] Normals, Color[]? Colors = null, Vector2[]? UV = null);
+internal sealed record SurfaceData(Vector3[] Vertices, Vector3[] Normals, Color[]? Colors = null, Vector2[]? UV = null,
+    Vector3[]? CollisionVertices = null);
 
 internal sealed record StreamGeometry(
     Dictionary<MapSurface, SurfaceData> Surfaces, RoadInfo[] Roads, StreetProp[] Props,

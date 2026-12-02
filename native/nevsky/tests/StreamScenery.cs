@@ -11,7 +11,6 @@ public partial class StreamScenery : Node3D
     private CityStream park = null!;
     private CityStream marina = null!;
     private MapTileCache cache = null!;
-    private CityBlockDetails expected = null!;
     private StreamTree[] parkTrees = [];
     private Vector3 center, outdoors, mooring, shipRayCenter;
     private int failures;
@@ -23,7 +22,6 @@ public partial class StreamScenery : Node3D
         var city = CityData.Read();
         var arg = OS.GetCmdlineUserArgs().First(a => a.StartsWith("--map-cache=", StringComparison.Ordinal));
         city.TileCache = cache = new MapTileCache(arg[12..], city.Center);
-        expected = city.Details.Blocks.Single(row => row.X == HistoricCell.X && row.Z == HistoricCell.Y);
         center = CellCenter(HistoricCell, city.Size);
         outdoors = CellCenter(ParkCell, city.Size);
         var raw = new StreetMapBuilder(cache, city).Build(ParkCell, CancellationToken.None);
@@ -51,7 +49,7 @@ public partial class StreamScenery : Node3D
         var shipCell = new Vector2I(Mathf.FloorToInt(mooring.X / city.Size), Mathf.FloorToInt(-mooring.Z / city.Size));
         var ship = new StreetMapBuilder(cache, city).Build(shipCell, CancellationToken.None);
         ship.Surfaces.TryGetValue(MapSurface.Vessels, out var vessels);
-        Check(!city.HasOriginalCell(shipCell) && vessels?.Colors?.Distinct().Count() >= 3,
+        Check(vessels?.Colors?.Distinct().Count() >= 3,
             "Корпус, палуба и надстройка пришвартованного дома у Мурино построены из кэша");
         shipRayCenter = mooring with { Y = vessels?.Vertices.Max(p => p.Y) ?? 0 };
         historic = new CityStream(city) { Radius = 0 };
@@ -78,8 +76,8 @@ public partial class StreamScenery : Node3D
         if (!historic.IsReady(center) || !park.IsReady(outdoors) || !marina.IsReady(mooring) || ++settled < 15) return;
         var centralTrees = Instances(historic, "TreeTrunks");
         var centralFences = Obstacles(historic).Count(p => p.Prop.Fence == "embankment" && p.CollisionLayer == 1);
-        Check(centralTrees == expected.Trees[0].Length / 12 && centralFences > 0,
-            $"Летний сад: {centralTrees} стволов из {expected.Trees[0].Length / 12}, {centralFences} парапетов с физикой");
+        Check(historic.IsGeneratedAt(center) && centralTrees > 0 && centralFences > 0,
+            $"Летний сад: {centralTrees} стволов из тайлов, {centralFences} парапетов с физикой");
         Check(park.IsGeneratedAt(outdoors) && Instances(park, "TreeCanopies") > Instances(park, "TreeTrunks") &&
             Obstacles(park).Any(p => p.Prop.Fence == "park" && p.CollisionLayer == 1),
             "Подгруженный квартал парка публикует кроны и физические ограды");

@@ -14,20 +14,6 @@ internal sealed class StreamScene
         foreach (var material in asphalt.Values) material.SetShaderParameter("wetness", wetness);
     }
 
-    internal void ApplyBakedAsphalt(Node3D block)
-    {
-        foreach (var node in block.FindChildren("road*", "MeshInstance3D", true, false))
-        {
-            if (node is not MeshInstance3D { Mesh: ArrayMesh mesh } road) continue;
-            for (var surface = 0; surface < mesh.GetSurfaceCount(); surface++)
-            {
-                var colors = (mesh.SurfaceGetFormat(surface) & Mesh.ArrayFormat.FormatColor) != 0;
-                var color = (road.GetActiveMaterial(surface) as BaseMaterial3D)?.AlbedoColor ?? new Color("#777d80");
-                road.SetSurfaceOverrideMaterial(surface, Asphalt(colors ? Colors.White : color, colors));
-            }
-        }
-    }
-
     private ShaderMaterial Asphalt(Color color, bool vertexColors)
     {
         if (asphalt.TryGetValue((color, vertexColors), out var material)) return material;
@@ -60,6 +46,9 @@ internal sealed class StreamScene
             MapSurface.Wagons => ("parkedWagons", new Color("#674436"), true),
             MapSurface.Vessels => ("ships", new Color("#575d62"), true),
             MapSurface.FacadeTrim => ("facadeTrim", Colors.White, false),
+            MapSurface.FacadeWindowTrim => ("facadeWindowTrim", Colors.White, false),
+            MapSurface.FacadeGlass => ("facadeGlass", Colors.White, false),
+            MapSurface.FacadeArchitecture => ("facadeArchitecture", Colors.White, false),
             _ when texture != null => ("facade-" + texture, Colors.White, true),
             _ => ("rail", new Color("#51565a"), false)
         };
@@ -83,8 +72,16 @@ internal sealed class StreamScene
                 baseMaterial.VertexColorIsSrgb = data.Colors != null;
                 if (texture != null)
                 {
-                    baseMaterial.AlbedoTexture = GD.Load<Texture2D>($"res://assets/facades/{texture}.png");
+                    baseMaterial.AlbedoTexture = GD.Load<Texture2D>(texture == "plaster"
+                        ? "res://assets/facades/plaster.tres" : $"res://assets/facades/{texture}.png");
                     baseMaterial.TextureFilter = BaseMaterial3D.TextureFilterEnum.LinearWithMipmapsAnisotropic;
+                }
+                if (data.CollisionVertices != null)
+                    baseMaterial.Roughness = texture switch { "bare-brick" => .94f, "bare-modern" => .66f, _ => .86f };
+                if (surface == MapSurface.FacadeGlass)
+                {
+                    baseMaterial.Roughness = .2f;
+                    baseMaterial.Metallic = .25f;
                 }
                 mat = baseMaterial;
             }
@@ -94,7 +91,7 @@ internal sealed class StreamScene
         {
             Name = layer.Item1, Mesh = mesh, MaterialOverride = mat,
             CastShadow = texture != null || surface is MapSurface.Buildings or MapSurface.Structures or MapSurface.Wagons or
-                MapSurface.Vessels or MapSurface.FacadeTrim or MapSurface.Quay
+                MapSurface.Vessels or MapSurface.FacadeTrim or MapSurface.FacadeWindowTrim or MapSurface.FacadeArchitecture or MapSurface.Quay
                 ? GeometryInstance3D.ShadowCastingSetting.On : GeometryInstance3D.ShadowCastingSetting.Off
         };
         node.AddChild(visual);
@@ -107,7 +104,7 @@ internal sealed class StreamScene
     private static StaticBody3D AddCollision(Node3D root, string name, SurfaceData data, bool doubleSided)
     {
         using var shape = new ConcavePolygonShape3D { BackfaceCollision = doubleSided };
-        shape.SetFaces(data.Vertices);
+        shape.SetFaces(data.CollisionVertices ?? data.Vertices);
         var body = new StaticBody3D { Name = name, CollisionLayer = 0 };
         body.AddChild(new CollisionShape3D { Shape = shape });
         root.AddChild(body);

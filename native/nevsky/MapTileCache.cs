@@ -70,6 +70,23 @@ internal sealed class MapTileCache : IDisposable
     internal Rect2 Bounds { get; }
     internal StreamElevation? Terrain { get; }
     private float? datum;
+
+    internal static MapTileCache OpenForGame(CityCenter center)
+    {
+        const string prefix = "--map-cache=";
+        var option = OS.GetCmdlineUserArgs().FirstOrDefault(arg => arg.StartsWith(prefix, StringComparison.Ordinal));
+        var path = option == null ? Path.Combine(Path.GetDirectoryName(OS.GetExecutablePath())!, FileName) : option[prefix.Length..];
+        if (option == null && !File.Exists(path) && OS.HasFeature("editor"))
+            path = ProjectSettings.GlobalizePath($"res://../../work/{FileName}");
+        if (!File.Exists(path))
+            throw new FileNotFoundException($"Не найден кэш карты {FileName}. Распакуйте его рядом с игрой или укажите через --map-cache.");
+        try { return new MapTileCache(path, center); }
+        catch (InvalidDataException error)
+        {
+            throw new InvalidDataException($"Не удалось прочитать кэш карты {FileName}. Распакуйте файл из архива игры заново.", error);
+        }
+    }
+
     internal float Datum
     {
         get

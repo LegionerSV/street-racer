@@ -1,7 +1,6 @@
 using System;
 using System.Linq;
 using System.Collections.Generic;
-using System.IO;
 using Godot;
 
 public partial class StreetGame : Node3D
@@ -59,12 +58,7 @@ public partial class StreetGame : Node3D
         try
         {
             city = CityData.Read();
-            const string cachePrefix = "--map-cache=";
-            var configured = OS.GetCmdlineUserArgs().FirstOrDefault(arg => arg.StartsWith(cachePrefix, StringComparison.Ordinal));
-            var cacheFile = configured != null ? configured[cachePrefix.Length..] :
-                Path.Combine(Path.GetDirectoryName(OS.GetExecutablePath())!, MapTileCache.FileName);
-            if (!OS.GetCmdlineUserArgs().Contains("--baked-map") && (configured != null || File.Exists(cacheFile)))
-                city.TileCache = new MapTileCache(cacheFile, city.Center);
+            city.TileCache = MapTileCache.OpenForGame(city.Center);
             map.City = city;
             LoadProfile();
             if (wetSunsetRequested)
@@ -128,7 +122,7 @@ public partial class StreetGame : Node3D
     {
         if (city == null || index < 0 || index >= city.Districts.Length) return;
         selected = index;
-        BeginAt(city.Districts[index].Start, city.TileCache != null, alignSpawn: true);
+        BeginAt(city.Districts[index].Start, findRoad: true, alignSpawn: true);
     }
 
     private void BeginAt(float[] start, bool findRoad = false, bool alignSpawn = false)
@@ -139,7 +133,7 @@ public partial class StreetGame : Node3D
         alignRoadStart = alignSpawn;
         if (!city!.HasCoverage(CityData.Point(start)))
         {
-            ShowError("Для этой точки нужен кэш карты Петербурга.");
+            ShowError("Эта точка вне сохранённого района Петербурга.");
             return;
         }
         stage = Stage.Loading;
@@ -211,14 +205,11 @@ public partial class StreetGame : Node3D
         if (!stream.IsReady(spawn) || stream.SolidCount < stream.StartupCount(spawn)) return;
         if (roadStartPending)
         {
-            if (!city!.Near(spawn, 1).Any())
+            if (!city!.TryRoadPose(spawn, lastPose[3], out var pose, out _, forSpawn: true,
+                    alignSpawn: alignRoadStart, eligible: stream.InBounds) ||
+                new Vector2(pose[0] - spawn.X, pose[2] - spawn.Z).Length() > 180)
             {
-                ShowError("Рядом с этой точкой нет улиц для выезда.");
-                return;
-            }
-            var pose = city.RoadPose(spawn, lastPose[3], out _, forSpawn: true, alignSpawn: alignRoadStart);
-            if (new Vector2(pose[0] - spawn.X, pose[2] - spawn.Z).Length() > 180)
-            {
+                if (!stream.RoadSearchReady(spawn)) return;
                 ShowError("Рядом с этой точкой нет улиц для выезда.");
                 return;
             }
@@ -248,8 +239,7 @@ public partial class StreetGame : Node3D
         var planar = velocity with { Y = 0 };
         var forward = -car.GlobalBasis.Z;
         var heading = planar.LengthSquared() > 1 ? planar.Normalized() : (forward with { Y = 0 }).Normalized();
-        var reach = city!.TileCache == null ? Mathf.Clamp(velocity.Length() * 1.9f, 14, 115)
-            : quality == 3 ? Mathf.Clamp(planar.Length() * 11, 340, 650)
+        var reach = quality == 3 ? Mathf.Clamp(planar.Length() * 11, 340, 650)
             : Mathf.Clamp(660 + planar.Length() * 6, 660, 1050);
         var ahead = p + heading * reach;
         stream.UpdateAround(p, ahead);
@@ -283,9 +273,8 @@ public partial class StreetGame : Node3D
         if (hudUpdate > .18f)
         {
             hudUpdate = 0;
-            var pose = city!.RoadPose(car.Position, car.Rotation.Y, out var nearest);
-            road = nearest;
-            if (car.Grounded && car.Position.DistanceTo(CityData.Point(pose)) < 11) lastPose = pose;
+            if (city!.TryRoadPose(car.Position, car.Rotation.Y, out var pose, out road) &&
+                car.Grounded && car.Position.DistanceTo(CityData.Point(pose)) < 11) lastPose = pose;
         }
         TickCity(dt);
         View.FollowPlayer(car, dt, false);
@@ -324,9 +313,9 @@ public partial class StreetGame : Node3D
     private void Recover()
     {
         var pose = lastPose ?? districtStart!;
-        if (car!.Position.IsFinite() && stream!.InBounds(car.Position))
+        if (car!.Position.IsFinite() && stream!.InBounds(car.Position) &&
+            city!.TryRoadPose(car.Position, car.Rotation.Y, out var nearest, out _))
         {
-            var nearest = city!.RoadPose(car.Position, car.Rotation.Y, out _);
             if (car.Position.DistanceTo(CityData.Point(nearest)) < 45 && stream.IsReady(CityData.Point(nearest)))
                 pose = nearest;
         }
