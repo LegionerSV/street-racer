@@ -45,7 +45,7 @@ public partial class StreetGame
     private float rollingNoise, rollingBass;
     private float lastSystems;
     private float nextSpawn;
-    private GpuParticles3D? rain;
+    private StreetWeatherEffects? weatherEffects;
     private Color baseFog = new(.78f, .84f, .85f);
     private const float BaseSun = 1.15f;
     private CanvasLayer? touchLayer;
@@ -61,6 +61,11 @@ public partial class StreetGame
         trafficSequence = 10;
         AddRaceMarkers();
         trains = new RailTraffic(this, stream!, [], () => city.GeneratedRailTracks);
+        if (visualDisplay)
+        {
+            weatherEffects = new StreetWeatherEffects { Name = "WeatherEffects" };
+            AddChild(weatherEffects);
+        }
         ApplyQuality();
         Sky.TonemapMode = Godot.Environment.ToneMapper.Agx;
         AdjustWeather();
@@ -89,8 +94,12 @@ public partial class StreetGame
         engine?.QueueFree();
         engine = null;
         sound = null;
-        rain?.QueueFree();
-        rain = null;
+        if (weatherEffects != null)
+        {
+            RemoveChild(weatherEffects);
+            weatherEffects.QueueFree();
+            weatherEffects = null;
+        }
     }
 
     private void TickCity(float dt)
@@ -99,6 +108,7 @@ public partial class StreetGame
         if (stage != Stage.Driving) return;
         TickTraffic(dt);
         var player = car!;
+        weatherEffects?.Spray(dt, player, quality);
         trains?.Step(dt, player.Position, View.GetNode<Camera3D>("Chase"));
         if (visualDisplay)
             stream?.UpdateLighting(player.Position, seconds, CityWeather.At(seconds, hour, weather).Daylight,
@@ -449,18 +459,20 @@ public partial class StreetGame
         Sun.ShadowEnabled = quality < 2;
         GetViewport().Msaa3D = quality == 0 ? Viewport.Msaa.Msaa2X : Viewport.Msaa.Disabled;
         View.GetNode<Camera3D>("Chase").Far = quality == 3 ? 850 : quality == 2 ? 1200 : 1700;
+        stream?.SetWaterQuality(quality);
     }
 
     private void AdjustWeather()
     {
         var conditions = CityWeather.At(seconds, hour, weather);
         car!.Wetness = conditions.Wetness;
+        car.RainIntensity = conditions.Rain;
         weatherLine.Text = conditions.Caption;
         var daylight = conditions.Daylight;
         var showcase = wetSunset?.Strength(car.Position) ?? 0;
         var sunset = Mathf.Lerp(conditions.Sunset, 1, showcase);
         var wetness = Mathf.Lerp(conditions.Wetness, 1, showcase);
-        stream?.SetRoadWetness(wetness);
+        stream?.SetRoadWetness(wetness, conditions.Rain);
         car.SetHeadlight(daylight < .52f || road?.Tunnel == true, quality < 2);
         Sun.LightEnergy = Mathf.Lerp(BaseSun * (.18f + daylight * .82f) * (1 - conditions.Clouds * .64f), .82f, sunset);
         Sky.AmbientLightEnergy = Mathf.Lerp(.25f + daylight * .42f, .46f, sunset);
@@ -474,27 +486,15 @@ public partial class StreetGame
             skyMaterial.SkyTopColor = skyTop.Lerp(new Color("#536e9d"), sunset);
             skyMaterial.SkyHorizonColor = fog.Lerp(new Color("#f0a877"), sunset);
             skyMaterial.GroundHorizonColor = fog.Lerp(new Color("#d6a686"), sunset);
+            stream?.SetWaterLight(skyMaterial.SkyHorizonColor, .08f + .72f * daylight);
         }
-        if (conditions.Rain <= .15f) { if (rain != null) rain.Emitting = false; return; }
-        if (rain == null && visualDisplay)
-        {
-            rain = new GpuParticles3D { Amount = quality == 3 ? 380 : 1300, Lifetime = .48, LocalCoords = false };
-            rain.ProcessMaterial = new ParticleProcessMaterial
-            {
-                EmissionShape = ParticleProcessMaterial.EmissionShapeEnum.Box, EmissionBoxExtents = new Vector3(19, 3, 19),
-                Direction = Vector3.Down, Spread = 2, InitialVelocityMin = 22, InitialVelocityMax = 28
-            };
-            rain.DrawPass1 = new BoxMesh { Size = new Vector3(.025f, .44f, .025f), Material = new StandardMaterial3D
-            { AlbedoColor = new Color(.58f, .76f, .92f, .65f), ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-                Transparency = BaseMaterial3D.TransparencyEnum.Alpha } };
-            AddChild(rain);
-        }
-        if (rain != null) { rain.Emitting = true; rain.Position = car.Position + Vector3.Up * 10; }
+        weatherEffects?.SetRain(conditions.Rain, quality, View.GetNode<Camera3D>("Chase"), stream);
     }
 
     private void AdjustCityLight(float strength, float wetness)
     {
-        var useReflections = wetness > .07f && visualDisplay && forwardPlus && quality < 2;
+        var localWater = quality == 0 && stream?.HasNearbyWater(car!.Position) == true;
+        var useReflections = visualDisplay && forwardPlus && quality < 2 && (wetness > .07f || localWater);
         if (Sky.SsrEnabled != useReflections) Sky.SsrEnabled = useReflections;
         Sun.Rotation = new Vector3(-.96f, -.63f, 0).Lerp(new Vector3(-.14f, -2.76f, 0), strength);
         Sun.LightColor = new Color(1, .94f, .83f).Lerp(new Color("#ffb982"), strength);

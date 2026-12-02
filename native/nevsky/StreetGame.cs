@@ -27,6 +27,7 @@ public partial class StreetGame : Node3D
     private readonly HashSet<Key> freshKeys = new();
     private bool sawPartial;
     private float belowSurfaceFor;
+    private float deepWaterFor;
     private float upsideDownFor;
     private bool roadStartPending;
     private bool alignRoadStart;
@@ -150,7 +151,7 @@ public partial class StreetGame : Node3D
         catch (Exception error) { ShowError(error.Message); return; }
         var model = GD.Load<PackedScene>("res://assets/traffic/player.glb");
         if (model == null) { ShowError("Модель машины отсутствует."); return; }
-        car = new PlayerCar { Name = "Car", StreetMode = true };
+        car = new PlayerCar { Name = "Car", StreetMode = true, WaterLevel = stream!.WaterLevel };
         var body = model.Instantiate<Node3D>();
         VehicleMaterials.Apply(body);
         car.AddChild(body);
@@ -187,7 +188,7 @@ public partial class StreetGame : Node3D
         lastPosition = point;
         streamHolding = false;
         pauseMotion = null;
-        belowSurfaceFor = upsideDownFor = 0;
+        belowSurfaceFor = upsideDownFor = deepWaterFor = 0;
         car.Freeze = false;
         View.FollowPlayer(car, 1, true);
     }
@@ -195,7 +196,11 @@ public partial class StreetGame : Node3D
     public override void _Process(double delta)
     {
         stream?.Frame(stage == Stage.Driving);
-        if (stage == Stage.Driving) UpdateEngine();
+        if (stage == Stage.Driving)
+        {
+            UpdateEngine();
+            weatherEffects?.Follow(View.GetNode<Camera3D>("Chase"), stream);
+        }
         if (stage != Stage.Loading || stream == null || lastPose == null) return;
         var spawn = CityData.Point(lastPose);
         stream.UpdateAround(spawn, spawn);
@@ -225,10 +230,12 @@ public partial class StreetGame : Node3D
         if (stage != Stage.Driving || car == null || stream == null) return;
         var dt = (float)delta;
         var p = car.Position;
-        belowSurfaceFor = !car.Grounded && p.Y < (lastPose?[1] ?? 0) - 3 ? belowSurfaceFor + dt : 0;
+        belowSurfaceFor = !car.TouchingWater && !car.Grounded && p.Y < (lastPose?[1] ?? 0) - 3 ? belowSurfaceFor + dt : 0;
+        if (!car.Freeze) deepWaterFor = StreetWater.DeepFor(deepWaterFor, car.WaterDepth, dt);
         upsideDownFor = car.Basis.Y.Y < .2f && (car.Grounded || car.BodyContact) && car.LinearVelocity.Length() < 5
             ? upsideDownFor + dt : 0;
         if (!p.IsFinite() || !stream.InBounds(p) || belowSurfaceFor >= .15f || upsideDownFor >= 1.49f ||
+            deepWaterFor >= StreetWater.RecoveryDelay ||
             Input.IsActionJustPressed("recover"))
         {
             Recover();
@@ -273,8 +280,10 @@ public partial class StreetGame : Node3D
         if (hudUpdate > .18f)
         {
             hudUpdate = 0;
-            if (city!.TryRoadPose(car.Position, car.Rotation.Y, out var pose, out road) &&
-                car.Grounded && car.Position.DistanceTo(CityData.Point(pose)) < 11) lastPose = pose;
+            var found = city!.TryRoadPose(car.Position, car.Rotation.Y, out var pose, out road);
+            car.InTunnel = found && road!.Tunnel && Mathf.Abs(car.Position.Y - pose[1]) < 1.6f;
+            if (found && car.Grounded && !car.TouchingWater && car.Position.DistanceTo(CityData.Point(pose)) < 11)
+                lastPose = pose;
         }
         TickCity(dt);
         View.FollowPlayer(car, dt, false);
@@ -314,9 +323,12 @@ public partial class StreetGame : Node3D
     {
         var pose = lastPose ?? districtStart!;
         if (car!.Position.IsFinite() && stream!.InBounds(car.Position) &&
-            city!.TryRoadPose(car.Position, car.Rotation.Y, out var nearest, out _))
+            city!.TryRoadPose(car.Position, car.Rotation.Y, out var nearest, out var nearestRoad))
         {
-            if (car.Position.DistanceTo(CityData.Point(nearest)) < 45 && stream.IsReady(CityData.Point(nearest)))
+            var point = CityData.Point(nearest);
+            var unsafeWater = car.TouchingWater && nearestRoad?.Tunnel != true && stream.WaterLevel(point) is { } level &&
+                level > point.Y - .72f;
+            if (!unsafeWater && car.Position.DistanceTo(point) < 45 && stream.IsReady(point))
                 pose = nearest;
         }
         ResetCar(pose);

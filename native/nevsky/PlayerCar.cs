@@ -8,6 +8,7 @@ public partial class PlayerCar : RigidBody3D
     private const float RearTyreStiffness = 2200;
     private readonly Node3D[] wheels = new Node3D[4];
     private readonly Vector3[] mounts = new Vector3[4];
+    internal readonly WheelSpray[] WaterSpray = new WheelSpray[4];
     private PhysicsRayQueryParameters3D query = null!;
     private float steering;
     private float wheelRadius;
@@ -17,6 +18,11 @@ public partial class PlayerCar : RigidBody3D
     private Node3D? nitroJets;
     internal bool StreetMode { get; init; }
     internal float Wetness { get; set; }
+    internal float RainIntensity { get; set; }
+    internal Func<Vector3, float?>? WaterLevel { get; init; }
+    internal bool InTunnel { get; set; }
+    internal float WaterDepth { get; private set; }
+    internal bool TouchingWater { get; private set; }
     internal float Nitro { get; private set; } = 1;
     internal bool Boosting { get; private set; }
     internal float Slip { get; private set; }
@@ -117,6 +123,9 @@ public partial class PlayerCar : RigidBody3D
         steering = 0;
         Array.Clear(roll);
         Grounded = false;
+        WaterDepth = 0;
+        TouchingWater = InTunnel = false;
+        Array.Clear(WaterSpray);
         driven = false;
         Impact = 0;
         HideNitro();
@@ -160,6 +169,9 @@ public partial class PlayerCar : RigidBody3D
         }
         int contacts = 0;
         int dirt = 0;
+        var totalWater = 0f;
+        var totalPuddles = 0f;
+        TouchingWater = false;
         RearBrakeForce = 0;
         var space = GetWorld3D().DirectSpaceState;
         for (int i = 0; i < mounts.Length; i++)
@@ -168,6 +180,19 @@ public partial class PlayerCar : RigidBody3D
             query.From = mount;
             query.To = mount + Vector3.Down * 1.2f;
             var hit = space.IntersectRay(query);
+            var contact = hit.Count != 0 && ((Vector3)hit["normal"]).Y >= .4f &&
+                mount.DistanceSquaredTo((Vector3)hit["position"]) < 1.02f * 1.02f;
+            var ground = contact ? (Vector3)hit["position"] : mount - Vector3.Up * .96f;
+            var depth = StreetWater.InWater(WaterLevel?.Invoke(ground), ground.Y, InTunnel);
+            var puddle = 0f;
+            if (depth <= .018f && contact && RainIntensity > StreetWater.RainThreshold &&
+                hit["collider"].AsGodotObject() is Node asphalt && asphalt.GetParent()?.Name.ToString() is "road" or "junction")
+                puddle = StreetWater.PuddleDepth(ground, RainIntensity);
+            totalWater += depth;
+            totalPuddles += puddle;
+            TouchingWater |= depth > .018f;
+            WaterSpray[i] = depth > .018f ? new WheelSpray(ground + Vector3.Up * depth, depth, false)
+                : new WheelSpray(ground + Vector3.Up * .02f, puddle, true);
             bool front = mounts[i].Z < 0;
             if (front || !StreetMode || !handbrake) roll[i] -= speed / wheelRadius * dt;
             wheels[i].Rotation = new Vector3(0, front ? -angle : 0, 0);
@@ -193,14 +218,15 @@ public partial class PlayerCar : RigidBody3D
             float spring = Mathf.Clamp((.96f - distance) * 40000 - wheelVelocity.Dot(normal) * 3400, 0, 18000);
             ApplyForce(normal * spring, offset);
             var wheelRight = front ? right.Rotated(GlobalBasis.Y, -angle) : right;
-            float capacity = Math.Max(1600, spring) * grip * (front ? 1.25f : 1.4f) * (handbrake && !front ? .15f : 1);
+            var wheelGrip = grip * StreetWater.Grip(depth + puddle);
+            float capacity = Math.Max(1600, spring) * wheelGrip * (front ? 1.25f : 1.4f) * (handbrake && !front ? .15f : 1);
             var stiffness = StreetMode ? (front ? FrontTyreStiffness : RearTyreStiffness) : (front ? 3500 : 4400);
             float side = Mathf.Clamp(-wheelVelocity.Dot(wheelRight) * stiffness, -capacity, capacity);
             ApplyForce(wheelRight * side, offset);
             if (StreetMode && handbrake && !front)
             {
                 var tangent = (forward - normal * forward.Dot(normal)).Normalized();
-                var gripLimit = spring * grip * .95f;
+                var gripLimit = spring * wheelGrip * .95f;
                 var hold = Mass * 9.81f * .5f * tangent.Dot(Vector3.Down);
                 var brakeForce = Mathf.Clamp(-wheelVelocity.Dot(tangent) * 3600 - hold, -gripLimit, gripLimit);
                 ApplyForce(tangent * brakeForce, offset);
@@ -209,6 +235,10 @@ public partial class PlayerCar : RigidBody3D
         }
         Grounded = contacts >= 2;
         OffRoad = Grounded && dirt >= 2;
+        WaterDepth = totalWater / mounts.Length;
+        var resistanceDepth = WaterDepth + (Grounded ? totalPuddles / mounts.Length : 0);
+        if (resistanceDepth > 0) ApplyCentralForce(Mass * StreetWater.Drag(velocity, resistanceDepth));
+        grip *= StreetWater.Grip(resistanceDepth);
         var boost = StreetMode ? StepNitro(dt, boostRequest, throttle && Grounded && speed >= 0 && !brake && !handbrake) : 0;
         if (nitroJets != null) nitroJets.Visible = Boosting;
         if (!Grounded) return;

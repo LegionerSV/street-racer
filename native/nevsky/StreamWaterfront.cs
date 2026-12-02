@@ -109,24 +109,67 @@ internal static class StreamWaterfront
 
 internal sealed class StreamShoreTerrain(Rect2 block, float step)
 {
-    private sealed record WaterSlice(Vector3[] Polygon, Func<Vector3, float> Level);
+    private const float ShelfWidth = 6;
+    private const float DeepBed = 2.45f;
+    private sealed record WaterSlice(MapArea Area, Vector3[] Polygon, Func<Vector3, float> Level);
     private readonly Dictionary<Vector2I, List<WaterSlice>> masks = new();
+    private readonly Dictionary<(string Area, Vector2I Cell), List<(Vector2 A, Vector2 Edge)>> shores = new();
     internal bool Cuts(Vector2I cell) => masks.ContainsKey(cell);
 
     internal void Add(MapArea area, Func<Vector3, float> level, List<Rect2> spans)
     {
+        var vicinity = block.Grow(ShelfWidth + .02f);
+        foreach (var ring in area.Holes.Prepend(area.Outer))
+        for (var i = 0; i < ring.Length; i++)
+        {
+            var start = Flat(ring[i]);
+            var end = Flat(ring[(i + 1) % ring.Length]);
+            var edge = end - start;
+            var extent = new Rect2(start, Vector2.Zero).Expand(end).Grow(.02f);
+            if (edge.LengthSquared() < .000001f || !extent.Intersects(vicinity)) continue;
+            foreach (var (a, b) in StreamWaterfront.Spans(start, end, step))
+            {
+                var nearby = new Rect2(a, Vector2.Zero).Expand(b).Grow(ShelfWidth + .02f);
+                foreach (var cell in Cells(nearby))
+                {
+                    if (!shores.TryGetValue((area.Key, cell), out var edges)) shores[(area.Key, cell)] = edges = [];
+                    edges.Add((a, b - a));
+                }
+            }
+        }
         if (spans.Count == 0) return;
         var touched = spans.SelectMany(Cells).ToHashSet();
         foreach (var (a, b, c, d) in MapAreas.GroundSlices(area, block))
         {
             var extent = new Rect2(Flat(a), Vector2.Zero).Expand(Flat(b)).Expand(Flat(c)).Expand(Flat(d));
-            var slice = new WaterSlice([a, b, c, d], level);
+            var slice = new WaterSlice(area, [a, b, c, d], level);
             foreach (var cell in Cells(extent).Where(touched.Contains))
             {
                 if (!masks.TryGetValue(cell, out var row)) masks[cell] = row = [];
                 row.Add(slice);
             }
         }
+    }
+
+    internal float BedHeight(MapArea area, Vector3 point, float ground, float level)
+    {
+        var p = Flat(point);
+        var grid = (p - block.Position) / step;
+        var limit = block.Size / step;
+        var cell = new Vector2I(Math.Clamp(Mathf.FloorToInt(grid.X), 0, (int)limit.X - 1),
+            Math.Clamp(Mathf.FloorToInt(grid.Y), 0, (int)limit.Y - 1));
+        var squared = ShelfWidth * ShelfWidth;
+        if (shores.TryGetValue((area.Key, cell), out var edges))
+        {
+            foreach (var (a, edge) in edges)
+            {
+                var d = p - a;
+                var fraction = Math.Clamp(d.Dot(edge) / edge.LengthSquared(), 0, 1);
+                squared = Math.Min(squared, (d - edge * fraction).LengthSquared());
+            }
+        }
+        var depth = Mathf.Lerp(.11f, DeepBed, Mathf.Sqrt(squared) / ShelfWidth);
+        return Math.Min(ground, level - depth);
     }
 
     internal void AddCell(MeshTriangles mesh, Vector2I cell, Vector3 a, Vector3 b, Vector3 c, Vector3 d)
@@ -149,7 +192,7 @@ internal sealed class StreamShoreTerrain(Rect2 block, float step)
                 {
                     var wet = StreamMeshClip.Convex(piece, slice.Polygon, outside);
                     if (wet.Count < 3) continue;
-                    Draw(wet, p => p with { Y = Math.Min(p.Y, slice.Level(p) - .9f) });
+                    Draw(wet, p => p with { Y = BedHeight(slice.Area, p, p.Y, slice.Level(p)) });
                 }
                 dry = outside;
                 if (dry.Count == 0) break;

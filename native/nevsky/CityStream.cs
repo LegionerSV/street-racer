@@ -17,9 +17,12 @@ internal partial class CityStream : Node3D
         internal ulong VisibleFrame { get; set; }
         internal ulong SolidFrame { get; set; }
         internal bool Installed { get; set; }
+        internal Rect2? WaterBounds { get; set; }
+        internal StreamWaterSurface? Water { get; set; }
+        internal int RainGeometryVersion { get; set; }
     }
 
-    private sealed record BuiltBlock(Vector2I Key, StreamGeometry Geometry, double BuildMs);
+    private sealed record BuiltBlock(Vector2I Key, StreamGeometry Geometry, StreamWaterSurface? Water, double BuildMs);
     private sealed class Installation(BuiltBlock source, Block block)
     {
         internal BuiltBlock Source { get; } = source;
@@ -44,6 +47,7 @@ internal partial class CityStream : Node3D
     private Vector3?[] lampTargets = [];
     private float nextLighting;
     private readonly int size;
+    private int rainGeometryVersion;
     internal int PhysicsDelay { get; set; } = 2;
     internal int Radius { get; set; } = 2;
     internal string? ErrorMessage { get; private set; }
@@ -62,7 +66,29 @@ internal partial class CityStream : Node3D
         report = new StreamReport(cache.Count);
     }
 
-    internal void SetRoadWetness(float wetness) => scene.SetRoadWetness(wetness);
+    internal void SetRoadWetness(float wetness, float rain = 0) => scene.SetRoadWetness(wetness, rain);
+    internal void SetWaterQuality(int quality) => scene.SetWaterQuality(quality);
+    internal void SetWaterLight(Color horizon, float energy) => scene.SetWaterLight(horizon, energy);
+    internal bool HasNearbyWater(Vector3 point)
+    {
+        var planar = new Vector2(point.X, point.Z);
+        return active.Values.Any(block => block.WaterBounds is { } bounds && bounds.Grow(115).HasPoint(planar));
+    }
+
+    internal float? WaterLevel(Vector3 point) =>
+        point.IsFinite() && active.TryGetValue(Cell(point), out var block) && HasSolid(block) ? block.Water?.At(point) : null;
+
+    internal int RainGeometryVersion(Vector3 center, float radius)
+    {
+        var first = Cell(center + new Vector3(-radius, 0, radius));
+        var last = Cell(center + new Vector3(radius, 0, -radius));
+        var version = 0;
+        for (var x = first.X; x <= last.X; x++)
+        for (var z = first.Y; z <= last.Y; z++)
+            if (active.TryGetValue(new Vector2I(x, z), out var block) && block.RainGeometryVersion != 0)
+                version = HashCode.Combine(version, block.RainGeometryVersion);
+        return version;
+    }
 
     public override void _ExitTree()
     {
@@ -260,7 +286,9 @@ internal partial class CityStream : Node3D
                 {
                     var start = Stopwatch.GetTimestamp();
                     var data = builder.Build(key, token);
-                    return new BuiltBlock(key, data, Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+                    var water = data.Surfaces.TryGetValue(MapSurface.Water, out var surface)
+                        ? new StreamWaterSurface(surface.Vertices) : null;
+                    return new BuiltBlock(key, data, water, Stopwatch.GetElapsedTime(start).TotalMilliseconds);
                 }, token);
                 break;
             }
@@ -282,7 +310,18 @@ internal partial class CityStream : Node3D
         var start = Stopwatch.GetTimestamp();
         if (part.Surfaces.TryDequeue(out var surface))
         {
-            if (scene.AddSurface(node, surface, data.Surfaces[surface]) is { } body) part.Bodies.Add(body);
+            var geometry = data.Surfaces[surface];
+            if (surface == MapSurface.Water && geometry.Vertices.Length > 0)
+            {
+                var bounds = new Rect2(geometry.Vertices[0].X, geometry.Vertices[0].Z, 0, 0);
+                foreach (var vertex in geometry.Vertices) bounds = bounds.Expand(new Vector2(vertex.X, vertex.Z));
+                part.Block.WaterBounds = bounds;
+            }
+            if (scene.AddSurface(node, surface, geometry) is { } body)
+            {
+                part.Bodies.Add(body);
+                if (surface != MapSurface.TreeTrunks) part.Block.RainGeometryVersion = ++rainGeometryVersion;
+            }
             RecordSlice();
             return;
         }
@@ -295,6 +334,7 @@ internal partial class CityStream : Node3D
         }
         city.AddGenerated(part.Source.Key, data);
         part.Block.Bodies = part.Bodies.ToArray();
+        part.Block.Water = part.Source.Water;
         part.Block.VisibleFrame = frame;
         part.Block.Installed = true;
         RecordSlice();

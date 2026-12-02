@@ -99,8 +99,8 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
             role[MapSurface.Junction].ClipPolygon(crossing.Polygon.Select(p => p - Vector3.Up * .02f).ToList(), block);
         foreach (var sidewalk in sidewalks)
             StreamJunctions.AddOutside(role[MapSurface.Sidewalk], sidewalk, block, crossings);
-        SampleTerrain();
         var shoreTerrain = new StreamShoreTerrain(block, terrainStep);
+        SampleDryTerrain();
         foreach (var (area, level) in shore)
         {
             AreaSurface(area, MapSurface.Water, level);
@@ -112,6 +112,9 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
             if (area.Bounds.Intersects(block))
                 waters.Add(area.Outer.Append(area.Outer[0]).Select(p => ArrayPoint(p with { Y = level(p) })).ToArray());
         }
+        if (shore.Length > 0)
+            for (var i = 0; i < landMesh.Length; i++)
+                landMesh[i] = dryLandMesh[i] with { Y = LandHeight(dryLandMesh[i], dryLandMesh[i].Y) };
         WriteTerrain();
         var buildings = areas.Where(a => IsBuilding(a) && !StreamShips.IsShip(a.Tags)).Select(DescribeBuilding).ToArray();
         var groups = buildings.ToLookup(b => b.Group);
@@ -538,17 +541,14 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
             return false;
         }
 
-        void SampleTerrain()
+        void SampleDryTerrain()
         {
             for (int z = 0; z < terrainSide; z++)
             for (int x = 0; x < terrainSide; x++)
             {
                 var p = new Vector3(block.Position.X + x * terrainStep, 0, block.Position.Y + z * terrainStep);
                 var i = z * terrainSide + x;
-                var raw = Height(p.X, p.Z);
-                var dry = DryLandHeight(p, raw);
-                dryLandMesh[i] = p with { Y = dry };
-                landMesh[i] = p with { Y = LandHeight(p, raw, dry) };
+                dryLandMesh[i] = p with { Y = DryLandHeight(p, Height(p.X, p.Z)) };
             }
         }
 
@@ -566,14 +566,10 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
 
         float DryLandHeight(Vector3 p, float y) => roadside.NearTunnelPortal(p, grade.At(p.X, p.Z, y));
 
-        float LandHeight(Vector3 p, float raw, float dry)
+        float LandHeight(Vector3 p, float dry)
         {
             foreach (var water in shore)
-                if (water.Area.Contains(p))
-                {
-                    var submerged = water.Level(p) - .9f;
-                    if (raw > submerged) return submerged;
-                }
+                if (water.Area.Contains(p)) return shoreTerrain.BedHeight(water.Area, p, dry, water.Level(p));
             return dry;
         }
 
@@ -588,16 +584,14 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
             {
                 var raw = Height(p.X, p.Z);
                 var ground = DryLandHeight(p, raw);
-                return dry ? ground : LandHeight(p, raw, ground);
+                return dry ? ground : LandHeight(p, ground);
             }
             var ix = Math.Min(terrainSide - 2, Mathf.FloorToInt(x));
             var iz = Math.Min(terrainSide - 2, Mathf.FloorToInt(z));
             if (!dry && shoreTerrain.Cuts(new Vector2I(ix, iz)))
             {
                 var ground = InterpolateTerrain(p, dryLandMesh, dry: true);
-                foreach (var water in shore)
-                    if (water.Area.Contains(p)) return Math.Min(ground, water.Level(p) - .9f);
-                return ground;
+                return LandHeight(p, ground);
             }
             var u = x - ix; var v = z - iz;
             var i = iz * terrainSide + ix;

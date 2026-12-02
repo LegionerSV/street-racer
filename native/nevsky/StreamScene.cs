@@ -6,12 +6,48 @@ internal sealed class StreamScene
     private readonly System.Collections.Generic.Dictionary<(MapSurface Surface, bool Colored), Material> materials = new();
     private readonly System.Collections.Generic.Dictionary<(Color Color, bool VertexColors), ShaderMaterial> asphalt = new();
     private float wetness;
+    private float rain;
+    private ShaderMaterial? water;
+    private float waterDetail = 1;
+    private Color waterSky = new(.41f, .56f, .60f);
+    private float waterSkyEnergy = 1;
 
-    internal void SetRoadWetness(float value)
+    internal void SetWaterQuality(int quality)
     {
-        if (Mathf.IsEqualApprox(wetness, value)) return;
+        waterDetail = quality switch { 0 => 1, 1 => .82f, 2 => .59f, _ => .37f };
+        water?.SetShaderParameter("detail", waterDetail);
+    }
+
+    internal void SetWaterLight(Color horizon, float energy)
+    {
+        waterSky = horizon;
+        waterSkyEnergy = energy;
+        water?.SetShaderParameter("reflected_sky", horizon);
+        water?.SetShaderParameter("sky_energy", energy);
+    }
+
+    private ShaderMaterial Water()
+    {
+        if (water != null) return water;
+        water = new ShaderMaterial { Shader = GD.Load<Shader>("res://CityWater.gdshader") };
+        water.SetShaderParameter("detail", waterDetail);
+        water.SetShaderParameter("reflected_sky", waterSky);
+        water.SetShaderParameter("sky_energy", waterSkyEnergy);
+        return water;
+    }
+
+    internal void SetRoadWetness(float value, float rainAmount)
+    {
+        if (Mathf.IsEqualApprox(wetness, value) && Mathf.IsEqualApprox(rain, rainAmount)) return;
         wetness = value;
-        foreach (var material in asphalt.Values) material.SetShaderParameter("wetness", wetness);
+        rain = rainAmount;
+        foreach (var material in asphalt.Values) SetAsphaltWeather(material);
+    }
+
+    private void SetAsphaltWeather(ShaderMaterial material)
+    {
+        material.SetShaderParameter("wetness", wetness);
+        material.SetShaderParameter("rain", rain);
     }
 
     private ShaderMaterial Asphalt(Color color, bool vertexColors)
@@ -20,7 +56,7 @@ internal sealed class StreamScene
         material = new ShaderMaterial { Shader = GD.Load<Shader>("res://WetAsphalt.gdshader") };
         material.SetShaderParameter("base_color", color);
         material.SetShaderParameter("vertex_colors", vertexColors);
-        material.SetShaderParameter("wetness", wetness);
+        SetAsphaltWeather(material);
         asphalt.Add((color, vertexColors), material);
         return material;
     }
@@ -65,6 +101,7 @@ internal sealed class StreamScene
         {
             var color = data.Colors == null ? layer.Item2 : Colors.White;
             if (surface is MapSurface.Road or MapSurface.Junction) mat = Asphalt(color, data.Colors != null);
+            else if (surface == MapSurface.Water) mat = Water();
             else
             {
                 var baseMaterial = Material(color);
@@ -90,6 +127,7 @@ internal sealed class StreamScene
         var visual = new MeshInstance3D
         {
             Name = layer.Item1, Mesh = mesh, MaterialOverride = mat,
+            Layers = layer.Item3 ? 1u | StreetWeatherEffects.RainOccluderLayer : 1u,
             CastShadow = texture != null || surface is MapSurface.Buildings or MapSurface.Structures or MapSurface.Wagons or
                 MapSurface.Vessels or MapSurface.FacadeTrim or MapSurface.FacadeWindowTrim or MapSurface.FacadeArchitecture or MapSurface.Quay
                 ? GeometryInstance3D.ShadowCastingSetting.On : GeometryInstance3D.ShadowCastingSetting.Off
