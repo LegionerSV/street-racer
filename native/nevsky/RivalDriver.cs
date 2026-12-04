@@ -3,6 +3,7 @@ using Godot;
 
 internal sealed class RivalDriver(StationPath route, int laps, RacerTraits traits, float start)
 {
+    private const float RideHeight = .88f;
     private float station = start;
     private float stuckFor;
     private float End => route.Length * laps;
@@ -21,14 +22,14 @@ internal sealed class RivalDriver(StationPath route, int laps, RacerTraits trait
     {
         if (physical) return car.Position;
         var (point, heading) = Sample(Distance);
-        return point + heading.Cross(Vector3.Up) * lane;
+        return point + heading.Cross(Vector3.Up) * lane + Vector3.Up * RideHeight;
     }
 
     internal void Place(PlayerCar car, float lane, float virtualStep = 0)
     {
         station = Distance;
         var (point, heading) = Sample(station);
-        var position = point + heading.Cross(Vector3.Up) * lane + Vector3.Up * .88f;
+        var position = point + heading.Cross(Vector3.Up) * lane + Vector3.Up * RideHeight;
         var yaw = Mathf.Atan2(-heading.X, -heading.Z);
         if (virtualStep > 0) { car.MoveOnRoute(position, yaw, Speed, virtualStep); return; }
         car.StartExercise(position, yaw, Speed);

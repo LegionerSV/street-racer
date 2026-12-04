@@ -230,7 +230,7 @@ public partial class StreetGame
                 {
                     t.Lane = lane;
                     t.LaneChange = t.LaneChange.CrossTaper(t.Road, t.Path, next, nextPath,
-                        Mathf.Max(0, t.Travel - t.Path.Length), lane);
+                        Mathf.Max(0, t.Travel - t.Path.Length), lane, t.Speed);
                 }
                 t.Travel = Mathf.Max(0, t.Travel - t.Path.Length);
                 t.Previous = t.Road;

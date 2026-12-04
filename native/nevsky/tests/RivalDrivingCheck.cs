@@ -41,6 +41,7 @@ public partial class RivalDrivingCheck : Node3D
         virtualDriver.Place(racer, 0);
         for (int i = 0; i < 180; i++) virtualDriver.StepVirtual(200, 0, 1f / 60);
         Check(virtualDriver.PositionForGap(racer, false, 0).Z < racer.Position.Z - 15 &&
+            Mathf.IsEqualApprox(virtualDriver.PositionForGap(racer, false, 0).Y, racer.Position.Y) &&
             virtualDriver.PositionForGap(racer, true, 0) == racer.Position,
             "Вдали соперник оценивает помехи от своей позиции на маршруте, рядом — от физического кузова");
         var wheel = (Node3D)racer.FindChild("Wheel0", true, false);

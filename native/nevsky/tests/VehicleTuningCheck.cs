@@ -195,17 +195,37 @@ public partial class VehicleTuningCheck : Node3D
         changing.SetTarget(3.4f, 15);
         changing.Advance(14);
         var before = changing.OnRoad(three, path, path.Length);
-        changing = changing.CrossTaper(three, path, two, path, 0, 1);
+        changing = changing.CrossTaper(three, path, two, path, 0, 1, 15);
         changing.SetTarget(1.7f, 15);
         var after = changing.OnRoad(two, path, 0);
         Check(Mathf.IsEqualApprox(before.Offset, after.Offset) && Mathf.IsEqualApprox(before.Slope, after.Slope) &&
             Mathf.IsEqualApprox(before.Curvature, after.Curvature) && after.Offset < 1.4f,
             "На сужении незавершённое перестроение сохраняет положение, курс и кривизну");
         var widening = three with { LaneVariation = [[-1.7f, -3.4f], [-.2f, 0], [1.7f, 3.4f]] };
-        var widened = changing.CrossTaper(two, path, widening, path, 0, 2);
+        var widened = changing.CrossTaper(two, path, widening, path, 0, 2, 15);
         widened.SetTarget(3.4f, 15);
         Check(Mathf.Abs(widened.OnRoad(widening, path, 0).Offset - after.Offset) < .02f,
             "При переходе на расширение разметки положение тоже сохраняется");
+        var one = new RoadInfo("single", "Одна полоса", 3.4f, 1, false, [0], 15, false, false, straight, -1, []);
+        var opening = two with { LaneVariation = [[0, -1.7f], [0, 1.7f]] };
+        var openLane = new TrafficLaneChange(0).CrossTaper(one, path, opening, path, 0, 0, 15);
+        for (int station = 0; station <= 30; station++)
+        {
+            var wheelPath = openLane.OnRoad(opening, path, station);
+            Check(Mathf.Abs(wheelPath.Offset) < 1.7f && Mathf.Abs(wheelPath.Slope) < .25f,
+                "Совпадающие центры полос на шве не уводят машину за пределы асфальта");
+            openLane.Advance(1);
+        }
+        float[][] shortRoad = [[0, 0, 0], [0, 0, -2.5f], [0, 0, -5]];
+        var shortPath = new TravelPath(shortRoad);
+        var shortOpening = opening with { Points = shortRoad, LaneVariation = [[0, -.85f, -1.7f], [0, .85f, 1.7f]] };
+        var shortLane = new TrafficLaneChange(0).CrossTaper(one, path, shortOpening, shortPath, 0, 0, 15);
+        for (int station = 0; station <= 18; station++)
+        {
+            var sample = station < 5 ? shortLane.OnRoad(shortOpening, shortPath, station) : shortLane.OnRoad(two, path, station - 5);
+            Check(Mathf.Abs(sample.Offset) < 3.4f, "На коротком расширении поправка тоже остаётся в пределах дороги");
+            shortLane.Advance(1);
+        }
     }
 
     private static void CheckTrafficWeights()
