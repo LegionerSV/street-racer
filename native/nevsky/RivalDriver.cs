@@ -17,12 +17,21 @@ internal sealed class RivalDriver(StationPath route, int laps, RacerTraits trait
         return route.Sample(laps > 1 && distance < End ? distance % route.Length : Mathf.Min(route.Length, distance));
     }
 
-    internal void Place(PlayerCar car, float lane)
+    internal Vector3 PositionForGap(PlayerCar car, bool physical, float lane)
+    {
+        if (physical) return car.Position;
+        var (point, heading) = Sample(Distance);
+        return point + heading.Cross(Vector3.Up) * lane;
+    }
+
+    internal void Place(PlayerCar car, float lane, float virtualStep = 0)
     {
         station = Distance;
         var (point, heading) = Sample(station);
         var position = point + heading.Cross(Vector3.Up) * lane + Vector3.Up * .88f;
-        car.StartExercise(position, Mathf.Atan2(-heading.X, -heading.Z), Speed);
+        var yaw = Mathf.Atan2(-heading.X, -heading.Z);
+        if (virtualStep > 0) { car.MoveOnRoute(position, yaw, Speed, virtualStep); return; }
+        car.StartExercise(position, yaw, Speed);
         car.ComputerControls = default(DriverControls);
         stuckFor = 0;
     }

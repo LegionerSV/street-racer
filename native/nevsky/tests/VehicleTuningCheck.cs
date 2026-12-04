@@ -82,6 +82,8 @@ public partial class VehicleTuningCheck : Node3D
         var file = System.IO.Path.Combine(directory, $"tuning-test-{Guid.NewGuid():N}.cfg");
         try
         {
+            var otherWindow = new CarHandlingPresets(file);
+            Check(otherWindow.Load() == (Error.Ok, 0), "Второе окно открывает пустой список до первого сохранения");
             var panel = new VehicleTuningPanel { Car = car, PresetsPath = file };
             lab.AddChild(panel);
             var status = (Label)panel.FindChild("PresetStatus", true, false);
@@ -101,15 +103,20 @@ public partial class VehicleTuningCheck : Node3D
             car.Handling = CarHandling.Road;
             save.EmitSignal(Button.SignalName.Pressed);
             Check(status.Text == "Сохранён пресет «Сухой асфальт».", "Второй пресет дописывается в существующий файл");
+            Check(otherWindow.Save("Мокрая дуга", CarHandling.Road) == Error.AlreadyExists,
+                "Устаревший список другого окна не заменяет пресет с тем же именем");
+            Check(otherWindow.Save("Ещё один заезд", CarHandling.Original) == Error.Ok,
+                "Второе окно добавляет свой пресет в актуальный список");
             var store = new CarHandlingPresets(file);
-            Check(store.Load() == (Error.Ok, 0) && store.Items.Count == 2 &&
-                Mathf.IsEqualApprox(store.Items[0].Handling.YawAssist, .38f) && store.Items[1].Handling == CarHandling.Road,
-                "Новая сессия восстанавливает оба пресета и значения регуляторов");
+            Check(store.Load() == (Error.Ok, 0) && store.Items.Count == 3 &&
+                Mathf.IsEqualApprox(store.Items[0].Handling.YawAssist, .38f) && store.Items[1].Handling == CarHandling.Road &&
+                store.Items[2].Handling == CarHandling.Original, "Новая сессия восстанавливает пресеты из обоих окон");
             panel.QueueFree();
         }
         finally
         {
             if (FileAccess.FileExists(file)) DirAccess.RemoveAbsolute(file);
+            if (FileAccess.FileExists(file + ".lock")) DirAccess.RemoveAbsolute(file + ".lock");
         }
         return;
 
@@ -178,6 +185,27 @@ public partial class VehicleTuningCheck : Node3D
         Check(change.Sample() == partial, "Смена цели в незавершённом манёвре сохраняет точку, курс и кривизну");
         change.Advance(200);
         Check(change.Sample() == new TrafficLaneSample(-3.2f, 0, 0), "В соседней полосе колёса выпрямляются");
+
+        float[][] straight = [[0, 0, 0], [0, 0, -50]];
+        var path = new TravelPath(straight);
+        var three = new RoadInfo("wide", "Три полосы", 10.2f, 3, false, [-3.4f, 0, 3.4f], 15, false, false, straight, -1, [])
+            { LaneVariation = [[-3.4f, -1.7f], [0, -.2f], [3.4f, 1.7f]] };
+        var two = new RoadInfo("narrow", "Две полосы", 6.8f, 2, false, [-1.7f, 1.7f], 15, false, false, straight, -1, []);
+        var changing = new TrafficLaneChange(0);
+        changing.SetTarget(3.4f, 15);
+        changing.Advance(14);
+        var before = changing.OnRoad(three, path, path.Length);
+        changing = changing.CrossTaper(three, path, two, path, 0, 1);
+        changing.SetTarget(1.7f, 15);
+        var after = changing.OnRoad(two, path, 0);
+        Check(Mathf.IsEqualApprox(before.Offset, after.Offset) && Mathf.IsEqualApprox(before.Slope, after.Slope) &&
+            Mathf.IsEqualApprox(before.Curvature, after.Curvature) && after.Offset < 1.4f,
+            "На сужении незавершённое перестроение сохраняет положение, курс и кривизну");
+        var widening = three with { LaneVariation = [[-1.7f, -3.4f], [-.2f, 0], [1.7f, 3.4f]] };
+        var widened = changing.CrossTaper(two, path, widening, path, 0, 2);
+        widened.SetTarget(3.4f, 15);
+        Check(Mathf.Abs(widened.OnRoad(widening, path, 0).Offset - after.Offset) < .02f,
+            "При переходе на расширение разметки положение тоже сохраняется");
     }
 
     private static void CheckTrafficWeights()

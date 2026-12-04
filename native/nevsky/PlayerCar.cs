@@ -190,6 +190,20 @@ public partial class PlayerCar : RigidBody3D
         Boosting = exhausted = false;
     }
 
+    internal void MoveOnRoute(Vector3 point, float yaw, float speed, float dt)
+    {
+        GlobalTransform = new Transform3D(new Basis(Vector3.Up, yaw), point);
+        for (int i = 0; i < wheels.Length; i++) RotateWheel(i, 0, speed, dt, false);
+    }
+
+    private void RotateWheel(int index, float angle, float speed, float dt, bool rearLocked)
+    {
+        var front = mounts[index].Z < 0;
+        if (front || !rearLocked) roll[index] -= speed / wheelRadius * dt;
+        wheels[index].Rotation = new Vector3(0, front ? -angle : 0, 0);
+        wheels[index].RotateObjectLocal(Vector3.Right, roll[index]);
+    }
+
     public override void _PhysicsProcess(double delta)
     {
         if (Freeze) return;
@@ -262,9 +276,7 @@ public partial class PlayerCar : RigidBody3D
             WaterSpray[i] = depth > .018f ? new WheelSpray(ground + Vector3.Up * depth, depth, false)
                 : new WheelSpray(ground + Vector3.Up * .02f, puddle, true);
             bool front = mounts[i].Z < 0;
-            if (front || !StreetMode || !handbrake) roll[i] -= speed / wheelRadius * dt;
-            wheels[i].Rotation = new Vector3(0, front ? -angle : 0, 0);
-            wheels[i].RotateObjectLocal(Vector3.Right, roll[i]);
+            RotateWheel(i, angle, speed, dt, StreetMode && handbrake);
             if (hit.Count == 0)
             {
                 var wheel = wheels[i].Position;

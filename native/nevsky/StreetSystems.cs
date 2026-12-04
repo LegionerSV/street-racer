@@ -240,8 +240,8 @@ public partial class StreetGame
                 if (next.ContinuesTaper(t.Road))
                 {
                     t.Lane = lane;
-                    var nominal = next.Offsets.Length == 0 ? 0 : next.Offsets[lane % next.Offsets.Length];
-                    t.LaneChange = new TrafficLaneChange(nominal);
+                    t.LaneChange = t.LaneChange.CrossTaper(t.Road, t.Path, next, nextPath,
+                        Mathf.Max(0, t.Travel - t.Path.Length), lane);
                 }
                 t.Travel = Mathf.Max(0, t.Travel - t.Path.Length);
                 t.Previous = t.Road;
@@ -258,7 +258,7 @@ public partial class StreetGame
             var laneIndex = t.AvoidanceLane ?? t.Lane;
             var offset = t.Road.Offsets.Length == 0 ? 0 : t.Road.Offsets[laneIndex % t.Road.Offsets.Length];
             t.LaneChange.SetTarget(offset, t.Speed);
-            var laneMotion = TrafficLaneMotion(t.Road, t.Path, t.LaneChange, t.Travel);
+            var laneMotion = t.LaneChange.OnRoad(t.Road, t.Path, t.Travel);
             t.Offset = laneMotion.Offset;
             var forward = laneMotion.Forward(frame.Forward);
             var point = frame.Point + frame.Forward.Cross(Vector3.Up) * laneMotion.Offset;
@@ -311,34 +311,6 @@ public partial class StreetGame
             for (int z = -1; z <= 1; z++)
                 if (bins.TryGetValue(cell + new Vector2I(x, z), out var near))
                     foreach (var item in near) yield return item;
-        }
-    }
-
-    private static TrafficLaneSample TrafficLaneMotion(RoadInfo road, TravelPath path, TrafficLaneChange lane, float station)
-    {
-        if (road.LaneVariation == null || road.Offsets.Length == 0) return lane.Sample();
-        var center = Offset(0);
-        var before = Offset(-1);
-        var after = Offset(1);
-        return new TrafficLaneSample(center, (after - before) * .5f, before + after - 2 * center);
-
-        float Offset(float ahead)
-        {
-            var nominal = lane.Sample(ahead).Offset;
-            int lower = -1, upper = -1;
-            for (int i = 0; i < road.Offsets.Length; i++)
-            {
-                var edge = road.Offsets[i];
-                if (edge <= nominal && (lower < 0 || edge > road.Offsets[lower])) lower = i;
-                if (edge >= nominal && (upper < 0 || edge < road.Offsets[upper])) upper = i;
-            }
-            if (lower < 0 || upper < 0 || lower == upper)
-            {
-                var nearest = Math.Max(lower, upper);
-                return nominal + road.LaneOffset(path, station + ahead, nearest) - road.Offsets[nearest];
-            }
-            return Mathf.Lerp(road.LaneOffset(path, station + ahead, lower), road.LaneOffset(path, station + ahead, upper),
-                Mathf.InverseLerp(road.Offsets[lower], road.Offsets[upper], nominal));
         }
     }
 
