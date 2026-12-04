@@ -1,5 +1,4 @@
 using System;
-using System.Globalization;
 using System.IO;
 using System.Linq;
 using Godot;
@@ -27,8 +26,12 @@ public partial class StreetGame
     private Label roadWait = null!;
     private ProgressBar nitro = null!;
     private Button pauseButton = null!;
-    private OptionButton districtChoice = null!;
-    private LineEdit coordinates = null!;
+    private ScrollContainer menuScroll = null!;
+    private Label startPointLabel = null!;
+    private Button startButton = null!;
+    private Vector3? selectedPoint;
+    private bool menuOnMap, settingsOpen;
+    private static bool AndroidMenu => OS.HasFeature("android");
     private int quality, density = 1, weather, touch;
     private float volume = .45f;
     private int hour = 17;
@@ -55,10 +58,10 @@ public partial class StreetGame
         screen = new Control { MouseFilter = Control.MouseFilterEnum.Ignore };
         ui.AddChild(screen);
         screen.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
-        map = new TownMap { MouseFilter = Control.MouseFilterEnum.Stop };
+        map = new TownMap { Name = "TownMap", MouseFilter = Control.MouseFilterEnum.Stop, TouchLayout = AndroidMenu };
         screen.AddChild(map);
         map.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
-        map.Picked += p => coordinates.Text = CoordinateText(p);
+        map.Picked += PickStart;
         mini = new TownMap { Mini = true, ClipContents = true, MouseFilter = Control.MouseFilterEnum.Ignore };
         screen.AddChild(mini);
         Pin(mini, 0, 1, 24, -192, 239, -28);
@@ -82,11 +85,20 @@ public partial class StreetGame
         screen.AddChild(tint);
         tint.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
         menuPanel = new PanelContainer { Name = "Menu" };
-        menuPanel.AddThemeStyleboxOverride("panel", Plate(new Color(.067f, .13f, .16f, .98f), 18));
+        var panelStyle = Plate(new Color("#112428fa"), 17);
+        panelStyle.BorderColor = new Color("#365358");
+        panelStyle.SetBorderWidthAll(1);
+        panelStyle.SetCornerRadiusAll(11);
+        menuPanel.AddThemeStyleboxOverride("panel", panelStyle);
         screen.AddChild(menuPanel);
+        menuScroll = new ScrollContainer { HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
+        menuPanel.AddChild(menuScroll);
         menu = new VBoxContainer();
-        menu.AddThemeConstantOverride("separation", 9);
-        menuPanel.AddChild(menu);
+        menu.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        menu.AddThemeConstantOverride("separation", 8);
+        menuScroll.AddChild(menu);
+        screen.Resized += LayoutMenu;
+        menu.MinimumSizeChanged += LayoutMenu;
     }
 
     private void BuildRaceRoster()
@@ -189,6 +201,29 @@ public partial class StreetGame
         return button;
     }
 
+    private Button MenuButton(string text, Action action, bool primary = false)
+    {
+        var button = ButtonFor(text, action, primary);
+        button.CustomMinimumSize = new Vector2(0, AndroidMenu ? 46 : 39);
+        if (!primary)
+        {
+            button.AddThemeStyleboxOverride("normal", MenuButtonPlate(new Color("#1a3033")));
+            button.AddThemeStyleboxOverride("hover", MenuButtonPlate(new Color("#234449")));
+            button.AddThemeStyleboxOverride("pressed", MenuButtonPlate(new Color("#193236")));
+        }
+        menu.AddChild(button);
+        return button;
+
+        static StyleBoxFlat MenuButtonPlate(Color fill)
+        {
+            var style = Plate(fill, 9);
+            style.SetCornerRadiusAll(7);
+            style.SetBorderWidthAll(1);
+            style.BorderColor = new Color("#365358");
+            return style;
+        }
+    }
+
     private Label LabelFor(string text, int font = 16)
     {
         var label = new Label { Text = text, AutowrapMode = TextServer.AutowrapMode.WordSmart };
@@ -196,15 +231,31 @@ public partial class StreetGame
         return label;
     }
 
-    private void Menu(string title, bool left = false, int height = 0)
+    private void Menu(string title, bool left = false)
     {
         foreach (var child in menu.GetChildren()) { menu.RemoveChild(child); child.QueueFree(); }
-        menuPanel.ResetSize();
+        menuOnMap = left;
         menuPanel.Show();
         tint.Visible = !left;
-        if (left) Pin(menuPanel, 0, 0, 24, 38, 347, 38);
-        else Pin(menuPanel, .5f, .5f, -225, -height / 2f, 225, -height / 2f);
-        menu.AddChild(LabelFor(title, 27));
+        map.SetInteraction(left);
+        menuScroll.ScrollVertical = 0;
+        menu.AddChild(LabelFor(title, left ? 27 : 26));
+        LayoutMenu();
+    }
+
+    private void LayoutMenu()
+    {
+        if (!menuPanel.Visible || screen.Size.X < 1) return;
+        var safe = InterfaceSafeRect();
+        map.SetToolInsets(safe.End.X - screen.Size.X, safe.Position.Y);
+        var margin = AndroidMenu ? 16 : 24;
+        var available = safe.Grow(-margin);
+        if (!available.HasArea()) return;
+        var width = Mathf.Min(available.Size.X, menuOnMap ? 326 : 446);
+        if (menuOnMap) width = Mathf.Min(width, Mathf.Max(170, available.Size.X * .43f));
+        var height = Mathf.Min(available.Size.Y, menu.GetCombinedMinimumSize().Y + 36);
+        var origin = menuOnMap ? available.Position : available.GetCenter() - new Vector2(width, height) * .5f;
+        Pin(menuPanel, 0, 0, origin.X, origin.Y, origin.X + width, origin.Y + height);
     }
 
     private void DrivingUi(bool show)
@@ -224,84 +275,59 @@ public partial class StreetGame
         DrivingUi(false);
         SetTouchVisible(false);
         Menu("Street Racer", true);
-        menu.AddChild(LabelFor("Выбери район"));
-        districtChoice = new OptionButton();
-        foreach (var district in city.Districts) districtChoice.AddItem(district.Name);
-        districtChoice.Select(selected);
-        menu.AddChild(districtChoice);
-        coordinates = new LineEdit { PlaceholderText = "Широта, долгота" };
-        menu.AddChild(coordinates);
-        districtChoice.ItemSelected += index => SelectDistrict((int)index);
-        SelectDistrict(selected);
-        coordinates.TextSubmitted += _ => BeginSelection();
-        menu.AddChild(ButtonFor("Выехать на улицы", BeginSelection, true));
+        startPointLabel = LabelFor("");
+        menu.AddChild(startPointLabel);
+        startButton = MenuButton("Выехать", BeginSelection, true);
+        UpdateStartPoint();
         if (profile.GetValue("ride", "valid", false).AsBool())
-            menu.AddChild(ButtonFor("Продолжить поездку", ResumeSaved));
+            MenuButton("Продолжить поездку", ResumeSaved);
         var records = profile.HasSection("records") ? profile.GetSectionKeys("records")
             .Where(id => Best(id) > 0 && double.IsFinite(Best(id))).ToArray() : [];
-        menu.AddChild(LabelFor(records.Length == 0 ? "Карта доступна без сети" : $"Карта без сети · Рекордов: {records.Length}", 15));
         if (records.Length > 0)
         {
+            menu.AddChild(LabelFor($"Рекордов: {records.Length}", 15));
             var last = profile.GetValue("ride", "last_record", "").AsString();
             if (!records.Contains(last)) last = records[0];
             var title = city.Routes.FirstOrDefault(route => route.Id == last)?.Title ??
                 (last.StartsWith("circuit-", StringComparison.Ordinal) ? "Ночной круг" : "Через район");
             menu.AddChild(LabelFor($"{title} · {FormatTime(Best(last))}", 14));
         }
-        menu.AddChild(ButtonFor("Источники данных", ShowLicenses));
-        menu.AddChild(ButtonFor("Выйти", () => RequestQuit()));
-        map.QueueRedraw();
+        if (!AndroidMenu) MenuButton("Выйти", () => RequestQuit());
+        menu.AddChild(LabelFor(AndroidMenu ? "Касание — выбрать старт\nОдин палец — сдвиг, два — масштаб"
+            : "Щелчок — выбрать старт\nПравая кнопка — сдвиг, колёсико — масштаб", 14));
     }
 
-    private void SelectDistrict(int index)
+    private void PickStart(Vector3 point)
     {
-        selected = index;
-        var district = city!.Districts[index];
-        coordinates.Text = FormattableString.Invariant($"{district.Lat:F5}, {district.Lon:F5}");
-        map.PositionOnMap = CityData.Point(district.Start);
-        map.QueueRedraw();
+        if (stage != Stage.Select) return;
+        selectedPoint = point;
+        UpdateStartPoint();
     }
 
-    private string CoordinateText(Vector3 p)
+    private void UpdateStartPoint()
     {
-        var center = city!.Center;
-        var lat = center.Lat - p.Z / 111320;
-        var lon = center.Lon + p.X / (111320 * Math.Cos(center.Lat * Math.PI / 180));
-        map.PositionOnMap = p;
+        var district = city!.Districts[selected];
+        map.PositionOnMap = selectedPoint ?? CityData.Point(district.Start);
+        startButton.Disabled = !city.HasCoverage(map.PositionOnMap);
+        startPointLabel.Text = startButton.Disabled ? "Точка вне сохранённой карты" : selectedPoint.HasValue ? "Точка на карте" : district.Name;
         map.QueueRedraw();
-        return FormattableString.Invariant($"{lat:F5}, {lon:F5}");
     }
 
     private void BeginSelection()
     {
-        if (city == null) return;
-        var values = coordinates.Text.Split([',', ';', ' '], StringSplitOptions.RemoveEmptyEntries);
-        if (values.Length != 2 || !double.TryParse(values[0], CultureInfo.InvariantCulture, out var lat) ||
-            !double.TryParse(values[1], CultureInfo.InvariantCulture, out var lon) ||
-            !double.IsFinite(lat) || !double.IsFinite(lon) || Math.Abs(lat) > 83.9 || Math.Abs(lon) > 179.9)
-        {
-            ShowError("Введите широту и долготу, например: 59.9345, 30.3355.");
-            return;
-        }
-        var point = city.ToLocal(lat, lon);
-        if (!city.HasCoverage(point))
-        {
-            ShowError("Эта точка вне сохранённого района Петербурга.");
-            return;
-        }
-        var chosen = city.Districts[selected];
-        var distance = city.ToLocal(chosen.Lat, chosen.Lon).DistanceTo(point);
-        BeginAt(distance < 2 ? chosen.Start : [point.X, point.Y, point.Z, 0], findRoad: true, alignSpawn: distance < 2);
+        if (stage != Stage.Select || city == null || startButton.Disabled) return;
+        if (selectedPoint is { } point) BeginAt([point.X, point.Y, point.Z, 0], findRoad: true);
+        else BeginDistrict(selected);
     }
 
     private void ShowLoading()
     {
         map.Show();
         DrivingUi(false);
-        Menu("Подготовка района", height: 180);
+        Menu("Подготовка района");
         loadingProgress = LabelFor("Загрузка ближайших кварталов…");
         menu.AddChild(loadingProgress);
-        menu.AddChild(ButtonFor("Отменить", ReturnToDistricts));
+        MenuButton("Отменить", ReturnToDistricts);
     }
 
     private void ShowError(string message)
@@ -312,16 +338,16 @@ public partial class StreetGame
         GD.PushWarning(message);
         SetTouchVisible(false);
         DrivingUi(false);
-        Menu("Не удалось открыть район", height: 200);
+        Menu("Не удалось открыть район");
         menu.AddChild(LabelFor(message));
-        menu.AddChild(ButtonFor("Повторить", () =>
+        MenuButton("Повторить", () =>
         {
             if (city == null) ReadCity();
             else if (districtStart != null) BeginAt(districtStart, roadStartPending, alignRoadStart);
             else ShowDistricts();
-        }, true));
-        if (city != null) menu.AddChild(ButtonFor("К районам", ReturnToDistricts));
-        else menu.AddChild(ButtonFor("Выйти", () => RequestQuit()));
+        }, true);
+        if (city != null) MenuButton("К карте", ReturnToDistricts);
+        else if (!AndroidMenu) MenuButton("Выйти", () => RequestQuit());
     }
 
     private void ShowDriving()
@@ -338,15 +364,45 @@ public partial class StreetGame
     private void OpenPause()
     {
         if (stage != Stage.Driving || car == null) return;
-        pauseMotion = !streamHolding && !RaceHoldsCar ? (car.LinearVelocity, car.AngularVelocity) : null;
+        HoldPlayerForMenu();
         ReleaseDrivingInput();
-        car.Freeze = true;
-        HoldTraffic();
         stage = Stage.Pause;
         SetTouchVisible(false);
         MuteAudio(true);
         SaveProfile();
-        Menu("Пауза", height: 470);
+        ShowPauseMenu();
+    }
+
+    private void HoldPlayerForMenu()
+    {
+        pauseMotion = !streamHolding && !RaceHoldsCar ? (car!.LinearVelocity, car.AngularVelocity) : null;
+        car!.Freeze = true;
+        HoldTraffic();
+    }
+
+    private void ShowPauseMenu()
+    {
+        settingsOpen = false;
+        Menu("Пауза");
+        MenuButton("Продолжить", Resume, true);
+        MenuButton("Настройки", ShowSettings);
+        MenuButton(AndroidMenu ? "Восстановить машину" : "Восстановить машину (R)", RecoverFromMenu);
+        if (race != null) MenuButton("Покинуть заезд", () => { EndRace(); Resume(); });
+        MenuButton("К карте", () => { SaveProfile(); ReturnToDistricts(); });
+    }
+
+    private void RecoverFromMenu()
+    {
+        if (!focus || car == null) return;
+        Recover();
+        DiscontinueRacePosition();
+        Resume();
+    }
+
+    private void ShowSettings()
+    {
+        settingsOpen = true;
+        Menu("Настройки");
         Setting("Качество", ["Высокое", "Среднее", "Низкое", "Для телефона"], quality, v =>
         {
             quality = v;
@@ -363,13 +419,9 @@ public partial class StreetGame
         var slider = new HSlider { MinValue = 0, MaxValue = 1, Step = .01, Value = volume, CustomMinimumSize = new Vector2(130, 26) };
         slider.ValueChanged += value => volume = (float)value;
         SettingRow("Громкость", slider);
-        var buttons = new HBoxContainer();
-        menu.AddChild(buttons);
-        buttons.AddChild(ButtonFor("К районам", () => { SaveProfile(); ReturnToDistricts(); }));
-        buttons.AddChild(ButtonFor("На дорогу", () => { Recover(); DiscontinueRacePosition(); Resume(); }));
-        if (race != null) buttons.AddChild(ButtonFor("Покинуть заезд", () => { EndRace(); Resume(); }));
-        menu.AddChild(LabelFor("WASD / стрелки · движение   Пробел · ручник\nГаз + Shift · нитро   R · на дорогу   E · начать заезд", 14));
-        menu.AddChild(ButtonFor("Продолжить поездку", Resume, true));
+        if (!AndroidMenu)
+            menu.AddChild(LabelFor("WASD / стрелки · движение   Пробел · ручник\nГаз + Shift · нитро   R · восстановить машину   E · начать заезд", 14));
+        MenuButton("Назад к паузе", ShowPauseMenu, true);
     }
 
     private void Setting(string title, string[] items, int selectedIndex, Action<int> change)
@@ -395,6 +447,7 @@ public partial class StreetGame
     {
         if (car == null || !focus) return;
         ReleaseDrivingInput();
+        stage = Stage.Driving;
         car.Freeze = streamHolding || RaceHoldsCar;
         if (!car.Freeze && pauseMotion is { } motion)
         {
@@ -402,17 +455,10 @@ public partial class StreetGame
             car.AngularVelocity = motion.Angular;
         }
         pauseMotion = null;
-        stage = Stage.Driving;
+        settingsOpen = false;
         ShowDriving();
         MuteAudio(false);
         SaveProfile();
-    }
-
-    private void ShowLicenses()
-    {
-        Menu("Источники данных", height: 230);
-        menu.AddChild(LabelFor("Дороги и контуры зданий — © OpenStreetMap contributors, ODbL 1.0. Высоты — Mapzen Terrain Tiles. Модели — Street Racer. Движок — Godot Engine."));
-        menu.AddChild(ButtonFor("К выбору района", ShowDistricts, true));
     }
 
     private void UpdateDrivingHud()

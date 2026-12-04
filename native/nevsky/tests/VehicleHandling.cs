@@ -34,9 +34,14 @@ public partial class VehicleHandling : Node3D
         var wheels = player.FindChildren("Wheel?", "Node3D", true, false).OfType<Node3D>().ToArray();
         rearWheel = wheels.OrderBy(n => n.GlobalPosition.Z).Last();
         frontWheel = wheels.OrderBy(n => n.GlobalPosition.Z).First();
-        foreach (var action in new[] { "accelerate", "brake", "handbrake", "left", "right", "boost" })
+        foreach (var action in new[] { "accelerate", "brake", "handbrake", "left", "right", "boost", "touch_boost" })
             if (!InputMap.HasAction(action)) InputMap.AddAction(action);
         Reset();
+        if (OS.GetCmdlineUserArgs().Contains("--nitro-check"))
+        {
+            SetPhysicsProcess(false);
+            Callable.From(CheckNitro).CallDeferred();
+        }
     }
 
     public override void _PhysicsProcess(double delta)
@@ -138,6 +143,90 @@ public partial class VehicleHandling : Node3D
         Input.ActionRelease("handbrake");
         Input.ActionRelease("accelerate");
         GetTree().Quit(failed == 0 ? 0 : 1);
+    }
+
+    private async void CheckNitro()
+    {
+        await WaitPhysics(45);
+        Input.ActionPress("boost");
+        await WaitPhysics(24);
+        Check(player.Grounded && !player.Boosting && player.Nitro < 1 && player.LinearVelocity.Length() < .25f,
+            "Дым от Shift расходует нитро без разгона");
+        if (DisplayServer.GetName() != "headless")
+            Check(player.GetNodeOrNull<CpuParticles3D>("NitroPurge")?.Emitting == true, "Shift без газа выпускает дым");
+
+        var afterPurge = player.Nitro;
+        Input.ActionPress("accelerate");
+        await WaitPhysics(24);
+        Check(player.Boosting && player.Nitro < afterPurge && -player.LinearVelocity.Z > 4,
+            "Газ с Shift даёт ускорение и расходует заряд");
+        if (DisplayServer.GetName() != "headless")
+            Check(player.GetNodeOrNull<CpuParticles3D>("NitroPurge")?.Emitting == false, "При разгоне дым перестаёт идти");
+
+        Input.ActionRelease("boost");
+        Input.ActionRelease("accelerate");
+        Reset();
+        await WaitPhysics(45);
+        var chargeBeforeTouch = player.Nitro;
+        Input.ActionPress("touch_boost");
+        await WaitPhysics(24);
+        Check(!Input.IsActionPressed("accelerate") && player.Boosting && player.Nitro < chargeBeforeTouch &&
+            -player.LinearVelocity.Z > 4, "Сенсорное нитро разгоняет с места без отдельного газа");
+
+        Input.ActionPress("accelerate");
+        await WaitPhysics(2);
+        Input.ActionRelease("accelerate");
+        await WaitPhysics(2);
+        Check(player.Boosting, "Отпускание газа не мешает зажатому сенсорному нитро");
+        Input.ActionPress("accelerate");
+        Input.ActionRelease("touch_boost");
+        await WaitPhysics(2);
+        var speedWithGas = -player.LinearVelocity.Z;
+        await WaitPhysics(12);
+        Check(!player.Boosting && -player.LinearVelocity.Z > speedWithGas, "Отпускание нитро сохраняет отдельно зажатый газ");
+
+        Input.ActionRelease("accelerate");
+        Input.ActionPress("touch_boost");
+        Input.ActionPress("brake");
+        var speedBeforeBrake = -player.LinearVelocity.Z;
+        await WaitPhysics(12);
+        Check(!player.Boosting && -player.LinearVelocity.Z < speedBeforeBrake, "Тормоз важнее сенсорного нитро");
+        Input.ActionRelease("brake");
+        Input.ActionPress("handbrake");
+        await WaitPhysics(2);
+        Check(!player.Boosting, "Ручник прерывает ускорение нитро");
+        Input.ActionRelease("handbrake");
+
+        await WaitPhysics(285);
+        var emptySpeed = -player.LinearVelocity.Z;
+        await WaitPhysics(18);
+        Check(!player.Boosting && player.Nitro < .15f && -player.LinearVelocity.Z > emptySpeed,
+            "После расхода заряда зажатое сенсорное нитро продолжает подавать газ");
+        Input.ActionRelease("touch_boost");
+        await WaitPhysics(2);
+        var coastingSpeed = -player.LinearVelocity.Z;
+        await WaitPhysics(12);
+        Check(!player.Boosting && -player.LinearVelocity.Z < coastingSpeed, "Отпускание сенсорного нитро убирает газ");
+        Input.ActionPress("touch_boost");
+        await WaitPhysics(2);
+        Check(player.Boosting, "Новое нажатие включает нитро с частично восстановленным зарядом");
+        Input.ActionRelease("touch_boost");
+
+        Reset();
+        await WaitPhysics(45);
+        Input.ActionPress("boost");
+        await WaitPhysics(275);
+        Check(!player.Boosting && player.LinearVelocity.Length() < .25f && player.Nitro < .3f,
+            "Дым прекращается после расхода заряда, машина стоит");
+        if (DisplayServer.GetName() != "headless")
+            Check(player.GetNodeOrNull<CpuParticles3D>("NitroPurge")?.Emitting == false, "Пустой баллон не выпускает дым");
+        Input.ActionRelease("boost");
+        GetTree().Quit(failed == 0 ? 0 : 1);
+    }
+
+    private async System.Threading.Tasks.Task WaitPhysics(int frames)
+    {
+        for (var i = 0; i < frames; i++) await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
     }
 
     private void Check(bool valid, string message)

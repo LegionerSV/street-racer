@@ -148,11 +148,9 @@ func begin() -> void:
 	if mode == "underpass" and coordinates.is_empty():
 		coordinates = "59.8063296, 30.3870689"
 	if not coordinates.is_empty():
-		for field in game.find_children("*","LineEdit",true,false):
-			if field.is_visible_in_tree():
-				field.text=coordinates
-				break
-	var button := find_button(game, "Выехать на улицы")
+		var lat_lon := coordinates.split(",")
+		click_point(game.VerificationMapPoint(lat_lon[0].to_float(), lat_lon[1].to_float()))
+	var button := find_button(game, "Выехать")
 	if button == null:
 		finish("FAIL: кнопка выезда отсутствует", 1)
 		return
@@ -343,8 +341,23 @@ func _physics_process(_delta: float) -> void:
 		last_progress_tick=ticks
 		previous=p
 	if find_label(game,"Новый личный рекорд") or find_label(game,"Лучшее время:"):
+		if stage == 3:
+			stage = 4
+			stage_tick = ticks
+		if ticks - stage_tick < 4:
+			return
+		var resume := find_button(game,"Вернуться на улицы (E)")
+		if resume == null or not car.freeze:
+			finish("FAIL: на экране результата нет возврата в поездку",1)
+			return
+		if resume.get_global_rect().intersects(find_button(game,"К карте").get_global_rect()):
+			return
+		click_button(resume)
+		if car.freeze or game.VerificationRaceState().begins_with("Result"):
+			finish("FAIL: машина осталась замороженной после результата",1)
+			return
 		var event := "спринт" if race_laps == 1 else "кольцо, %d круга" % race_laps
-		finish("PASS: %s, %.0f м, финиш через контрольные точки, результат сохранён" % [event,lengths.back()],0)
+		finish("PASS: %s, %.0f м, результат сохранён, машина вернулась в поездку" % [event,lengths.back()],0)
 		return
 	var recovered := recovery_gate>=0
 	if recovered:
@@ -434,8 +447,8 @@ func _physics_process(_delta: float) -> void:
 
 
 func check_map_selection() -> void:
-	var reset := find_button(game,"Весь Петербург")
-	var go := find_button(game,"Выехать на улицы")
+	var reset := find_button(game,"Весь город")
+	var go := find_button(game,"Выехать")
 	if reset == null or go == null:
 		finish("FAIL: обзорная карта или кнопка выезда отсутствуют",1)
 		return
@@ -473,12 +486,12 @@ func check_map_selection() -> void:
 		return
 	click_button(reset)
 	click_point(pushkin)
-	var converted := false
 	for field in game.find_children("*","LineEdit",true,false):
-		if field.is_visible_in_tree() and field.text=="59.70570, 30.38050":
-			converted=true
-	if not converted:
-		finish("FAIL: клик по Пушкину не установил координаты",1)
+		if field.is_visible_in_tree():
+			finish("FAIL: на карте остался ручной ввод координат",1)
+			return
+	if go.disabled or not find_label(game,"Точка на карте"):
+		finish("FAIL: клик по Пушкину не выбрал точку выезда",1)
 		return
 	click_button(go)
 	var deadline := Time.get_ticks_msec()+15000
@@ -845,16 +858,39 @@ func check_pause_speed() -> void:
 		car.linear_velocity = motion_before_pause
 		car.angular_velocity = spin_before_pause
 		Input.action_press("accelerate")
-		key(KEY_ESCAPE)
+		click_button(find_button(game,"Esc · Пауза"))
 		stage_tick = ticks
 		stage = 1
 	elif stage == 1 and ticks - stage_tick >= 45:
 		if not car.freeze or Input.is_action_pressed("accelerate"):
 			finish("FAIL: пауза не удержала кузов или не отпустила газ",1)
 			return
-		key(KEY_ESCAPE)
+		var settings := find_button(game,"Настройки")
+		if settings == null or find_button(game,"Восстановить машину (R)") == null or \
+				find_button(game,"К карте") == null or find_button(game,"Покинуть заезд") != null:
+			finish("FAIL: действия свободной поездки не видны сразу на паузе",1)
+			return
+		click_button(settings)
 		stage = 2
-	elif stage == 2 and not car.freeze:
+	elif stage == 2:
+		var back := find_button(game,"Назад к паузе")
+		if back == null or not car.freeze:
+			finish("FAIL: настройки прервали паузу",1)
+			return
+		click_button(back)
+		stage = 3
+	elif stage == 3:
+		var resume := find_button(game,"Продолжить")
+		if resume == null:
+			finish("FAIL: из настроек не удалось вернуться к паузе",1)
+			return
+		click_button(resume)
+		if car.linear_velocity.distance_to(motion_before_pause) > .05 or \
+				car.angular_velocity.distance_to(spin_before_pause) > .05:
+			finish("FAIL: нажатие «Продолжить» изменило скорость до следующего кадра",1)
+			return
+		stage = 4
+	elif stage == 4 and not car.freeze:
 		var restored := car.linear_velocity.distance_to(motion_before_pause) < 1.5 and car.angular_velocity.distance_to(spin_before_pause) < .18
 		finish("%s: после паузы на 200 км/ч скорость %.1f км/ч, вращение %s" %
 			["PASS" if restored else "FAIL",car.linear_velocity.length()*3.6,str(car.angular_velocity)],0 if restored else 1)
@@ -1051,20 +1087,19 @@ func check_loading_flow() -> void:
 		click_button(find_button(game,"Отменить"))
 		stage=1
 		return
-	if stage==1 and find_button(game,"Выехать на улицы"):
-		for field in game.find_children("*","LineEdit",true,false):
-			if field.is_visible_in_tree():
-				field.text="0, 0"
-				break
-		click_button(find_button(game,"Выехать на улицы"))
+	if stage==1 and find_button(game,"Выехать"):
+		click_point(Vector2(get_viewport().get_visible_rect().end.x - 60, 125))
 		stage=2
 		return
-	if stage==2 and find_label(game,"вне сохранённого района"):
-		click_button(find_button(game,"Повторить"))
+	if stage==2 and find_label(game,"Точка вне сохранённой карты"):
+		if not find_button(game,"Выехать").disabled:
+			finish("FAIL: выезд доступен за границами карты",1)
+			return
+		click_point(game.VerificationMapPoint(59.93454,30.32644))
 		stage=3
 		return
-	if stage==3 and find_button(game,"Выехать на улицы"):
-		click_button(find_button(game,"Выехать на улицы"))
+	if stage==3 and find_button(game,"Выехать"):
+		click_button(find_button(game,"Выехать"))
 		stage=4
 		return
 	if stage==4:
@@ -1074,13 +1109,19 @@ func check_loading_flow() -> void:
 			key(KEY_ESCAPE)
 			stage=5
 		return
-	if stage==5 and car.freeze and find_button(game,"Продолжить поездку"):
+	if stage==5 and car.freeze and find_button(game,"Продолжить"):
+		var resume := find_button(game,"Продолжить")
+		if resume.get_global_rect().intersects(find_button(game,"К карте").get_global_rect()):
+			return
 		flow_paused=not Input.is_action_pressed("accelerate")
-		click_button(find_button(game,"Продолжить поездку"))
+		click_button(resume)
 		stage=6
+		return
+	if stage==6 and not is_instance_valid(car):
+		finish("FAIL: нажатие «Продолжить» отправило к карте",1)
 		return
 	if stage==6 and not car.freeze:
 		if flow_paused and not Input.is_action_pressed("accelerate") and game.SawPartialCollision():
-			finish("PASS: частичная готовность, отмена, ошибка координат, повтор, пауза со сбросом газа",0)
+			finish("PASS: частичная готовность, отмена, выбор за границей карты, новый выезд и пауза со сбросом газа",0)
 		else:
 			finish("FAIL: при паузе или загрузке не было ожидаемого перехода",1)

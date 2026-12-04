@@ -16,6 +16,7 @@ public partial class PlayerCar : RigidBody3D
     private Node3D? brakeLamps;
     private SpotLight3D? beam;
     private Node3D? nitroJets;
+    private CpuParticles3D? nitroPurge;
     internal bool StreetMode { get; init; }
     internal float Wetness { get; set; }
     internal float RainIntensity { get; set; }
@@ -94,6 +95,7 @@ public partial class PlayerCar : RigidBody3D
                         CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
                     });
                 AddChild(nitroJets);
+                AddNitroPurge();
             }
         }
     }
@@ -110,7 +112,49 @@ public partial class PlayerCar : RigidBody3D
         if (brakeLamps != null) brakeLamps.Visible = braking;
     }
 
-    internal void HideNitro() => nitroJets?.Hide();
+    private void AddNitroPurge()
+    {
+        var softEdge = new GradientTexture2D
+        {
+            Fill = GradientTexture2D.FillEnum.Radial, FillFrom = new Vector2(.5f, .5f), FillTo = new Vector2(1, .5f),
+            Gradient = new Gradient
+            {
+                Offsets = [0, .35f, 1], Colors = [Colors.White, new Color(1, 1, 1, .6f), new Color(1, 1, 1, 0)]
+            }
+        };
+        var material = new StandardMaterial3D
+        {
+            AlbedoTexture = softEdge, VertexColorUseAsAlbedo = true,
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+            BillboardMode = BaseMaterial3D.BillboardModeEnum.Enabled, BillboardKeepScale = true
+        };
+        var growth = new Curve();
+        growth.AddPoint(new Vector2(0, .24f));
+        growth.AddPoint(new Vector2(1, 1));
+        nitroPurge = new CpuParticles3D
+        {
+            Name = "NitroPurge", Emitting = false, Amount = 32, Lifetime = .65,
+            Mesh = new QuadMesh { Size = new Vector2(.85f, .85f), Material = material },
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            EmissionShape = CpuParticles3D.EmissionShapeEnum.Points,
+            EmissionPoints = [new Vector3(-.57f, -.23f, 2.26f), new Vector3(.57f, -.23f, 2.26f)],
+            Direction = new Vector3(0, .22f, 1), Spread = 14, Gravity = Vector3.Up * .9f,
+            InitialVelocityMin = 1.65f, InitialVelocityMax = 2.6f,
+            ScaleAmountMin = .68f, ScaleAmountMax = 1, ScaleAmountCurve = growth,
+            ColorRamp = new Gradient
+            {
+                Colors = [new Color(.82f, .85f, .88f, .67f), new Color(.82f, .85f, .88f, 0)]
+            }
+        };
+        AddChild(nitroPurge);
+    }
+
+    internal void HideNitro()
+    {
+        nitroJets?.Hide();
+        if (nitroPurge != null) nitroPurge.Emitting = false;
+    }
 
     public override void _ExitTree() => query?.Dispose();
 
@@ -140,8 +184,9 @@ public partial class PlayerCar : RigidBody3D
         var velocity = LinearVelocity;
         beforeStep = velocity;
         float speed = velocity.Dot(forward);
-        bool boostRequest = StreetMode && Input.IsActionPressed("boost");
-        bool throttle = Input.IsActionPressed("accelerate"), brake = Input.IsActionPressed("brake");
+        bool keyboardBoost = StreetMode && Input.IsActionPressed("boost");
+        bool touchBoost = StreetMode && Input.IsActionPressed("touch_boost");
+        bool throttle = Input.IsActionPressed("accelerate") || touchBoost, brake = Input.IsActionPressed("brake");
         driven |= throttle || brake;
         var grip = 1 - .4f * Wetness;
         if (StreetMode && OffRoad) grip *= .58f;
@@ -241,8 +286,12 @@ public partial class PlayerCar : RigidBody3D
         var resistanceDepth = WaterDepth + (Grounded ? totalPuddles / mounts.Length : 0);
         if (resistanceDepth > 0) ApplyCentralForce(Mass * StreetWater.Drag(velocity, resistanceDepth));
         grip *= StreetWater.Grip(resistanceDepth);
-        var boost = StreetMode ? StepNitro(dt, boostRequest, throttle && Grounded && speed >= 0 && !brake && !handbrake) : 0;
+        var purging = keyboardBoost && !throttle && !brake && !handbrake;
+        var canBoost = throttle && Grounded && speed >= 0 && !brake && !handbrake;
+        var nitroFlow = StreetMode ? StepNitro(dt, keyboardBoost || touchBoost, canBoost || purging) : 0;
+        Boosting = !purging && nitroFlow > 0;
         if (nitroJets != null) nitroJets.Visible = Boosting;
+        if (nitroPurge != null) nitroPurge.Emitting = purging && nitroFlow > 0;
         if (!Grounded) return;
         float drive = throttle ? 9500 * (1 - Mathf.Clamp(speed, 0, StreetMode ? 90 : 65) / (StreetMode ? 90 : 65)) : 0;
         if (brake) drive = speed > 1 ? -16000 : speed > -12 ? -4500 : 0;
@@ -254,7 +303,7 @@ public partial class PlayerCar : RigidBody3D
             if (!driven) drive = -speed * 9000 + Mass * 9.81f * forward.Y;
             if (handbrake && !brake) drive = 0;
             drive = Mathf.Clamp(drive, -16500 * grip, 12500 * grip);
-            drive += boost * 10000 * grip * (1 - Mathf.Clamp(speed, 0, 110) / 110);
+            if (Boosting) drive += nitroFlow * 10000 * grip * (1 - Mathf.Clamp(speed, 0, 110) / 110);
             ApplyCentralForce(Vector3.Down * Mathf.Min(3800, speed * speed * .8f));
             if (!handbrake) ApplyCentralForce(right * Mathf.Clamp(-velocity.Dot(right) * 1300, -3200 * grip, 3200 * grip));
         }
@@ -267,14 +316,12 @@ public partial class PlayerCar : RigidBody3D
 
     private float StepNitro(float dt, bool requested, bool eligible)
     {
-        Boosting = false;
         if (!requested) exhausted = false;
         if (requested && eligible && !exhausted && Nitro > 0)
         {
             var amount = Mathf.Min(Nitro, dt / 4.5f);
             Nitro = Mathf.Max(0, Nitro - amount);
             exhausted = Nitro < .000001f;
-            Boosting = true;
             return amount / (dt / 4.5f);
         }
         Nitro = Mathf.Min(1, Nitro + dt / 18);

@@ -13,9 +13,6 @@ func _initialize() -> void:
 	run.call_deferred()
 
 func run() -> void:
-	var profile := ConfigFile.new()
-	profile.set_value("settings", "touch", 1)
-	profile.save("user://port-check-map-touch.cfg")
 	var scene := (load("res://Drive.tscn") as PackedScene).instantiate()
 	root.add_child(scene)
 	await process_frame
@@ -25,7 +22,11 @@ func run() -> void:
 	expect_pixel(overview, 59.94298, 30.312, WATER, "Нева на общей карте")
 	expect_pixel(overview, 59.98205, 30.1475, WATER, "Финский залив на общей карте")
 	expect_pixel(overview, 59.993, 30.882, Color("#2a3d41"), "Дымка вне покрытия")
+	Input.emulate_mouse_from_touch = true
 	var focus: Vector2 = game.VerificationMapPoint(59.943, 30.315)
+	await check_map_touch(focus)
+	press_button("Весь город")
+	await process_frame
 	for i in range(13):
 		var zoom := InputEventMouseButton.new()
 		zoom.position = focus
@@ -38,20 +39,32 @@ func run() -> void:
 	var detail := await frame("zoom-ready")
 	check(has_color(detail, [DENSITY[2]]), "При зуме видны контуры зданий")
 	expect_pixel(detail, 59.94298, 30.312, WATER, "Нева при приближении")
-	press_button("Весь Петербург")
+	press_button("Весь город")
 	var reset := await frame("zoom-reset")
 	expect_pixel(reset, 59.98205, 30.1475, WATER, "Залив после возврата к обзору")
 
-	for entry in game.find_children("*", "LineEdit", true, false):
-		if entry.is_visible_in_tree():
-			entry.text = "59.9400, 30.3153"
-	press_button("Выехать на улицы")
+	var start: Vector2 = game.VerificationMapPoint(59.9400, 30.3153)
+	touch(0, start, true)
+	touch(0, start, false)
+	await frame("start-selected")
+	press_button("Выехать")
 	var end := Time.get_ticks_msec() + 30000
 	while Time.get_ticks_msec() < end:
 		await process_frame
 		var car := game.get_node_or_null("Car") as RigidBody3D
 		if car != null and not car.freeze and game.GeneratedBlocks() >= 9:
 			break
+	check(game.VerificationSpawnDistance(59.9400, 30.3153) < 70, "Касание на карте выбирает место выезда")
+	if game.find_child("TouchControls", true, false) == null:
+		press_button("Esc · Пауза")
+		press_button("Настройки")
+		for option in game.find_children("*", "OptionButton", true, false):
+			if option.is_visible_in_tree() and option.get_item_text(0) == "Автоматически":
+				option.select(1)
+				option.item_selected.emit(1)
+				break
+		press_button("Назад к паузе")
+		press_button("Продолжить")
 	await frame("touch")
 	var pedals := game.find_child("TouchControls", true, false)
 	check(pedals != null, "Появилась отдельная панель сенсорного управления")
@@ -72,20 +85,67 @@ func run() -> void:
 		touch(1, left.position, true)
 		touch(2, boost.position, true)
 		await process_frame
-		check(Input.is_action_pressed("accelerate") and Input.is_action_pressed("left") and Input.is_action_pressed("boost"),
+		check(Input.is_action_pressed("accelerate") and Input.is_action_pressed("left") and Input.is_action_pressed("touch_boost"),
 			"Газ, поворот и нитро работают одновременно")
 		touch(1, left.position, false)
 		await process_frame
 		check(Input.is_action_pressed("accelerate") and not Input.is_action_pressed("left"), "Отпустили руль при зажатом газе")
 		press_button("Ⅱ · Пауза")
-		await process_frame
-		check(not Input.is_action_pressed("accelerate") and not Input.is_action_pressed("boost"), "Пауза сбрасывает зажатые кнопки")
+		await frame("pause")
+		check(not Input.is_action_pressed("accelerate") and not Input.is_action_pressed("touch_boost"), "Пауза сбрасывает зажатые кнопки")
+		press_button("Настройки")
+		await frame("settings")
 	if failures.is_empty():
 		print("PASS: обзор, приближение, сброс карты, берег и многопальцевое управление")
 	else:
 		for failure in failures:
 			printerr("FAIL: ", failure)
 	quit(0 if failures.is_empty() else 1)
+
+func check_map_touch(focus: Vector2) -> void:
+	var shift := Vector2(-40, -24)
+	touch(0, focus, true)
+	drag(0, focus, focus + shift)
+	touch(0, focus + shift, false)
+	var moved: Vector2 = game.VerificationMapPoint(59.943, 30.315)
+	check(moved.distance_to(focus + shift) < 1, "Один палец двигает карту")
+	press_button("Весь город")
+	var left := focus - Vector2(30, 0)
+	var right := focus + Vector2(30, 0)
+	var other: Vector2 = game.VerificationMapPoint(59.944, 30.325)
+	touch(0, left, true)
+	touch(1, right, true)
+	drag(0, left, left - Vector2(30, 0))
+	drag(1, right, right + Vector2(30, 0))
+	var anchor: Vector2 = game.VerificationMapPoint(59.943, 30.315)
+	var zoomed: Vector2 = game.VerificationMapPoint(59.944, 30.325)
+	check(anchor.distance_to(focus) < 1 and zoomed.distance_to(anchor) > other.distance_to(focus) * 1.9,
+		"Два пальца меняют масштаб вокруг центра жеста")
+	touch(1, right + Vector2(30, 0), false)
+	var drag_end := left - Vector2(30, 0)
+	drag(0, drag_end, drag_end + shift)
+	touch(0, drag_end + shift, false)
+	check(game.VerificationMapPoint(59.943, 30.315).distance_to(focus + shift) < 1,
+		"После отпускания второго пальца карта двигается без скачка")
+	check(not shows_start_selection(), "Перетаскивание и масштабирование не выбирают старт")
+	touch(2, focus, true)
+	touch(2, focus, false, true)
+	check(not shows_start_selection(), "Отмена касания не выбирает старт")
+	await process_frame
+
+func shows_start_selection() -> bool:
+	for label in game.find_children("*", "Label", true, false):
+		if label.is_visible_in_tree() and label.text == "Точка на карте":
+			return true
+	return false
+
+func drag(index: int, from: Vector2, to: Vector2) -> void:
+	var event := InputEventScreenDrag.new()
+	event.index = index
+	event.position = to
+	event.relative = to - from
+	Input.parse_input_event(event)
+	Input.flush_buffered_events()
 
 func check(ok: bool, message: String) -> void:
 	if not ok:
@@ -136,10 +196,12 @@ func press_button(title: String) -> void:
 			button.pressed.emit()
 			return
 
-func touch(index: int, point: Vector2, down: bool) -> void:
+func touch(index: int, point: Vector2, down: bool, cancelled := false) -> void:
 	var event := InputEventScreenTouch.new()
 	event.index = index
 	event.position = point
 	event.pressed = down
-	root.push_input(event, true)
+	event.canceled = cancelled
+	Input.parse_input_event(event)
+	Input.flush_buffered_events()
 

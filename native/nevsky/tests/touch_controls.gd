@@ -21,6 +21,11 @@ func check() -> void:
 		return
 	key(KEY_ESCAPE)
 	await process_frame
+	for button in game.find_children("*","Button",true,false):
+		if button.is_visible_in_tree() and button.text == "Настройки":
+			button.pressed.emit()
+			break
+	await process_frame
 	var enabled := false
 	for settings in game.find_children("*","OptionButton",true,false):
 		if settings.visible and settings.item_count==3 and settings.get_item_text(1)=="Включены":
@@ -33,17 +38,25 @@ func check() -> void:
 		return
 	key(KEY_ESCAPE)
 	await process_frame
+	key(KEY_ESCAPE)
+	await process_frame
 	var controls: Dictionary
 	for button in game.find_children("*","TouchScreenButton",true,false):
 		controls[button.action] = button.position
 	if controls.size()!=6:
 		finish(false,"ожидались шесть сенсорных кнопок")
 		return
+	touch(controls.touch_boost,2,true)
+	for i in range(24):
+		await physics_frame
+	if Input.is_action_pressed("accelerate") or Input.is_action_pressed("boost") or \
+			not Input.is_action_pressed("touch_boost") or car.linear_velocity.length() < 2:
+		finish(false,"сенсорная кнопка нитро не разгоняет машину самостоятельно")
+		return
 	touch(controls.accelerate,0,true)
 	touch(controls.left,1,true)
-	touch(controls.boost,2,true)
 	await process_frame
-	if not (Input.is_action_pressed("accelerate") and Input.is_action_pressed("left") and Input.is_action_pressed("boost")):
+	if not (Input.is_action_pressed("accelerate") and Input.is_action_pressed("left") and Input.is_action_pressed("touch_boost")):
 		for button in game.find_children("*","TouchScreenButton",true,false):
 			print(button.action, " ", button.is_pressed(), " ", button.is_visible_in_tree(), " ", button.position)
 		finish(false,"одновременный газ, руль и нитро не распознаны")
@@ -55,11 +68,11 @@ func check() -> void:
 		return
 	key(KEY_ESCAPE)
 	await process_frame
-	if Input.is_action_pressed("accelerate") or Input.is_action_pressed("boost"):
+	if Input.is_action_pressed("accelerate") or Input.is_action_pressed("touch_boost"):
 		finish(false,"пауза оставила нажатые сенсорные кнопки")
 		return
 	touch(controls.accelerate,0,false)
-	touch(controls.boost,2,false)
+	touch(controls.touch_boost,2,false)
 	key(KEY_ESCAPE)
 	await process_frame
 	touch(controls.handbrake,3,true)

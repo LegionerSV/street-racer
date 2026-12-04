@@ -232,17 +232,16 @@ public partial class StreetGame
         if (improved) profile.SetValue("records", race.Route.Id, elapsed);
         profile.SetValue("ride", "last_record", race.Route.Id);
         SaveProfile();
+        HoldPlayerForMenu();
         stage = Stage.Result;
-        car!.Freeze = true;
-        HoldTraffic();
         ReleaseDrivingInput();
         SetTouchVisible(false);
         MuteAudio(true);
-        Menu(racePosition == 1 ? "Первое место" : $"{racePosition}-е место", height: 230);
+        Menu(racePosition == 1 ? "Первое место" : $"{racePosition}-е место");
         menu.AddChild(LabelFor($"{race.Route.Title} · {FormatTime(elapsed)}", 22));
         menu.AddChild(LabelFor(improved ? "Новый личный рекорд" : $"Лучшее время: {FormatTime(old)}"));
-        menu.AddChild(ButtonFor("E · Вернуться на улицы", CloseResult, true));
-        menu.AddChild(ButtonFor("Выбрать район", ReturnToDistricts));
+        MenuButton(AndroidMenu ? "Вернуться на улицы" : "Вернуться на улицы (E)", CloseResult, true);
+        MenuButton("К карте", ReturnToDistricts);
     }
 
     private void CloseResult()

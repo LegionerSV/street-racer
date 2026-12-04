@@ -19,7 +19,7 @@ public partial class StreetGame
             foreach (var (action, caption) in TouchActions)
                 touchControls.AddChild(new TouchDriveButton
                 {
-                    Name = action, Action = action, Caption = caption,
+                    Name = action, Action = action == "boost" ? "touch_boost" : action, Caption = caption,
                     Shape = new RectangleShape2D(), ShapeCentered = true
                 });
             screen.Resized += LayoutTouchControls;
@@ -43,12 +43,10 @@ public partial class StreetGame
         pauseButton.Text = "Esc · Пауза";
     }
 
-    private void LayoutTouchControls()
+    private Rect2 InterfaceSafeRect()
     {
-        if (touchLayer?.Visible != true || touchControls == null) return;
-
         var safe = GetViewport().GetVisibleRect();
-        if (OS.HasFeature("android"))
+        if (AndroidMenu)
         {
             var display = DisplayServer.GetDisplaySafeArea();
             var transform = GetWindow().GetScreenTransform().AffineInverse();
@@ -57,7 +55,14 @@ public partial class StreetGame
             var intersection = safe.Intersection(new Rect2(topLeft, bottomRight - topLeft));
             if (intersection.HasArea()) safe = intersection;
         }
+        return safe;
+    }
 
+    private void LayoutTouchControls()
+    {
+        if (touchLayer?.Visible != true || touchControls == null) return;
+
+        var safe = InterfaceSafeRect();
         var width = Mathf.Clamp(Mathf.Min(safe.Size.X * .101f, safe.Size.Y * .18f), 56, 150);
         var gap = Mathf.Round(width * .17f);
         var left = safe.Position.X + Mathf.Min(safe.Size.X * .032f, 42);
@@ -144,7 +149,7 @@ internal partial class TouchDriveButton : TouchScreenButton
                 Stroke(At(0, -.17f), At(0, .05f));
                 DrawCircle(At(0, .16f), weight * .5f, ink, antialiased: true);
                 break;
-            case "boost":
+            case "touch_boost":
                 Stroke(At(.073f, -.41f), At(-.27f, .06f), At(-.02f, .06f), At(-.073f, .41f),
                     At(.27f, -.09f), At(.03f, -.09f), At(.073f, -.41f));
                 break;

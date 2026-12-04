@@ -10,6 +10,7 @@ internal partial class TownMap : Control
 {
     internal CityData? City { get; set; }
     internal bool Mini { get; set; }
+    internal bool TouchLayout { get; init; }
     internal Vector3 PositionOnMap { get; set; }
     internal Vector3 PlayerHeading { get; set; } = Vector3.Forward;
     internal RaceInfo? Route { get; set; }
@@ -52,6 +53,11 @@ internal partial class TownMap : Control
     private float zoom = 1;
     private Vector2 pan;
     private bool dragging;
+    private bool interactive = true;
+    private readonly Dictionary<int, Vector2> touches = [];
+    private Vector2 touchStart;
+    private bool tapPossible;
+    private const float TapSlop = 10;
     private HBoxContainer? tools;
     private Vector2 MapMiddle => new(Size.X * .64f, Size.Y * .52f);
     private float ScaleOnMap => Mini ? .46f : Mathf.Max(.0001f,
@@ -64,21 +70,26 @@ internal partial class TownMap : Control
         if (Mini) return;
         VisibilityChanged += () =>
         {
-            if (!IsVisibleInTree()) CancelDetails();
+            if (IsVisibleInTree()) return;
+            CancelDetails();
+            CancelGestures();
         };
-        tools = new HBoxContainer { Visible = false };
+        GetWindow().FocusExited += CancelGestures;
+        Resized += CancelGestures;
+        tools = new HBoxContainer { Visible = false, MouseFilter = MouseFilterEnum.Ignore, GrowHorizontal = GrowDirection.Begin };
         AddChild(tools);
         tools.SetAnchorsAndOffsetsPreset(LayoutPreset.TopRight);
-        tools.OffsetLeft = -205;
-        tools.OffsetTop = 26;
-        tools.OffsetRight = -22;
-        AddControl("−", () => ChangeZoom(.69f, MapMiddle));
-        AddControl("+", () => ChangeZoom(1.45f, MapMiddle));
-        AddControl("Весь Петербург", ResetView);
+        SetToolInsets(0, 0);
+        if (!TouchLayout)
+        {
+            AddControl("−", () => ChangeZoom(.69f, MapMiddle));
+            AddControl("+", () => ChangeZoom(1.45f, MapMiddle));
+        }
+        AddControl("Весь город", ResetView);
 
         void AddControl(string title, System.Action run)
         {
-            var button = new Button { Text = title, CustomMinimumSize = new Vector2(28, 32) };
+            var button = new Button { Text = title, CustomMinimumSize = new Vector2(34, TouchLayout ? 46 : 36) };
             tools.AddChild(button);
             button.Pressed += run;
         }
@@ -86,10 +97,33 @@ internal partial class TownMap : Control
 
     public override void _ExitTree()
     {
+        if (!Mini) GetWindow().FocusExited -= CancelGestures;
         detailCancellation?.Cancel();
         detailCancellation?.Dispose();
         detailCancellation = null;
         detailLoad = null;
+    }
+
+    internal void SetToolInsets(float right, float top)
+    {
+        if (tools == null) return;
+        var margin = TouchLayout ? 16 : 24;
+        tools.OffsetLeft = tools.OffsetRight = right - margin;
+        tools.OffsetTop = tools.OffsetBottom = top + margin;
+    }
+
+    internal void SetInteraction(bool enabled)
+    {
+        interactive = enabled;
+        MouseFilter = enabled ? MouseFilterEnum.Stop : MouseFilterEnum.Ignore;
+        if (tools != null) tools.Visible = enabled && City?.TileCache != null;
+        if (!enabled) CancelGestures();
+    }
+
+    private void CancelGestures()
+    {
+        dragging = tapPossible = false;
+        touches.Clear();
     }
 
     public override void _Process(double delta)
@@ -171,12 +205,12 @@ internal partial class TownMap : Control
         QueueRedraw();
     }
 
-    private void ChangeZoom(float multiplier, Vector2 anchor)
+    private void ChangeZoom(float multiplier, Vector2 anchor, Vector2? nextAnchor = null)
     {
         var world = (anchor - Origin) / ScaleOnMap;
         zoom = Mathf.Clamp(zoom * multiplier, 1, 85);
-        pan = anchor - MapMiddle + (cityCenter - world) * ScaleOnMap;
-        if (zoom <= 1) pan = Vector2.Zero;
+        pan = (nextAnchor ?? anchor) - MapMiddle + (cityCenter - world) * ScaleOnMap;
+        if (zoom <= 1 && nextAnchor == null) pan = Vector2.Zero;
         QueueRedraw();
     }
 
@@ -192,7 +226,7 @@ internal partial class TownMap : Control
         var bounds = City.TileCache?.Bounds ?? new Rect2(min, max - min);
         citySpan = bounds.Size + Vector2.One * 300;
         cityCenter = bounds.GetCenter();
-        if (tools != null) tools.Visible = City.TileCache != null;
+        if (tools != null) tools.Visible = interactive && City.TileCache != null;
         overview = !Mini && City.TileCache is { } cache && DisplayServer.GetName() != "headless"
             ? CityMapOverview.Read(cache) : null;
         ResetView();
@@ -421,8 +455,21 @@ internal partial class TownMap : Control
 
     public override void _GuiInput(InputEvent input)
     {
-        if (Mini || City == null) return;
+        if (Mini || !interactive || City == null) return;
         UpdateProjection();
+        if (input is InputEventScreenTouch touch)
+        {
+            TrackTouch(touch);
+            AcceptEvent();
+            return;
+        }
+        if (input is InputEventScreenDrag drag)
+        {
+            MoveTouch(drag);
+            AcceptEvent();
+            return;
+        }
+        if (input.Device == InputEvent.DeviceIdEmulation) { AcceptEvent(); return; }
         if (input is InputEventMouseMotion motion && dragging)
         {
             dragging = (motion.ButtonMask & MouseButtonMask.Right) != 0;
@@ -447,10 +494,58 @@ internal partial class TownMap : Control
         }
         else if (click is { ButtonIndex: MouseButton.Left, Pressed: true })
         {
-            var p = (click.Position - Origin) / ScaleOnMap;
-            Picked?.Invoke(new Vector3(p.X, 0, p.Y));
+            PickAt(click.Position);
             AcceptEvent();
         }
+    }
+
+    private void TrackTouch(InputEventScreenTouch touch)
+    {
+        if (touch.Pressed && !touch.Canceled)
+        {
+            tapPossible = touches.Count == 0;
+            touchStart = touch.Position;
+            touches[touch.Index] = touch.Position;
+            return;
+        }
+        if (!touches.Remove(touch.Index)) return;
+        if (!touch.Canceled && tapPossible && touches.Count == 0 &&
+            touch.Position.DistanceSquaredTo(touchStart) <= TapSlop * TapSlop)
+            PickAt(touch.Position);
+        tapPossible = false;
+    }
+
+    private void MoveTouch(InputEventScreenDrag drag)
+    {
+        if (!touches.TryGetValue(drag.Index, out var previous)) return;
+        var current = drag.Position;
+        touches[drag.Index] = current;
+        if (touches.Count == 1)
+        {
+            if (tapPossible && current.DistanceSquaredTo(touchStart) <= TapSlop * TapSlop) return;
+            pan += current - (tapPossible ? touchStart : previous);
+            tapPossible = false;
+            QueueRedraw();
+            return;
+        }
+
+        using var pair = touches.GetEnumerator();
+        pair.MoveNext();
+        var first = pair.Current;
+        pair.MoveNext();
+        var second = pair.Current;
+        if (drag.Index != first.Key && drag.Index != second.Key) return;
+        var partner = drag.Index == first.Key ? second.Value : first.Value;
+        var before = previous.DistanceTo(partner);
+        var after = current.DistanceTo(partner);
+        var ratio = before >= 4 && after >= 4 ? after / before : 1;
+        ChangeZoom(ratio, (previous + partner) * .5f, (current + partner) * .5f);
+    }
+
+    private void PickAt(Vector2 position)
+    {
+        var p = (position - Origin) / ScaleOnMap;
+        Picked?.Invoke(new Vector3(p.X, 0, p.Y));
     }
 
     private void DrawOverview(CityMapOverview data)

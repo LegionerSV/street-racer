@@ -6,7 +6,7 @@ using Godot;
 public partial class StreetGame : Node3D
 {
     private enum Stage { Select, Loading, Driving, Pause, Failed, Result }
-    private static readonly string[] drivingActions = ["accelerate", "brake", "left", "right", "handbrake", "boost"];
+    private static readonly string[] drivingActions = ["accelerate", "brake", "left", "right", "handbrake", "boost", "touch_boost"];
     private Stage stage;
     private CityData? city;
     private CityStream? stream;
@@ -61,6 +61,7 @@ public partial class StreetGame : Node3D
             city = CityData.Read();
             city.TileCache = MapTileCache.OpenForGame(city.Center);
             map.City = city;
+            selectedPoint = null;
             LoadProfile();
             if (wetSunsetRequested)
             {
@@ -306,7 +307,11 @@ public partial class StreetGame : Node3D
     {
         if (input.IsActionPressed("pause", false) && focus)
         {
-            if (stage == Stage.Pause) Resume();
+            if (stage == Stage.Pause)
+            {
+                if (settingsOpen) ShowPauseMenu();
+                else Resume();
+            }
             else if (stage == Stage.Driving) OpenPause();
             else if (stage is Stage.Loading or Stage.Failed) ReturnToDistricts();
             GetViewport().SetInputAsHandled();
@@ -315,6 +320,11 @@ public partial class StreetGame : Node3D
         {
             if (stage == Stage.Driving) BeginNearbyRace();
             else if (stage == Stage.Result) CloseResult();
+            GetViewport().SetInputAsHandled();
+        }
+        if (stage == Stage.Pause && !settingsOpen && input.IsActionPressed("recover", false))
+        {
+            RecoverFromMenu();
             GetViewport().SetInputAsHandled();
         }
     }
