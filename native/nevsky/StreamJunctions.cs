@@ -103,15 +103,11 @@ internal static class StreamJunctions
         }
     }
 
-    internal static void AddOutside(MeshTriangles mesh, List<Vector3> face, Rect2 block, Crossing[] crossings)
+    internal static void AddOutside(MeshTriangles mesh, List<Vector3> face, Rect2 block, Crossing[] crossings,
+        StreamRoadside? roadside = null, long way = 0)
     {
         if (face.Count < 3) return;
-        if (crossings.Length == 0)
-        {
-            mesh.ClipPolygon(face, block);
-            return;
-        }
-        var bounds = face.Skip(1).Aggregate(new Rect2(Flat(face[0]), Vector2.Zero), (box, p) => box.Expand(Flat(p)));
+        var bounds = face.Skip(1).Aggregate(new Rect2(Flat(face[0]), Vector2.Zero), (box, p) => box.Expand(Flat(p))).Grow(.01f);
         List<List<Vector3>> polygons = [face];
         foreach (var crossing in crossings)
         {
@@ -120,6 +116,28 @@ internal static class StreamJunctions
             foreach (var polygon in polygons) Subtract(polygon, crossing, next);
             polygons = next;
             if (polygons.Count == 0) return;
+        }
+        if (roadside != null)
+        {
+            var center = bounds.GetCenter();
+            var low = face.Min(p => p.Y);
+            var high = face.Max(p => p.Y);
+            foreach (var road in roadside.Around(new Vector3(center.X, 0, center.Y), bounds.Size.Length() / 2))
+            {
+                if (road.Way == way || Math.Max(road.A.Y, road.B.Y) < low - .6f || Math.Min(road.A.Y, road.B.Y) > high + .6f) continue;
+                var mask = road.Footprint(.25f);
+                var extent = mask.Skip(1).Aggregate(new Rect2(Flat(mask[0]), Vector2.Zero), (box, p) => box.Expand(Flat(p)));
+                if (!bounds.Intersects(extent)) continue;
+                var next = new List<List<Vector3>>();
+                foreach (var polygon in polygons)
+                {
+                    var inside = StreamMeshClip.Keep(polygon, p => road.HeightOffset(p) + .6f, next);
+                    inside = StreamMeshClip.Keep(inside, p => .6f - road.HeightOffset(p), next);
+                    StreamMeshClip.Convex(inside, mask, next);
+                }
+                polygons = next;
+                if (polygons.Count == 0) return;
+            }
         }
         foreach (var polygon in polygons) mesh.ClipPolygon(polygon, block);
     }

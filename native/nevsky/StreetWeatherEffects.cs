@@ -4,7 +4,7 @@ using Godot;
 internal sealed partial class StreetWeatherEffects : Node3D
 {
     internal const uint RainOccluderLayer = 524288;
-    private const float CoverUpdateStep = 4;
+    private static readonly Vector3 CoverUpdateStep = new(12, 24, 12);
     private const float CoverWidth = 76;
     private struct Drop
     {
@@ -19,6 +19,8 @@ internal sealed partial class StreetWeatherEffects : Node3D
     private GpuParticlesCollisionHeightField3D? rainCover;
     private ShaderMaterial? rainMaterial;
     private int coverGeometryVersion = -1;
+    private int rainQuality = -1;
+    private float rainIntensity;
     private double rainTail;
     private MultiMesh? spray;
     private int next;
@@ -28,7 +30,7 @@ internal sealed partial class StreetWeatherEffects : Node3D
         if (rain == null || rainCover == null || !rain.Emitting && rainTail <= 0) return;
         var anchor = camera.GlobalPosition - camera.GlobalBasis.Z * 6;
         if (rain.Emitting) rain.GlobalPosition = anchor + Vector3.Up * 9;
-        var coverPosition = anchor.Snapped(Vector3.One * CoverUpdateStep) + Vector3.Up * 34;
+        var coverPosition = anchor.Snapped(CoverUpdateStep) + Vector3.Up * 34;
         var geometryVersion = stream?.RainGeometryVersion(coverPosition, CoverWidth / 2) ?? 0;
         if (rainCover.GlobalPosition != coverPosition)
             rainCover.GlobalPosition = coverPosition;
@@ -76,10 +78,19 @@ internal sealed partial class StreetWeatherEffects : Node3D
             };
             AddChild(rain);
         }
-        rain.AmountRatio = Mathf.Lerp(.32f, 1, intensity) * (quality switch { 0 => 1, 1 => .82f, 2 => .62f, _ => .4f });
-        rainMaterial!.SetShaderParameter("intensity", intensity);
-        rain.Emitting = true;
-        Follow(camera, stream);
+        if (rainQuality != quality || !Mathf.IsEqualApprox(rainIntensity, intensity))
+        {
+            rainQuality = quality;
+            rainIntensity = intensity;
+            rain.AmountRatio = Mathf.Lerp(.32f, 1, intensity) * (quality switch { 0 => 1, 1 => .82f, 2 => .62f, _ => .4f });
+            rainMaterial!.SetShaderParameter("intensity", intensity);
+        }
+        if (!rain.Emitting)
+        {
+            rainCover!.Show();
+            rain.Emitting = true;
+            Follow(camera, stream);
+        }
     }
 
     internal void Spray(float dt, PlayerCar car, int quality)
@@ -153,7 +164,11 @@ internal sealed partial class StreetWeatherEffects : Node3D
 
     public override void _Process(double delta)
     {
-        rainTail = Math.Max(0, rainTail - delta);
+        if (rainTail > 0)
+        {
+            rainTail = Math.Max(0, rainTail - delta);
+            if (rainTail <= 0 && rain?.Emitting == false) rainCover?.Hide();
+        }
         if (spray == null || spray.VisibleInstanceCount == 0 && !Array.Exists(drops, drop => drop.Life > 0)) return;
         var count = 0;
         var dt = (float)delta;

@@ -4,43 +4,67 @@ using Godot.Collections;
 internal sealed class StreamScene
 {
     internal StreamMaterials Finishes { get; } = new();
-    private readonly System.Collections.Generic.Dictionary<(MapSurface Surface, bool Colored), Material> materials = new();
+    private readonly System.Collections.Generic.Dictionary<(MapSurface Surface, bool Colored, bool PalaceRiver), Material> materials = new();
     private readonly System.Collections.Generic.Dictionary<(Color Color, bool VertexColors), ShaderMaterial> asphalt = new();
     private float wetness;
     private float rain;
     private ShaderMaterial? water;
+    private ShaderMaterial? palaceWater;
     private float waterDetail = 1;
     private Color waterSky = new(.41f, .56f, .60f);
     private float waterSkyEnergy = 1;
+
+    internal bool HasPalaceWater => palaceWater != null;
+
+    internal void SetRiverReflection(Texture2D? texture)
+    {
+        if (palaceWater == null) return;
+        if (texture != null) palaceWater.SetShaderParameter("river_reflection", texture);
+        palaceWater.SetShaderParameter("has_river_reflection", texture != null);
+    }
 
     internal void SetWaterQuality(int quality)
     {
         waterDetail = quality switch { 0 => 1, 1 => .82f, 2 => .59f, _ => .37f };
         water?.SetShaderParameter("detail", waterDetail);
+        palaceWater?.SetShaderParameter("detail", waterDetail);
     }
 
     internal void SetWaterLight(Color horizon, float energy)
     {
+        if (waterSky.IsEqualApprox(horizon) && Mathf.IsEqualApprox(waterSkyEnergy, energy)) return;
         waterSky = horizon;
         waterSkyEnergy = energy;
         water?.SetShaderParameter("reflected_sky", horizon);
         water?.SetShaderParameter("sky_energy", energy);
+        palaceWater?.SetShaderParameter("reflected_sky", horizon);
+        palaceWater?.SetShaderParameter("sky_energy", energy);
     }
 
-    private ShaderMaterial Water()
+    private ShaderMaterial Water(bool palaceRiver)
     {
-        if (water != null) return water;
-        water = new ShaderMaterial { Shader = GD.Load<Shader>("res://CityWater.gdshader") };
-        water.SetShaderParameter("detail", waterDetail);
-        water.SetShaderParameter("reflected_sky", waterSky);
-        water.SetShaderParameter("sky_energy", waterSkyEnergy);
-        return water;
+        var existing = palaceRiver ? palaceWater : water;
+        if (existing != null) return existing;
+        var material = new ShaderMaterial { Shader = GD.Load<Shader>(palaceRiver
+            ? "res://PalaceRiver.gdshader" : "res://CityWater.gdshader") };
+        material.SetShaderParameter("detail", waterDetail);
+        material.SetShaderParameter("reflected_sky", waterSky);
+        material.SetShaderParameter("sky_energy", waterSkyEnergy);
+        material.SetShaderParameter("rain", rain);
+        if (palaceRiver) palaceWater = material;
+        else water = material;
+        return material;
     }
 
     internal void SetRoadWetness(float value, float rainAmount)
     {
         if (Mathf.IsEqualApprox(wetness, value) && Mathf.IsEqualApprox(rain, rainAmount)) return;
         wetness = value;
+        if (!Mathf.IsEqualApprox(rain, rainAmount))
+        {
+            water?.SetShaderParameter("rain", rainAmount);
+            palaceWater?.SetShaderParameter("rain", rainAmount);
+        }
         rain = rainAmount;
         foreach (var material in asphalt.Values) SetAsphaltWeather(material);
     }
@@ -62,9 +86,29 @@ internal sealed class StreamScene
         return material;
     }
 
-    internal StaticBody3D? AddSurface(Node3D node, MapSurface surface, SurfaceData data)
+    private static ArrayMesh UploadSurface(SurfaceData data)
+    {
+        using var props = new Array();
+        props.Resize((int)Mesh.ArrayType.Max);
+        Set(Mesh.ArrayType.Vertex, data.Vertices);
+        Set(Mesh.ArrayType.Normal, data.Normals);
+        if (data.Colors != null) Set(Mesh.ArrayType.Color, data.Colors);
+        if (data.UV != null) Set(Mesh.ArrayType.TexUV, data.UV);
+        if (data.Indices != null) Set(Mesh.ArrayType.Index, data.Indices);
+        var mesh = new ArrayMesh();
+        mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, props);
+        return mesh;
+
+        void Set(Mesh.ArrayType type, Variant value)
+        {
+            using (value) props[(int)type] = value;
+        }
+    }
+
+    internal StaticBody3D? AddSurface(Node3D node, MapSurface surface, SurfaceData data, bool palaceRiver = false)
     {
         if (surface == MapSurface.TreeTrunks) return AddCollision(node, "TreeCollision", data, true);
+        if (surface == MapSurface.PalaceCollision) return AddCollision(node, "WinterPalaceCollision", data, true);
         var texture = StreamFacades.Texture(surface);
         var layer = surface switch
         {
@@ -76,6 +120,9 @@ internal sealed class StreamScene
             MapSurface.Buildings => ("buildings", new Color("#ada99b"), true),
             MapSurface.Water => ("water", new Color("#36697a"), false),
             MapSurface.Quay => ("quay", new Color("#757069"), true),
+            MapSurface.PalacePaving => ("palace-paving", Colors.White, true),
+            MapSurface.PalaceQuay => ("palace-quay", Colors.White, true),
+            MapSurface.PalaceSlabs => ("palace-slabs", Colors.White, true),
             MapSurface.Paved => ("paved", new Color("#858178"), true),
             MapSurface.Platform => ("platforms", new Color("#77736c"), true),
             MapSurface.Structures => ("structures", new Color("#a29b8b"), true),
@@ -98,20 +145,15 @@ internal sealed class StreamScene
             _ when texture != null => ("facade-" + texture, Colors.White, true),
             _ => ("rail", new Color("#51565a"), false)
         };
-        var props = new Array();
-        props.Resize((int)Mesh.ArrayType.Max);
-        props[(int)Mesh.ArrayType.Vertex] = data.Vertices;
-        props[(int)Mesh.ArrayType.Normal] = data.Normals;
-        if (data.Colors != null) props[(int)Mesh.ArrayType.Color] = data.Colors;
-        if (data.UV != null) props[(int)Mesh.ArrayType.TexUV] = data.UV;
-        var mesh = new ArrayMesh();
-        mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, props);
-        var surfaceKey = (surface, data.Colors != null);
+        var mesh = UploadSurface(data);
+        var surfaceKey = (surface, data.Colors != null, palaceRiver);
         if (!materials.TryGetValue(surfaceKey, out var mat))
         {
             var color = data.Colors == null ? layer.Item2 : Colors.White;
             if (surface is MapSurface.Road or MapSurface.Junction) mat = Asphalt(color, data.Colors != null);
-            else if (surface == MapSurface.Water) mat = Water();
+            else if (surface == MapSurface.Water) mat = Water(palaceRiver);
+            else if (surface is MapSurface.PalacePaving or MapSurface.PalaceQuay or MapSurface.PalaceSlabs)
+                mat = PalaceSurface(surface);
             else if (StreamMaterials.Finish(surface) is { } finish)
                 mat = Finishes.Surface(finish, color, data.Colors != null, surface == MapSurface.Quay);
             else
@@ -140,17 +182,30 @@ internal sealed class StreamScene
             MapSurface.MonumentStone or MapSurface.MonumentPlaster or MapSurface.MonumentBronze;
         var visual = new MeshInstance3D
         {
-            Name = layer.Item1, Mesh = mesh, MaterialOverride = mat,
-            Layers = layer.Item3 ? 1u | StreetWeatherEffects.RainOccluderLayer : 1u,
+            Name = palaceRiver ? "palace-river" : layer.Item1, Mesh = mesh, MaterialOverride = mat,
+            Layers = (layer.Item3 ? 1u | StreetWeatherEffects.RainOccluderLayer : 1u) |
+                (surface == MapSurface.PalaceQuay ? PalaceSite.ReflectionLayer : 0),
             CastShadow = texture != null || detailedStructure || surface is MapSurface.Buildings or MapSurface.Structures or MapSurface.Wagons or
-                MapSurface.Vessels or MapSurface.FacadeTrim or MapSurface.FacadeWindowTrim or MapSurface.FacadeArchitecture or MapSurface.Quay
+                MapSurface.Vessels or MapSurface.FacadeTrim or MapSurface.FacadeWindowTrim or MapSurface.FacadeArchitecture or
+                MapSurface.Quay or MapSurface.PalaceQuay
                 ? GeometryInstance3D.ShadowCastingSetting.On : GeometryInstance3D.ShadowCastingSetting.Off
         };
         node.AddChild(visual);
         if (!layer.Item3) return null;
         return AddCollision(visual, "Collision", data,
             texture != null || detailedStructure || surface is MapSurface.Buildings or MapSurface.Structures or MapSurface.Platform or MapSurface.Wagons or
-                MapSurface.Vessels or MapSurface.Quay);
+                MapSurface.Vessels or MapSurface.Quay or MapSurface.PalaceQuay);
+    }
+
+    private static ShaderMaterial PalaceSurface(MapSurface surface)
+    {
+        var material = new ShaderMaterial { Shader = GD.Load<Shader>("res://PalaceSurface.gdshader") };
+        material.SetShaderParameter("finish", surface == MapSurface.PalacePaving ? 0 : surface == MapSurface.PalaceQuay ? 1 : 2);
+        if (surface == MapSurface.PalacePaving)
+            foreach (var channel in new[] { "albedo", "normal", "roughness" })
+                material.SetShaderParameter($"paving_{channel}",
+                    GD.Load<Texture2D>($"res://assets/landmarks/palace-surface/paving-{channel}.jpg"));
+        return material;
     }
 
     private static StaticBody3D AddCollision(Node3D root, string name, SurfaceData data, bool doubleSided)

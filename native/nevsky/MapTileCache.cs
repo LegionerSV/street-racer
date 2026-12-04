@@ -22,7 +22,7 @@ internal readonly record struct TileId(int X, int Y)
 }
 
 internal sealed record MapPoint(long Id, Vector3 Position, string? Natural, string? Highway, string? Height = null,
-    string? SignalDirection = null, bool RailStation = false);
+    string? SignalDirection = null, bool RailStation = false, StreamTreeSpecies TreeSpecies = StreamTreeSpecies.Unknown);
 
 internal sealed record MapWay(long Id, long[] Nodes, Dictionary<string, string> Tags)
 {
@@ -57,6 +57,8 @@ internal sealed class MapTile
 internal sealed class MapTileCache : IDisposable
 {
     internal const string FileName = "SaintPetersburg.srtmap";
+    // The Android exporter stores .pck assets without ZIP compression.
+    private const string PackedMapPath = "res://assets/maps/" + FileName + ".pck";
     private const string Suffix = ".tile.json.br";
     private const double MetersPerDegree = 111320;
     private readonly ZipArchive file;
@@ -69,13 +71,26 @@ internal sealed class MapTileCache : IDisposable
     internal int Count => index.Count;
     internal Rect2 Bounds { get; }
     internal StreamElevation? Terrain { get; }
+    internal CityHydrography Hydrography { get; }
     private float? datum;
 
     internal static MapTileCache OpenForGame(CityCenter center)
     {
         const string prefix = "--map-cache=";
         var option = OS.GetCmdlineUserArgs().FirstOrDefault(arg => arg.StartsWith(prefix, StringComparison.Ordinal));
-        var path = option == null ? Path.Combine(Path.GetDirectoryName(OS.GetExecutablePath())!, FileName) : option[prefix.Length..];
+        var path = option == null
+            ? OS.HasFeature("android") ? PackedMapPath : Path.Combine(Path.GetDirectoryName(OS.GetExecutablePath())!, FileName)
+            : option[prefix.Length..];
+        if (path.StartsWith("res://", StringComparison.Ordinal))
+        {
+            if (!Godot.FileAccess.FileExists(path))
+                throw new FileNotFoundException($"В сборке отсутствует карта Петербурга ({FileName}).");
+            try { return new MapTileCache(new PackedMapStream(path), center); }
+            catch (InvalidDataException error)
+            {
+                throw new InvalidDataException($"В сборке повреждена карта Петербурга ({FileName}).", error);
+            }
+        }
         if (option == null && !File.Exists(path) && OS.HasFeature("editor"))
             path = ProjectSettings.GlobalizePath($"res://../../work/{FileName}");
         if (!File.Exists(path))
@@ -98,11 +113,14 @@ internal sealed class MapTileCache : IDisposable
         }
     }
 
-    internal MapTileCache(string path, CityCenter center)
+    internal MapTileCache(string path, CityCenter center) : this(File.OpenRead(path), center) { }
+
+    private MapTileCache(Stream storage, CityCenter center)
     {
         origin = center;
         metersPerLongitude = MetersPerDegree * Math.Cos(center.Lat * Math.PI / 180);
-        file = ZipFile.OpenRead(path);
+        try { file = new ZipArchive(storage, ZipArchiveMode.Read); }
+        catch { storage.Dispose(); throw; }
         try
         {
             using var version = new StreamReader((file.GetEntry("version") ??
@@ -126,8 +144,67 @@ internal sealed class MapTileCache : IDisposable
             var b = Local(se.Lat, se.Lon);
             Bounds = new Rect2(a.X, a.Z, b.X - a.X, b.Z - a.Z);
             Terrain = StreamElevation.Read();
+            Hydrography = CityHydrography.Read(Local);
         }
         catch { file.Dispose(); throw; }
+    }
+
+    private sealed class PackedMapStream(string path) : Stream
+    {
+        private readonly Godot.FileAccess source = Godot.FileAccess.Open(path, Godot.FileAccess.ModeFlags.Read)
+            ?? throw new IOException($"Не удалось открыть встроенную карту Петербурга ({Godot.FileAccess.GetOpenError()}).");
+
+        public override bool CanRead => true;
+        public override bool CanSeek => true;
+        public override bool CanWrite => false;
+        public override long Length => (long)source.GetLength();
+        public override long Position
+        {
+            get => (long)source.GetPosition();
+            set
+            {
+                if (value < 0 || value > Length) throw new IOException("Смещение выходит за пределы встроенной карты.");
+                source.Seek((ulong)value);
+            }
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            ValidateBufferArguments(buffer, offset, count);
+            return Read(buffer.AsSpan(offset, count));
+        }
+
+        public override int Read(Span<byte> buffer)
+        {
+            var count = Math.Min(Math.Min(buffer.Length, 262144), Length - Position);
+            if (count == 0) return 0;
+            var bytes = source.GetBuffer(count);
+            if (bytes.LongLength != count) throw new IOException("Не удалось прочитать встроенную карту.");
+            bytes.AsSpan().CopyTo(buffer);
+            return bytes.Length;
+        }
+
+        public override long Seek(long offset, SeekOrigin origin)
+        {
+            Position = checked(offset + (origin switch
+            {
+                SeekOrigin.Begin => 0,
+                SeekOrigin.Current => Position,
+                SeekOrigin.End => Length,
+                _ => throw new ArgumentOutOfRangeException(nameof(origin))
+            }));
+            return Position;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) source.Dispose();
+            base.Dispose(disposing);
+        }
+
+        public override void Flush() { }
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     internal Vector3 Local(double lat, double lon) =>
@@ -190,11 +267,13 @@ internal sealed class MapTileCache : IDisposable
                 var tags = element.TryGetProperty("tags", out var properties) ? properties : default;
                 if (type == "node")
                 {
+                    var natural = Text(tags, "natural");
                     points[elementId] = new MapPoint(elementId,
                         Local(element.GetProperty("lat").GetDouble(), element.GetProperty("lon").GetDouble()),
-                        Text(tags, "natural"), Text(tags, "highway"), Text(tags, "height"), Text(tags, "traffic_signals:direction"),
+                        natural, Text(tags, "highway"), Text(tags, "height"), Text(tags, "traffic_signals:direction"),
                         Text(tags, "railway") == "station" && Text(tags, "subway") != "yes" &&
-                        Text(tags, "station") is not ("subway" or "light_rail" or "tram" or "monorail"));
+                        Text(tags, "station") is not ("subway" or "light_rail" or "tram" or "monorail"),
+                        natural == "tree" ? StreamTrees.KnownSpecies(Text(tags, "species"), Text(tags, "genus")) : StreamTreeSpecies.Unknown);
                 }
                 if (type == "way" && element.TryGetProperty("nodes", out var nodes))
                 {

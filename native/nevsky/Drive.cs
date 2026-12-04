@@ -37,6 +37,14 @@ public partial class Drive : Node3D
         speed = GetNode<Label>("HUD/Speed");
         status = GetNode<Label>("HUD/Status");
         var args = OS.GetCmdlineUserArgs();
+        if (args.Any(arg => arg.StartsWith("--palace-drive-check=", StringComparison.Ordinal)))
+        {
+            speed.Hide();
+            status.Hide();
+            SetPhysicsProcess(false);
+            AddChild(new PalaceDriveCheck());
+            return;
+        }
         if (args.Any(arg => arg.StartsWith("--facade-comparison=", StringComparison.Ordinal)))
         {
             speed.Hide();

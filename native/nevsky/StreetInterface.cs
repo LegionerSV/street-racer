@@ -429,7 +429,7 @@ public partial class StreetGame
         if (seconds >= mapAt)
         {
             mapAt = seconds + .065f;
-            mini.QueueRedraw();
+            mini.RefreshMini();
         }
         UpdateRaceHud();
         if (seconds - saveAt > 10) { saveAt = seconds; SaveProfile(); }

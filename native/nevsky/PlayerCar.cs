@@ -155,15 +155,17 @@ public partial class PlayerCar : RigidBody3D
         float desiredYaw = -Mathf.Tan(angle) * speed / 2.75f;
         if (StreetMode)
         {
-            var safeAngle = Mathf.Atan((speed > 0 && !handbrake ? 14 : 8.5f) * grip * 2.75f / Mathf.Max(16, speed * speed));
-            angle = steering * Mathf.Min(.58f, handbrake ? Mathf.Max(safeAngle, .22f) : safeAngle);
+            var forwardTurn = speed > 0 && !handbrake;
+            var maxAngle = forwardTurn ? .61f : .58f;
+            var safeAngle = Mathf.Atan((forwardTurn ? 14.6f : 8.5f) * grip * 2.75f / Mathf.Max(16, speed * speed));
+            angle = steering * Mathf.Min(maxAngle, handbrake ? Mathf.Max(safeAngle, .22f) : safeAngle);
             desiredYaw = -Mathf.Tan(angle) * speed / 2.75f;
             if (handbrake) desiredYaw = -steering * speed / (11 + Math.Abs(speed) * .4f) * 1.5f;
             else if (speed > 3)
             {
                 var tyreCompensation = -desiredYaw * Mass / 2.75f *
                     (1.4f / (2 * FrontTyreStiffness) - 1.35f / (2 * RearTyreStiffness));
-                angle = Mathf.Clamp(angle + tyreCompensation, -.58f, .58f);
+                angle = Mathf.Clamp(angle + tyreCompensation, -maxAngle, maxAngle);
             }
             if (AngularVelocity.LengthSquared() > 20.25f) AngularVelocity = AngularVelocity.Normalized() * 4.5f;
         }

@@ -48,7 +48,6 @@ public partial class StreetGame
     private StreetWeatherEffects? weatherEffects;
     private Color baseFog = new(.78f, .84f, .85f);
     private const float BaseSun = 1.15f;
-    private CanvasLayer? touchLayer;
     private DirectionalLight3D Sun => View.GetNode<DirectionalLight3D>("Sun");
     private Godot.Environment Sky => View.GetNode<WorldEnvironment>("Day").Environment;
 
@@ -142,8 +141,7 @@ public partial class StreetGame
         }
         var playerHeading = -car.Basis.Z;
         var playerMotion = new TrafficMotion(p, playerHeading, car.LinearVelocity.Length());
-        var motion = traffic.ToDictionary(t => t.Id,
-            t => new TrafficMotion(t.Vehicle.Visible ? t.Vehicle.Position : t.Point, t.Forward, t.Speed));
+        var motion = traffic.ToDictionary(t => t.Id, t => t.Vehicle.Motion(t.Point, t.Forward, t.Speed));
         var bins = new Dictionary<Vector2I, List<KeyValuePair<int, TrafficMotion>>>();
         foreach (var item in motion)
         {
@@ -480,19 +478,22 @@ public partial class StreetGame
         var fog = baseFog.Lerp(new Color(.16f, .23f, .34f), (1 - daylight) * .70f + conditions.Clouds * .20f);
         Sky.FogLightColor = fog.Lerp(new Color("#b7a9a5"), sunset);
         Sky.FogDensity = Mathf.Lerp(.00055f + conditions.Rain * .0031f, .00072f, sunset);
-        AdjustCityLight(sunset, wetness);
+        AdjustCityLight(sunset, wetness, daylight, conditions.Clouds);
         if (Sky.Sky.SkyMaterial is ProceduralSkyMaterial skyMaterial)
         {
             var skyTop = new Color(.03f, .05f, .13f).Lerp(new Color(.31f, .57f, .79f), daylight * (1 - conditions.Clouds * .7f));
-            skyMaterial.SkyTopColor = skyTop.Lerp(new Color("#536e9d"), sunset);
-            skyMaterial.SkyHorizonColor = fog.Lerp(new Color("#f0a877"), sunset);
-            skyMaterial.GroundHorizonColor = fog.Lerp(new Color("#d6a686"), sunset);
-            stream?.SetWaterLight(skyMaterial.SkyHorizonColor, .08f + .72f * daylight);
+            var top = skyTop.Lerp(new Color("#536e9d"), sunset);
+            var horizon = fog.Lerp(new Color("#f0a877"), sunset);
+            var ground = fog.Lerp(new Color("#d6a686"), sunset);
+            if (!skyMaterial.SkyTopColor.IsEqualApprox(top)) skyMaterial.SkyTopColor = top;
+            if (!skyMaterial.SkyHorizonColor.IsEqualApprox(horizon)) skyMaterial.SkyHorizonColor = horizon;
+            if (!skyMaterial.GroundHorizonColor.IsEqualApprox(ground)) skyMaterial.GroundHorizonColor = ground;
+            stream?.SetWaterLight(horizon, .08f + .72f * daylight);
         }
         weatherEffects?.SetRain(conditions.Rain, quality, View.GetNode<Camera3D>("Chase"), stream);
     }
 
-    private void AdjustCityLight(float strength, float wetness)
+    private void AdjustCityLight(float strength, float wetness, float daylight, float clouds)
     {
         var localWater = quality == 0 && stream?.HasNearbyWater(car!.Position) == true;
         var useReflections = visualDisplay && forwardPlus && quality < 2 && (wetness > .07f || localWater);
@@ -502,6 +503,7 @@ public partial class StreetGame
         Sky.AmbientLightColor = new Color(.87f, .92f, 1).Lerp(new Color("#bacce7"), strength);
         Sky.AmbientLightSkyContribution = Mathf.Lerp(.24f, .62f, strength);
         Sky.FogSkyAffect = Mathf.Lerp(.72f, .12f, strength);
+        PalaceSite.Light(Sun, Sky, stream?.PalaceLook?.Influence(car!.Position) ?? 0, daylight, clouds, strength, quality);
     }
 
     private void MuteAudio(bool mute)
@@ -531,28 +533,4 @@ public partial class StreetGame
         }
     }
 
-    private void SetTouchVisible(bool visible)
-    {
-        if (touchLayer == null && visible)
-        {
-            touchLayer = new CanvasLayer { Layer = 4 };
-            AddChild(touchLayer);
-            var shortcuts = new (string Action, string Title, float X, float Y)[] {
-                ("left", "←", .08f, .77f), ("right", "→", .16f, .77f), ("brake", "↓", .85f, .77f),
-                ("accelerate", "↑", .93f, .77f), ("boost", "Нитро", .93f, .64f), ("handbrake", "Ручник", .85f, .64f)
-            };
-            foreach (var key in shortcuts)
-            {
-                var button = new TouchScreenButton { Action = key.Action, Shape = new RectangleShape2D { Size = new Vector2(64, 54) } };
-                touchLayer.AddChild(button);
-                button.Position = GetViewport().GetVisibleRect().Size * new Vector2(key.X, key.Y);
-                var label = LabelFor(key.Title, 17);
-                label.MouseFilter = Control.MouseFilterEnum.Ignore;
-                label.Position = new Vector2(-28, -20);
-                label.AddThemeStyleboxOverride("normal", Plate(new Color(.07f, .14f, .18f, .88f), 9));
-                button.AddChild(label);
-            }
-        }
-        if (touchLayer != null) touchLayer.Visible = visible;
-    }
 }

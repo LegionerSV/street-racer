@@ -78,11 +78,11 @@ public partial class StreamScenery : Node3D
             return;
         }
         if (!historic.IsReady(center) || !park.IsReady(outdoors) || !marina.IsReady(mooring) || ++settled < 15) return;
-        var centralTrees = Instances(historic, "TreeTrunks");
+        var centralTrees = CityTreeCheck.CountTreeInstances(historic);
         var centralFences = Obstacles(historic).Count(p => p.Prop.Fence == "embankment" && p.CollisionLayer == 1);
         Check(historic.IsGeneratedAt(center) && centralTrees > 0 && centralFences > 0,
             $"Летний сад: {centralTrees} стволов из тайлов, {centralFences} парапетов с физикой");
-        Check(park.IsGeneratedAt(outdoors) && Instances(park, "TreeCanopies") > Instances(park, "TreeTrunks") &&
+        Check(park.IsGeneratedAt(outdoors) && CityTreeCheck.CountTreeInstances(park) == parkTrees.Length && parkTrees.Length > 0 &&
             Obstacles(park).Any(p => p.Prop.Fence == "park" && p.CollisionLayer == 1),
             "Подгруженный квартал парка публикует кроны и физические ограды");
         Check(parkTrees.Any(t => Ray(t.Point + Vector3.Up * .9f, Vector3.Right) is Node { Name: var name } && name == "TreeCollision"),
@@ -159,8 +159,6 @@ public partial class StreamScenery : Node3D
             "Неполная геометрия без размеров судна пропускается");
     }
 
-    private static int Instances(Node root, string name) => root.FindChildren(name, "MultiMeshInstance3D", true, false)
-        .OfType<MultiMeshInstance3D>().Sum(item => item.Multimesh.InstanceCount);
     private static System.Collections.Generic.IEnumerable<CityObstacle> Obstacles(Node root) =>
         root.FindChildren("*", "StaticBody3D", true, false).OfType<CityObstacle>();
     private static Vector3 CellCenter(Vector2I key, int size) => new((key.X + .5f) * size, 0, -(key.Y + .5f) * size);

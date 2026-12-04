@@ -33,6 +33,9 @@ public partial class StreamCityDetailsCheck : Node3D
         Check(park.Surfaces.Values.Any(surface => surface.CollisionVertices is { Length: > 0 } hull &&
                 hull.Length < surface.Vertices.Length) && park.Surfaces.ContainsKey(MapSurface.FacadeGlass),
             "Московский проспект: окна рисуются отдельной геометрией");
+        Check(park.Surfaces.TryGetValue(MapSurface.FacadeWindowTrim, out var trim) &&
+            trim.Indices is { } indices && trim.Vertices.Length < indices.Length,
+            "Московский проспект: общие вершины окон используются повторно");
         var (bank, embankment) = Build(59.9160078, 30.4139238);
         bank.Surfaces.TryGetValue(MapSurface.Quay, out var wallAtWater);
         Check(wallAtWater?.Normals.All(n => Math.Abs(n.Y) < .001f) == true &&
@@ -99,6 +102,16 @@ public partial class StreamCityDetailsCheck : Node3D
 
         static bool Near(Vector3 a, Vector3 b, float radius) =>
             new Vector2(a.X - b.X, a.Z - b.Z).LengthSquared() < radius * radius;
+    }
+
+    private void CheckIndexedTrim(SurfaceData original, SurfaceData indexed)
+    {
+        Check(indexed.Indices is { } indices && indices.Length == original.Vertices.Length &&
+            indexed.Vertices.Length < original.Vertices.Length &&
+            indices.Select((index, source) => indexed.Vertices[index] == original.Vertices[source] &&
+                indexed.Normals[index] == original.Normals[source] && indexed.Colors?[index] == original.Colors?[source] &&
+                indexed.UV?[index] == original.UV?[source]).All(matches => matches),
+            "Общие вершины сохраняют порядок треугольников, нормали, цвета и координаты текстур");
     }
 
     private void CheckLandmarkColour()
@@ -354,6 +367,13 @@ public partial class StreamCityDetailsCheck : Node3D
         Check(painted && wall.Count > 6 && trim.Count > 0 && ornaments.Count == 0 && glass.Count == 24 &&
             glass.Finish().Vertices.All(p => Mathf.IsEqualApprox(p.Z, .2f)) && wall.Finish().Vertices.All(p => p.Z == 0),
             "Два этажа с двумя секциями: стекло на 20 см глубже стены без архитектурного декора");
+        var indexedTrim = new MeshTriangles(indexQuads: true);
+        StreamFacadeWindows.TryAdd(area, a, b, 0, 6.2f, 3.1f, Colors.White, false,
+            new MeshTriangles(), indexedTrim, new MeshTriangles(), new MeshTriangles());
+        var folded = new Vector3(1, 1, 1);
+        trim.Quad(Vector3.Zero, Vector3.Right, folded, Vector3.Back, true);
+        indexedTrim.Quad(Vector3.Zero, Vector3.Right, folded, Vector3.Back, true);
+        CheckIndexedTrim(trim.Finish(), indexedTrim.Finish());
         painted = StreamFacadeWindows.TryAdd(area, a, b, 0, 6.2f, 3.1f, Colors.White, true, wall, trim, glass, ornaments);
         Check(painted && ornaments.Count > 0 && ornaments.Finish().Vertices.Any(p => p.Z < -.2f),
             "Явный классический стиль даёт выступающие наличники и межэтажные пояса");

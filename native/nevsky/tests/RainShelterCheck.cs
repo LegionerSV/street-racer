@@ -37,10 +37,15 @@ public partial class RainShelterCheck : Node3D
         var covered = await ReadRain();
         var collision = weather.GetNode<Node3D>("RainCover");
         var originalPosition = collision.GlobalPosition;
-        weather.SetRain(0, 0, camera);
+        camera.Position += Vector3.Right * 4;
+        weather.Follow(camera);
+        var noSmallRefresh = collision.GlobalPosition == originalPosition;
         camera.Position += Vector3.Right * 4;
         weather.Follow(camera);
         var coverFollowed = collision.GlobalPosition.X > originalPosition.X;
+        camera.Position -= Vector3.Right * 4;
+        weather.SetRain(0, 0, camera);
+        weather.Follow(camera);
         var tail = await ReadRain(3);
         await ToSignal(GetTree().CreateTimer(.75), Timer.SignalName.Timeout);
         var dry = await ReadRain();
@@ -49,9 +54,10 @@ public partial class RainShelterCheck : Node3D
         await ToSignal(GetTree().CreateTimer(.9), Timer.SignalName.Timeout);
         var open = await ReadRain();
         var afterExit = open.Near + open.Far;
-        var pass = covered.Near <= 4 && covered.Far >= 12 && coverFollowed && tail.Near <= 4 && tail.Far >= 12 &&
+        var pass = covered.Near <= 4 && covered.Far >= 12 && noSmallRefresh && coverFollowed && tail.Near <= 4 && tail.Far >= 12 &&
             dry.Near + dry.Far <= 4 && afterExit >= 50;
-        GD.Print($"{(pass ? "PASS" : "FAIL")}: под крышей {covered.Near}, за выездом {covered.Far}, после остановки {tail.Near}/{tail.Far}, в сухую погоду {dry.Near + dry.Far}, после выезда {afterExit}");
+        GD.Print($"{(pass ? "PASS" : "FAIL")}: под крышей {covered.Near}, за выездом {covered.Far}, после остановки {tail.Near}/{tail.Far}, " +
+            $"в сухую погоду {dry.Near + dry.Far}, после выезда {afterExit}, малый сдвиг {noSmallRefresh}, смена области {coverFollowed}");
         GetTree().Quit(pass ? 0 : 1);
     }
 

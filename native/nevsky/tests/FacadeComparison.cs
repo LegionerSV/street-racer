@@ -212,7 +212,7 @@ public partial class FacadeComparison : Node
     {
         var facades = geometry.Surfaces.Where(pair => StreamFacades.Texture(pair.Key) != null || pair.Key is
             MapSurface.FacadeTrim or MapSurface.FacadeWindowTrim or MapSurface.FacadeGlass or MapSurface.FacadeArchitecture).ToArray();
-        return new BuildInfo(time, facades.Sum(pair => pair.Value.Vertices.Length) / 3,
+        return new BuildInfo(time, facades.Sum(pair => pair.Value.Indices?.Length ?? pair.Value.Vertices.Length) / 3,
             facades.Where(pair => StreamFacades.Texture(pair.Key) != null)
                 .Sum(pair => (pair.Value.CollisionVertices ?? pair.Value.Vertices).Length) / 3,
             geometry.Surfaces.GetValueOrDefault(MapSurface.FacadeGlass)?.Vertices.Length / 3 ?? 0,

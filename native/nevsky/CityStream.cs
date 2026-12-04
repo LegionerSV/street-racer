@@ -20,6 +20,10 @@ internal partial class CityStream : Node3D
         internal Rect2? WaterBounds { get; set; }
         internal StreamWaterSurface? Water { get; set; }
         internal int RainGeometryVersion { get; set; }
+        internal Node3D? TreeVisuals { get; set; }
+        internal StreamTree[]? PendingTrees { get; set; }
+        internal int TreeVersion { get; set; }
+        internal int DetailedTrees { get; set; }
     }
 
     private sealed record BuiltBlock(Vector2I Key, StreamGeometry Geometry, StreamWaterSurface? Water, double BuildMs);
@@ -31,6 +35,7 @@ internal partial class CityStream : Node3D
         internal List<StaticBody3D> Bodies { get; } = [];
         internal double Milliseconds;
         internal double MaxSliceMs;
+        internal string? MaxSlicePart;
     }
 
     private readonly CityData city;
@@ -38,6 +43,10 @@ internal partial class CityStream : Node3D
     private readonly CityDecoration decoration;
     private readonly StreamScene scene = new();
     private readonly StreetMapBuilder builder;
+    private readonly PalaceArt? palaceArt;
+    private readonly CityTreeArt? treeArt;
+    private PalaceWaterReflection? palaceReflection;
+    internal PalaceSite? PalaceLook { get; }
     private readonly CancellationTokenSource cancellation = new();
     private readonly StreamReport report;
     private Task<BuiltBlock>? preparing;
@@ -55,14 +64,18 @@ internal partial class CityStream : Node3D
     internal int SolidCount => active.Values.Count(HasSolid);
     internal int ReleasedCount { get; private set; }
     internal int GeneratedCount { get; private set; }
+    internal int DetailedTrees { get; private set; }
     internal bool IsGeneratedAt(Vector3 p) => IsReady(p);
 
-    internal CityStream(CityData city)
+    internal CityStream(CityData city, bool withPalaceArt = true, bool withPalaceLook = true, bool withTreeArt = true)
     {
         this.city = city;
         size = city.Size;
         var cache = city.TileCache ?? throw new InvalidOperationException("Кэш карты Петербурга не открыт.");
         builder = new StreetMapBuilder(cache, city);
+        PalaceLook = withPalaceLook ? new PalaceSite(city) : null;
+        palaceArt = withPalaceArt && DisplayServer.GetName() != "headless" ? new PalaceArt(city, withPalaceLook) : null;
+        treeArt = withTreeArt && DisplayServer.GetName() != "headless" ? new CityTreeArt() : null;
         decoration = new CityDecoration(scene.Finishes);
         report = new StreamReport(cache.Count);
     }
@@ -71,6 +84,7 @@ internal partial class CityStream : Node3D
     internal void SetMaterialQuality(int quality) => scene.Finishes.SetQuality(quality);
     internal void SetWaterQuality(int quality) => scene.SetWaterQuality(quality);
     internal void SetWaterLight(Color horizon, float energy) => scene.SetWaterLight(horizon, energy);
+    internal bool ReflectionEnabled { get; set; } = true;
     internal bool HasNearbyWater(Vector3 point)
     {
         var planar = new Vector2(point.X, point.Z);
@@ -103,6 +117,13 @@ internal partial class CityStream : Node3D
         preparing = null;
         report.Dispose();
         cancellation.Dispose();
+    }
+
+    public override void _Ready()
+    {
+        if (palaceArt == null || PalaceLook is not { } site) return;
+        palaceReflection = new PalaceWaterReflection(this, scene, site, city.TileCache!);
+        AddChild(palaceReflection);
     }
 
     internal void Frame(bool driving)
@@ -209,6 +230,8 @@ internal partial class CityStream : Node3D
     internal void UpdateAround(Vector3 position, Vector3 lookAhead)
     {
         if (ErrorMessage != null) return;
+        palaceArt?.Update(this, position);
+        treeArt?.Update();
         var here = Cell(position);
         var ahead = Cell(lookAhead);
         var candidates = new HashSet<Vector2I>();
@@ -230,6 +253,7 @@ internal partial class CityStream : Node3D
             city.RemoveGenerated(key);
             ReleasedCount++;
         }
+        RefreshTrees();
         var frame = Engine.GetPhysicsFrames();
         foreach (var b in active.Values)
         {
@@ -281,13 +305,14 @@ internal partial class CityStream : Node3D
         {
             foreach (var key in wanted)
             {
-                if (active.ContainsKey(key)) continue;
+                if (active.ContainsKey(key) || palaceArt?.AwaitingBlock(key, size) == true) continue;
                 preparingKey = key;
                 var token = cancellation.Token;
+                var replacePalace = palaceArt?.HasPalace == true;
                 preparing = Task.Run(() =>
                 {
                     var start = Stopwatch.GetTimestamp();
-                    var data = builder.Build(key, token);
+                    var data = builder.Build(key, token, replacePalace: replacePalace, withPalaceLook: PalaceLook != null);
                     var water = data.Surfaces.TryGetValue(MapSurface.Water, out var surface)
                         ? new StreamWaterSurface(surface.Vertices) : null;
                     return new BuiltBlock(key, data, water, Stopwatch.GetElapsedTime(start).TotalMilliseconds);
@@ -319,20 +344,23 @@ internal partial class CityStream : Node3D
                 foreach (var vertex in geometry.Vertices) bounds = bounds.Expand(new Vector2(vertex.X, vertex.Z));
                 part.Block.WaterBounds = bounds;
             }
-            if (scene.AddSurface(node, surface, geometry) is { } body)
+            var key = part.Source.Key;
+            var center = new Vector2((key.X + .5f) * size, -(key.Y + .5f) * size);
+            var palaceRiver = surface == MapSurface.Water && PalaceLook?.IsRiverBlock(center) == true;
+            if (scene.AddSurface(node, surface, geometry, palaceRiver) is { } body)
             {
                 part.Bodies.Add(body);
                 if (surface != MapSurface.TreeTrunks) part.Block.RainGeometryVersion = ++rainGeometryVersion;
             }
-            RecordSlice();
+            RecordSlice(surface);
             return;
         }
-        decoration.PopulateTrees(node, data.Trees);
+        if (data.PalaceFloor is { } floor) palaceArt?.Place(this, floor);
+        PopulateTrees(part.Block, data.Trees);
         if (data.Props.Length > 0)
         {
-            decoration.Populate(node, data.Props);
+            decoration.Populate(node, data.Props, collisionLayer: 0);
             part.Block.Props = node.GetChildren().OfType<CityObstacle>().ToArray();
-            foreach (var prop in part.Block.Props) prop.CollisionLayer = 0;
         }
         city.AddGenerated(part.Source.Key, data);
         part.Block.Bodies = part.Bodies.ToArray();
@@ -342,16 +370,54 @@ internal partial class CityStream : Node3D
         RecordSlice();
         GeneratedCount++;
         report?.Record("built", new { x = part.Source.Key.X, z = part.Source.Key.Y, buildMs = part.Source.BuildMs,
-            installMs = part.Milliseconds, maxInstallSliceMs = part.MaxSliceMs,
-            vertices = data.Surfaces.Values.Sum(s => s.Vertices.Length), roads = data.Roads.Length });
+            installMs = part.Milliseconds, maxInstallSliceMs = part.MaxSliceMs, maxInstallPart = part.MaxSlicePart,
+            vertices = data.Surfaces.Values.Sum(g => g.Vertices.Length), roads = data.Roads.Length });
         installation = null;
 
-        void RecordSlice()
+        void RecordSlice(MapSurface? surface = null)
         {
             var elapsed = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             part.Milliseconds += elapsed;
-            part.MaxSliceMs = Math.Max(part.MaxSliceMs, elapsed);
+            if (elapsed <= part.MaxSliceMs) return;
+            part.MaxSliceMs = elapsed;
+            part.MaxSlicePart = surface?.ToString() ?? "scenery";
         }
+    }
+
+    private void RefreshTrees()
+    {
+        if (treeArt == null) return;
+        foreach (var block in active.Values)
+        {
+            if (block.PendingTrees is not { } trees) continue;
+            if (block.TreeVersion != treeArt.Version)
+            {
+                PopulateTrees(block, trees);
+                break;
+            }
+            if (!treeArt.Pending) block.PendingTrees = null;
+        }
+    }
+
+    private void PopulateTrees(Block block, StreamTree[] trees)
+    {
+        if (trees.Length == 0) return;
+        var visuals = new Node3D { Name = "Trees" };
+        var fallback = treeArt?.Populate(visuals, trees, PalaceLook != null) ?? trees;
+        decoration.PopulateTrees(visuals, fallback);
+        var node = block.Scene!;
+        if (block.TreeVisuals is { } previous)
+        {
+            node.RemoveChild(previous);
+            previous.QueueFree();
+        }
+        node.AddChild(visuals);
+        block.TreeVisuals = visuals;
+        var detailed = trees.Length - fallback.Length;
+        DetailedTrees += detailed - block.DetailedTrees;
+        block.DetailedTrees = detailed;
+        block.TreeVersion = treeArt?.Version ?? 0;
+        block.PendingTrees = fallback.Length > 0 && treeArt?.Pending == true ? trees : null;
     }
 
     private static bool InRadius(Vector2I key, Vector2I center, int radius) =>

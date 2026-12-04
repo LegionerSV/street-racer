@@ -10,10 +10,92 @@ internal sealed class StreamRoadside
     internal List<Road> Roads { get; } = [];
 
     internal readonly record struct Road(Vector3 A, Vector3 B, float HalfWidth, long Way, bool Bridge, bool Tunnel,
-        bool WalkLeft, bool WalkRight, bool OpenCut = false)
+        bool WalkLeft, bool WalkRight, bool OpenCut = false, Vector3 LeftA = default, Vector3 LeftB = default)
     {
         internal Vector2 Line => Flat(B - A);
         internal Vector3 Nearest(Vector3 point) => A.Lerp(B, Mathf.Clamp(Flat(point - A).Dot(Line) / Line.LengthSquared(), 0, 1));
+        internal float HeightOffset(Vector3 point) => point.Y - Mathf.Lerp(A.Y, B.Y, Flat(point - A).Dot(Line) / Line.LengthSquared());
+        internal Vector3[] Footprint(float margin)
+        {
+            var a = LeftA + LeftA.Normalized() * margin;
+            var b = LeftB + LeftB.Normalized() * margin;
+            return [A - a, A + a, B + b, B - b];
+        }
+    }
+
+    internal readonly record struct Join(long Other, int Side, Vector3 NearA, Vector3 NearB, Vector3 FarA, Vector3 FarB, bool HasGap);
+
+    internal static (bool Left, bool Right) Sidewalks(MapWay way)
+    {
+        var sidewalk = way.Tag("sidewalk");
+        var left = sidewalk is "yes" or "both" or "left";
+        var right = sidewalk is "yes" or "both" or "right";
+        var both = way.Tag("sidewalk:both");
+        if (both.Length != 0) left = right = Walkable(both);
+        var leftTag = way.Tag("sidewalk:left");
+        var rightTag = way.Tag("sidewalk:right");
+        if (leftTag.Length != 0) left = Walkable(leftTag);
+        if (rightTag.Length != 0) right = Walkable(rightTag);
+        var embankment = way.Tag("name").Contains("набережн", StringComparison.OrdinalIgnoreCase);
+        return (left || embankment, right || embankment);
+
+        static bool Walkable(string value) => value is not ("no" or "none" or "separate");
+    }
+
+    internal Join? JoinCarriageways(Road road, IReadOnlyDictionary<long, MapWay> ways)
+    {
+        var way = ways[road.Way];
+        var name = way.Tag("name");
+        var category = way.Tag("highway");
+        var direction = Direction(way);
+        if (road.Bridge || road.Tunnel || direction == 0 || name.Length == 0 ||
+            category.EndsWith("_link", StringComparison.Ordinal) || way.Tag("tunnel") == "building_passage") return null;
+        var along = road.Line.Normalized() * direction;
+        var normal = new Vector2(along.Y, -along.X);
+        var nearest = float.PositiveInfinity;
+        Join? result = null;
+        foreach (var group in Around(road.A.Lerp(road.B, .5f), road.Line.Length() / 2 + road.HalfWidth + 22)
+            .Where(other => other.Way != road.Way && !other.Bridge && !other.Tunnel).GroupBy(other => other.Way))
+        {
+            var otherWay = ways[group.Key];
+            var opposite = Direction(otherWay);
+            if (opposite == 0 || otherWay.Tag("name") != name || otherWay.Tag("highway") != category ||
+                Layer(otherWay) != Layer(way) || otherWay.Tag("tunnel") == "building_passage") continue;
+            var a = Across(road.A);
+            var b = Across(road.B);
+            if (a == null || b == null) continue;
+            var gap = Math.Max(a.Value.Gap, b.Value.Gap);
+            if (gap >= nearest) continue;
+            nearest = gap;
+            result = new Join(group.Key, direction, road.A + road.LeftA * direction, road.B + road.LeftB * direction,
+                a.Value.Edge, b.Value.Edge, gap > .01f);
+
+            (Vector3 Edge, float Gap)? Across(Vector3 point)
+            {
+                (Vector3 Edge, float Gap)? best = null;
+                foreach (var other in group)
+                {
+                    if (other.Line.Normalized().Dot(along) * opposite > -.985f) continue;
+                    var t = Mathf.Clamp(Flat(point - other.A).Dot(along) / other.Line.Dot(along), 0, 1);
+                    var center = other.A.Lerp(other.B, t);
+                    var offset = Flat(center - point);
+                    var clearance = offset.Dot(normal) - road.HalfWidth - other.HalfWidth;
+                    if (Math.Abs(offset.Dot(along)) > .25f || Math.Abs(center.Y - point.Y) > .25f ||
+                        clearance is < -1.6f or > 2 || clearance >= (best?.Gap ?? float.PositiveInfinity)) continue;
+                    best = (center + other.LeftA.Lerp(other.LeftB, t) * opposite, clearance);
+                }
+                return best;
+            }
+        }
+        return result;
+
+        static int Direction(MapWay way) => way.Tag("oneway") switch
+        {
+            "yes" or "1" or "true" => 1,
+            "-1" => -1,
+            _ => 0
+        };
+        static string Layer(MapWay way) => way.Tag("layer") is "" ? "0" : way.Tag("layer");
     }
 
     internal void Add(Road road)
@@ -33,6 +115,37 @@ internal sealed class StreamRoadside
     }
 
     internal IReadOnlyList<Road> At(Vector3 point) => cells.TryGetValue(Key(Flat(point)), out var roads) ? roads : [];
+
+    internal void AddTerrain(MeshTriangles mesh, Vector3 a, Vector3 b, Vector3 c)
+    {
+        var roads = At((a + b + c) / 3);
+        var bounds = new Rect2(Flat(a), Vector2.Zero).Expand(Flat(b)).Expand(Flat(c));
+        var low = Math.Min(a.Y, Math.Min(b.Y, c.Y));
+        var high = Math.Max(a.Y, Math.Max(b.Y, c.Y));
+        List<List<Vector3>>? polygons = null;
+        foreach (var road in roads)
+        {
+            var below = road.Bridge ? .57f : .07f;
+            var ceiling = road.Tunnel && !road.OpenCut ? 4.65f : float.PositiveInfinity;
+            if (high < Math.Min(road.A.Y, road.B.Y) - below || low > Math.Max(road.A.Y, road.B.Y) + ceiling) continue;
+            var margin = road.Bridge ? .15f : 0;
+            var width = Math.Max(road.LeftA.Length(), road.LeftB.Length()) + margin;
+            if (!new Rect2(Flat(road.A), Vector2.Zero).Expand(Flat(road.B)).Grow(width).Intersects(bounds)) continue;
+            var footprint = road.Footprint(margin);
+            var remainder = new List<List<Vector3>>();
+            foreach (var polygon in polygons ?? [[a, b, c]])
+            {
+                var inside = StreamMeshClip.Keep(polygon, p => road.HeightOffset(p) + below, remainder);
+                if (float.IsFinite(ceiling))
+                    inside = StreamMeshClip.Keep(inside, p => ceiling - road.HeightOffset(p), remainder);
+                StreamMeshClip.Convex(inside, footprint, remainder);
+            }
+            if (remainder.Count == 0) return;
+            polygons = remainder;
+        }
+        if (polygons == null) mesh.Add(a, b, c, true);
+        else foreach (var polygon in polygons) mesh.Polygon(polygon, true);
+    }
 
     internal IEnumerable<Road> Around(Vector3 point, float distance)
     {

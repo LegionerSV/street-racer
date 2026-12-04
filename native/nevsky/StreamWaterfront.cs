@@ -39,7 +39,8 @@ internal static class StreamWaterfront
     }
 
     internal static void Add(MapArea area, Func<Vector3, float> waterLevel, Rect2 block, float step, StreamRoadside roads,
-        Func<Vector3, float> terrain, MeshTriangles mesh, Action<Vector2, Vector2>? markShore = null)
+        Func<Vector3, float> terrain, MeshTriangles mesh, Action<Vector2, Vector2>? markShore = null,
+        Func<Vector2, MeshTriangles>? finish = null)
     {
         var near = new Dictionary<Vector2, bool>();
         foreach (var ring in area.Holes.Prepend(area.Outer))
@@ -60,14 +61,16 @@ internal static class StreamWaterfront
                 if (!float.IsFinite(topStart) || !float.IsFinite(topEnd) ||
                     !float.IsFinite(levelStart) || !float.IsFinite(levelEnd) ||
                     topStart <= levelStart && topEnd <= levelEnd) continue;
-                mesh.Paint(new Color("#9b8d82"));
+                var wall = finish?.Invoke((p + q) / 2) ?? mesh;
+                wall.Paint(new Color("#9b8d82"));
                 var span = end - start;
-                mesh.ClipPolygon([start with { Y = levelStart - 3 }, end with { Y = levelEnd - 3 },
+                wall.ClipPolygon([start with { Y = levelStart - 3 }, end with { Y = levelEnd - 3 },
                     end with { Y = Math.Max(levelEnd, topEnd) }, start with { Y = Math.Max(levelStart, topStart) }],
                     block, top: false, texture: point =>
                     {
                         var t = (point - start).Dot(span) / span.LengthSquared();
-                        return new Vector2(0, point.Y - Mathf.Lerp(levelStart, levelEnd, t));
+                        var water = Mathf.Lerp(levelStart, levelEnd, t);
+                        return new Vector2(Mathf.Lerp(topStart, topEnd, t) - water, point.Y - water);
                     });
                 markShore?.Invoke(p, q);
             }
@@ -178,11 +181,13 @@ internal sealed class StreamShoreTerrain(Rect2 block, float step)
         return Math.Min(ground, level - depth);
     }
 
-    internal void AddCell(MeshTriangles mesh, Vector2I cell, Vector3 a, Vector3 b, Vector3 c, Vector3 d)
+    internal void AddCell(MeshTriangles mesh, Vector2I cell, Vector3 a, Vector3 b, Vector3 c, Vector3 d,
+        StreamRoadside? roadside = null)
     {
         if (!masks.TryGetValue(cell, out var slices))
         {
-            mesh.Quad(a, b, c, d, true);
+            DrawTriangle(a, b, c);
+            DrawTriangle(a, c, d);
             return;
         }
         Cut([a, b, c]);
@@ -209,7 +214,13 @@ internal sealed class StreamShoreTerrain(Rect2 block, float step)
         void Draw(List<Vector3> polygon, Func<Vector3, Vector3> transform)
         {
             for (var i = 2; i < polygon.Count; i++)
-                mesh.Add(transform(polygon[0]), transform(polygon[i - 1]), transform(polygon[i]), true);
+                DrawTriangle(transform(polygon[0]), transform(polygon[i - 1]), transform(polygon[i]));
+        }
+
+        void DrawTriangle(Vector3 start, Vector3 middle, Vector3 end)
+        {
+            if (roadside == null) mesh.Add(start, middle, end, true);
+            else roadside.AddTerrain(mesh, start, middle, end);
         }
     }
 

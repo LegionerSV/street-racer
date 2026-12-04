@@ -4,7 +4,10 @@ using Godot;
 
 public partial class VehicleHandling : Node3D
 {
-    private static readonly (int Speed, float Angle)[] Limits = [(36,1.2f),(60,.8f),(80,.58f),(100,.46f),(120,.42f)];
+    private static readonly (int Speed, float MinAngle, float MaxAngle, bool Wet)[] Limits =
+        [(36, 1.48f, 1.60f, false), (60, .97f, 1.04f, false), (80, .58f, .85f, false),
+            (100, .46f, .67f, false), (120, .42f, .55f, false), (60, .49f, .68f, true)];
+    private static int SteerTests => Limits.Length * 2;
     private PlayerCar player = null!;
     private int test;
     private int tick;
@@ -40,8 +43,8 @@ public partial class VehicleHandling : Node3D
     {
         tick++;
         if (speedCheck) Accelerate();
-        else if (test < 10) Steer();
-        else if (test < 12) Brake();
+        else if (test < SteerTests) Steer();
+        else if (test < SteerTests + 2) Brake();
         else Handbrake();
     }
 
@@ -60,14 +63,14 @@ public partial class VehicleHandling : Node3D
     {
         tick = 0;
         peakSlip = 0;
-        player.Wetness = test == 11 ? 1 : 0;
+        player.Wetness = test == SteerTests + 1 || test < SteerTests && Limits[test / 2].Wet ? 1 : 0;
         player.ResetPose(new Vector3(0, .9f, 0), 0);
         foreach (var action in new[] { "accelerate", "brake", "handbrake", "left", "right" }) Input.ActionRelease(action);
     }
 
     private void Steer()
     {
-        var (kmh, minimum) = Limits[test / 2];
+        var (kmh, minimum, maximum, wet) = Limits[test / 2];
         var right = test % 2 == 0;
         var turn = right ? "right" : "left";
         if (tick < 45) return;
@@ -82,9 +85,10 @@ public partial class VehicleHandling : Node3D
         if (tick != 135) return;
         var direction = -player.Basis.Z;
         var angle = Mathf.Atan2(direction.X, -direction.Z) * (right ? 1 : -1);
-        var valid = angle > minimum && player.LinearVelocity.Length() * 3.6f > kmh * .94f &&
+        var valid = angle > minimum && angle < maximum && player.LinearVelocity.Length() * 3.6f > kmh * .94f &&
             peakSlip < .15f && Mathf.Abs(player.Position.X) > 5;
-        Check(valid, $"{kmh} км/ч {(right ? "вправо" : "влево")}: {angle:F3} рад, скольжение {peakSlip:F3}, скорость {player.LinearVelocity.Length() * 3.6f:F1}");
+        Check(valid, $"{kmh} км/ч {(right ? "вправо" : "влево")}, {(wet ? "мокро" : "сухо")}: " +
+            $"{angle:F3} рад, скольжение {peakSlip:F3}, скорость {player.LinearVelocity.Length() * 3.6f:F1}");
         test++;
         Reset();
     }
@@ -100,7 +104,7 @@ public partial class VehicleHandling : Node3D
         }
         if (-player.LinearVelocity.Z >= .5f && tick <= 645) return;
         var distance = -player.Position.Z;
-        if (test == 10)
+        if (test == SteerTests)
         {
             dryDistance = distance;
             test++;

@@ -32,11 +32,11 @@ for (const column of fs.readdirSync(path.join(base, '15'))) {
     for (const element of elements)
       if (element.type === 'node') points.set(element.id, [element.lat, element.lon]);
     for (const way of elements) {
+      if (way.type !== 'way' || !way.nodes || linework.has(way.id)) continue;
       const route = way.tags?.highway;
-      if (way.type !== 'way' || !way.nodes || linework.has(way.id) || !way.nodes.every(id => points.has(id))) continue;
       const kind = major.has(route) ? 2 : minor.has(route) ? 1 :
         way.tags?.natural === 'water' || way.tags?.waterway === 'riverbank' ? 0 : -1;
-      if (kind === -1) continue;
+      if (kind === -1 || !way.nodes.every(id => points.has(id))) continue;
       const line = clip(way.nodes.map(id => point(...points.get(id))), kind === 2 ? 22 : 12);
       if (line.length > 1) linework.set(way.id, [kind, ...line.flat()]);
     }
@@ -44,7 +44,10 @@ for (const column of fs.readdirSync(path.join(base, '15'))) {
   }
 }
 const boundary = JSON.parse(fs.readFileSync('scripts/map-coverage/saint-petersburg.geojson', 'utf8'));
-const outlines = boundary.features.flatMap(f => f.geometry.coordinates.map(r => r[0].map(([lon, lat]) => point(lat, lon)).flat()));
+const polygons = boundary.features.flatMap(f => f.geometry.coordinates);
+const projectRing = ring => ring.flatMap(([lon, lat]) => point(lat, lon));
+const outlines = polygons.map(polygon => projectRing(polygon[0]));
+const coverage = polygons.flatMap(polygon => polygon.map(projectRing));
 const target = process.argv[2] ?? 'native/nevsky/assets/city/overview.json';
-fs.writeFileSync(target, JSON.stringify({ outlines, lines: [...linework.values()] }));
+fs.writeFileSync(target, JSON.stringify({ outlines, coverage, lines: [...linework.values()] }));
 console.log(`${count} тайлов, ${linework.size} линий, ${fs.statSync(target).size} Б`);

@@ -9,7 +9,7 @@ internal sealed partial class StreetMapBuilder
 {
     private static readonly Regex ParkName = new(@"(^|\s)парк(\s|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-    private static bool IsWater(MapArea a) => a.Tag("natural") == "water" || a.Tag("waterway") == "riverbank" ||
+    internal static bool IsWater(MapArea a) => a.Tag("natural") == "water" || a.Tag("waterway") == "riverbank" ||
         a.Tag("landuse") is "reservoir" or "basin";
 
     private static bool IsBuilding(MapArea a) => a.Tag("building") is not ("" or "no") || a.Tag("building:part") is not ("" or "no") ||
@@ -22,7 +22,7 @@ internal sealed partial class StreetMapBuilder
         a.Tag("public_transport") == "platform" && a.Tag("train") == "yes") &&
         a.Tag("location") != "underground" && a.Tag("subway") != "yes" && a.Tag("tunnel") is "" or "no";
 
-    private static bool IsGreen(MapArea a) => a.Tag("landuse") is "grass" or "forest" or "recreation_ground" or "meadow" ||
+    internal static bool IsGreen(MapArea a) => a.Tag("landuse") is "grass" or "forest" or "recreation_ground" or "meadow" ||
         a.Tag("leisure") == "park" || a.Tag("natural") == "wood";
 
     private static string? Barrier(MapWay way) => way.Tag("barrier") switch

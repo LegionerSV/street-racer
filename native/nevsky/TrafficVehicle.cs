@@ -88,7 +88,7 @@ internal partial class TrafficVehicle : RigidBody3D
         Inertia = new Vector3(1700, 2100, 760);
         LinearDamp = .12f;
         AngularDamp = 1;
-        PhysicsMaterialOverride = new PhysicsMaterial { Friction = .25f, Bounce = .14f };
+        PhysicsMaterialOverride = new PhysicsMaterial { Friction = .25f, Bounce = .04f };
         MaxContactsReported = 12;
         bool sport = Spec.Kind == "sport";
         var height = sport ? .55f : Spec.Height - .28f;
@@ -107,6 +107,15 @@ internal partial class TrafficVehicle : RigidBody3D
 
     internal void Hold() => Freeze = true;
     internal bool ReactingToImpact => impact > 0 && !Freeze;
+    internal TrafficMotion Motion(Vector3 routePoint, Vector3 routeForward, float routeSpeed)
+    {
+        if (Freeze || !Visible) return new TrafficMotion(Visible ? Position : routePoint, routeForward, routeSpeed);
+        var nose = (-Basis.Z) with { Y = 0 };
+        var velocity = LinearVelocity with { Y = 0 };
+        var heading = velocity.LengthSquared() > .36f ? velocity.Normalized() :
+            nose.LengthSquared() > .04f ? nose.Normalized() : routeForward;
+        return new TrafficMotion(Position, heading, velocity.Length());
+    }
 
     internal void Follow(Vector3 point, Vector3 forward, float speed, bool active, Vector3 observer,
         float dt, bool braking = false, int turn = 0, float clock = 0, bool held = false, bool yielding = false)
@@ -199,7 +208,26 @@ internal partial class TrafficVehicle : RigidBody3D
             var upright = Basis.Y.Cross(surface.Basis.Y) * (impact > 0 ? 1200 : 68000);
             ApplyTorque(new Vector3(upright.X - angular.X * 2600, 0, upright.Z - angular.Z * 2600));
         }
-        if (impact > 0 || yielding) return;
+        if (impact > 0)
+        {
+            if (supports >= 2)
+            {
+                var horizontal = velocity with { Y = 0 };
+                ApplyCentralForce((-horizontal * Mass * 1.4f).LimitLength(Mass * 3.2f));
+            }
+            return;
+        }
+        if (yielding)
+        {
+            if (supports < 2) return;
+            var heading = (chassisDirection with { Y = 0 }).Normalized();
+            var along = velocity.Dot(heading);
+            var lateral = (velocity with { Y = 0 }) - heading * along;
+            var acceleration = Mathf.Clamp((speed - along) * 2.8f, -8.5f, 2.7f);
+            ApplyCentralForce(Mass * (heading * acceleration - (lateral * 3).LimitLength(4)));
+            ApplyTorque(Vector3.Up * Mathf.Clamp(-angular.Y * 2700, -8000, 8000));
+            return;
+        }
         var force = (forward * speed - velocity) * 2200 + error * 900;
         force.Y = 0;
         ApplyCentralForce(force.LimitLength(14000));

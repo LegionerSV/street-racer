@@ -12,6 +12,12 @@ public partial class StreamGrounding : Node
         var arg = OS.GetCmdlineUserArgs().First(a => a.StartsWith("--map-cache="));
         using var cache = new MapTileCache(arg[12..], city.Center);
         var builder = new StreetMapBuilder(cache, city);
+        var walkingTagsPass = StreamRoadside.Sidewalks(new MapWay(1, [], [])) == (false, false) &&
+            StreamRoadside.Sidewalks(new MapWay(2, [], new() { ["sidewalk"] = "left" })) == (true, false) &&
+            StreamRoadside.Sidewalks(new MapWay(3, [], new() { ["sidewalk"] = "both", ["sidewalk:right"] = "separate" })) == (true, false) &&
+            StreamRoadside.Sidewalks(new MapWay(4, [], new() { ["sidewalk"] = "separate", ["sidewalk:both"] = "yes" })) == (true, true) &&
+            StreamRoadside.Sidewalks(new MapWay(5, [], new() { ["name"] = "Синопская набережная" })) == (true, true);
+        GD.Print($"{(walkingTagsPass ? "PASS" : "FAIL")}: разметка сторон тротуара OSM и правило набережных совпадают с браузером");
         float maxGap = 0, maxPoleGap = 0, maxDepth = 0;
         var checkedRoads = 0;
         var checkedLamps = 0;
@@ -92,6 +98,15 @@ public partial class StreamGrounding : Node
             }
         }
         var moskovskyRise = moskovsky.Count > 0 ? moskovsky.Max() - moskovsky.Min() : float.PositiveInfinity;
+        var carriagewayParityPass = CheckOppositeCarriageways();
+        var streetSurfacePass = CheckRoadSurface("Невский у Большой Конюшенной", 59.93569, 30.32215, 55,
+                road => road.Name is "Невский проспект" or "Большая Конюшенная улица") &
+            CheckRoadSurface("Подъезды к Казанскому мосту", 59.93535, 30.32635, 115,
+                road => road.Name is "Невский проспект" or "Казанский мост") &
+            CheckRoadSurface("Подъезд к Аничкову мосту", 59.93321, 30.34286, 100,
+                road => road.Name is "Невский проспект" or "Аничков мост") &
+            CheckRoadSurface("Подъезды Синопской набережной", 59.92487, 30.39075, 120,
+                road => road.Name == "Синопская набережная");
         var crossingsPass = Crossing(59.808168636273834, 30.386594070060095, 23972816, 330775131) &
             Crossing(59.80667273246666, 30.38938707121982, 23972816, 388993107) &
             Crossing(59.81608881853068, 30.38127170122289, 332248822, 332248748) &
@@ -105,12 +120,97 @@ public partial class StreamGrounding : Node
         var surveyLength = reference.Zip(reference.Skip(1)).Sum(pair => Geodesic(pair.First, pair.Second));
         var scalePass = Math.Abs(roadLength - surveyLength) < surveyLength * .003;
         var passed = checkedRoads > 12 && checkedLamps > 5 && maxGap <= .65f && maxDepth <= .15f && maxPoleGap <= .24f &&
-            seamPoints > 80 && seamGap < .05f && moskovsky.Count > 24 && moskovskyRise < 1f && crossingsPass && scalePass;
+            seamPoints > 80 && seamGap < .05f && moskovsky.Count > 24 && moskovskyRise < 1f && crossingsPass && scalePass &&
+            streetSurfacePass && walkingTagsPass && carriagewayParityPass;
         GD.Print($"{(passed ? "PASS" : "FAIL")}: {checkedRoads} точек дорог, разрыв {maxGap:F2} м, засыпка {maxDepth:F2} м; " +
             $"{checkedLamps} фонарей, разрыв основания {maxPoleGap:F2} м; {seamPoints} точек на стыках, разрыв {seamGap:F2} м");
         GD.Print($"Московский проспект: {moskovsky.Count} отсчётов полотна, перепад {moskovskyRise:F2} м на 300 м");
         GD.Print($"{(scalePass ? "PASS" : "FAIL")}: участок Витебского 330775131: {roadLength:F2} м в игре, {surveyLength:F2} м по координатам OSM");
         GetTree().Quit(passed ? 0 : 1);
+
+        bool CheckOppositeCarriageways()
+        {
+            var (roads, _) = builder.RoadNetwork(city.ToLocal(59.9358, 30.3939), 170, CancellationToken.None);
+            var opposite = roads.Where(road => road.Way == 317407182)
+                .SelectMany(road => road.Points.Zip(road.Points.Skip(1)))
+                .Select(pair => (A: CityData.Point(pair.First), B: CityData.Point(pair.Second))).ToArray();
+            var points = roads.Where(road => road.Way is 1461352095 or 1461352096)
+                .SelectMany(road => road.Points).Select(CityData.Point)
+                .Where(point => point.Z >= city.ToLocal(59.93608, 30.3939).Z && point.Z <= city.ToLocal(59.93549, 30.3939).Z)
+                .Distinct().ToArray();
+            var rise = points.Length > 0 && opposite.Length > 0
+                ? points.Max(point => Math.Abs(point.Y - opposite.Select(pair =>
+                {
+                    var d = pair.B - pair.A;
+                    d.Y = 0;
+                    return pair.A.Lerp(pair.B, Math.Clamp((point - pair.A).Dot(d) / d.LengthSquared(), 0, 1));
+                }).MinBy(other => Horizontal(other, point)).Y)) : float.PositiveInfinity;
+            var pass = points.Length > 5 && rise < .15f;
+            GD.Print($"{(pass ? "PASS" : "FAIL")}: поперечный уровень направлений Синопской, {points.Length} точек, перепад {rise:F2} м");
+            return pass;
+        }
+
+        bool CheckRoadSurface(string name, double lat, double lon, float radius, Func<RoadInfo, bool> matches)
+        {
+            var center = city.ToLocal(lat, lon);
+            var nw = Key(center - new Vector3(radius, 0, radius));
+            var se = Key(center + new Vector3(radius, 0, radius));
+            var samples = 0;
+            var sidewalkHits = 0;
+            var maxCover = 0f;
+            var worst = center;
+            var worstWay = 0L;
+            string? covering = null;
+            for (var x = nw.X; x <= se.X; x++)
+            for (var z = se.Y; z <= nw.Y; z++)
+            {
+                var cell = new Vector2I(x, z);
+                var data = builder.Build(cell, CancellationToken.None);
+                if (!data.Surfaces.TryGetValue(MapSurface.Road, out var asphalt)) continue;
+                var terrain = data.Surfaces[MapSurface.Terrain];
+                data.Surfaces.TryGetValue(MapSurface.Sidewalk, out var sidewalk);
+                data.Surfaces.TryGetValue(MapSurface.Quay, out var quay);
+                data.Surfaces.TryGetValue(MapSurface.Paved, out var paved);
+                data.Surfaces.TryGetValue(MapSurface.PavingSlab, out var slabs);
+                data.Surfaces.TryGetValue(MapSurface.Sett, out var sett);
+                foreach (var road in data.Roads.Where(matches)
+                    .DistinctBy(r => (r.Way, Math.Min(r.From, r.To), Math.Max(r.From, r.To))))
+                for (var i = 1; i < road.Points.Length; i++)
+                {
+                    var a = CityData.Point(road.Points[i - 1]);
+                    var b = CityData.Point(road.Points[i]);
+                    var side = (b - a).Cross(Vector3.Up).Normalized();
+                    foreach (var t in new[] { .2f, .5f, .8f })
+                    foreach (var offset in new[] { -.48f, -.26f, 0f, .26f, .48f })
+                    {
+                        var p = a.Lerp(b, t) + side * (road.Width * offset);
+                        if (Key(p) != cell || Horizontal(p, center) > radius) continue;
+                        var y = Height(asphalt, p, p.Y);
+                        if (Math.Abs(y - p.Y) > .25f) continue;
+                        samples++;
+                        if (sidewalk != null && Height(sidewalk, p, y) - y is > .04f and < .17f)
+                            sidewalkHits++;
+                        foreach (var (surface, label) in new[] { (terrain, "земля"), (quay, "берег"), (paved, "мощение"),
+                            (slabs, "плиты"), (sett, "брусчатка") })
+                        {
+                            if (surface == null) continue;
+                            var cover = Height(surface, p) - y;
+                            if (cover <= maxCover) continue;
+                            maxCover = cover;
+                            worst = p;
+                            worstWay = road.Way;
+                            covering = label;
+                        }
+                    }
+                }
+            }
+            var pass = samples >= 25 && sidewalkHits == 0 && maxCover <= .18f;
+            GD.Print($"{(pass ? "PASS" : "FAIL")}: {name}, {samples} отсчётов, {sidewalkHits} пересечений тротуара, " +
+                $"грунт или мощение над дорогой {maxCover:F2} м ({covering ?? "чисто"}, way {worstWay}, {worst})");
+            return pass;
+
+            Vector2I Key(Vector3 p) => new(Mathf.FloorToInt(p.X / city.Size), Mathf.FloorToInt(-p.Z / city.Size));
+        }
 
         bool Crossing(double lat, double lon, long bridge, long ground, float minClearance = 3.45f, float maxDeck = float.PositiveInfinity)
         {

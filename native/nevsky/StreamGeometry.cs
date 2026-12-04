@@ -10,26 +10,29 @@ internal enum MapSurface
     WoodRecessedFacade, PlasterRecessedFacade, FacadeWindowTrim, FacadeGlass, FacadeArchitecture, BarePlasterFacade,
     Sett, PavingSlab, Curb, Ballast, BridgeStone, BridgeIron,
     RoofTile, RoofSeam, RoofSlate, RoofFelt, RoofCopper, RoofGold, RoofStone, RoofPlaster,
-    MonumentStone, MonumentPlaster, MonumentBronze
+    MonumentStone, MonumentPlaster, MonumentBronze, PalaceCollision, PalacePaving, PalaceQuay, PalaceSlabs
 }
 
 internal sealed record SurfaceData(Vector3[] Vertices, Vector3[] Normals, Color[]? Colors = null, Vector2[]? UV = null,
-    Vector3[]? CollisionVertices = null);
+    Vector3[]? CollisionVertices = null, int[]? Indices = null);
 
 internal sealed record StreamGeometry(
     Dictionary<MapSurface, SurfaceData> Surfaces, RoadInfo[] Roads, StreetProp[] Props,
-    StreamTree[] Trees, float[][][] Buildings, float[][][] Water, float[][][] Parks, StreamTurnRules TurnRules, RailTrack[] Rails);
+    StreamTree[] Trees, float[][][] Buildings, float[][][] Water, float[][][] Parks, StreamTurnRules TurnRules, RailTrack[] Rails,
+    float? PalaceFloor = null);
 
-internal readonly record struct StreamTree(long Id, Vector3 Point, float Height);
+internal readonly record struct StreamTree(long Id, Vector3 Point, float Height,
+    StreamTreeSpecies Species = StreamTreeSpecies.Unknown, bool PalaceGarden = false);
 
-internal sealed class MeshTriangles
+internal sealed class MeshTriangles(bool indexQuads = false)
 {
     private readonly List<Vector3> vertices = [];
     private readonly List<Vector3> normals = [];
+    private readonly List<int>? indices = indexQuads ? [] : null;
     private List<Color>? colors;
     private List<Vector2>? uv;
     private Color tint = Colors.White;
-    internal int Count => vertices.Count;
+    internal int Count => indices?.Count ?? vertices.Count;
 
     private void Add(Vector3 a, Vector3 b, Vector3 c, bool top, Vector2 ua, Vector2 ub, Vector2 uc)
     {
@@ -42,10 +45,23 @@ internal sealed class MeshTriangles
             normal = -normal;
         }
         normal = normal.Normalized();
-        vertices.Add(a); vertices.Add(b); vertices.Add(c);
-        normals.Add(normal); normals.Add(normal); normals.Add(normal);
-        if (colors != null) { colors.Add(tint); colors.Add(tint); colors.Add(tint); }
-        if (uv != null) { uv.Add(ua); uv.Add(ub); uv.Add(uc); }
+        if (indices != null)
+        {
+            indices.Add(vertices.Count);
+            indices.Add(vertices.Count + 1);
+            indices.Add(vertices.Count + 2);
+        }
+        AddVertex(a, normal, ua);
+        AddVertex(b, normal, ub);
+        AddVertex(c, normal, uc);
+    }
+
+    private void AddVertex(Vector3 point, Vector3 normal, Vector2 texture)
+    {
+        vertices.Add(point);
+        normals.Add(normal);
+        colors?.Add(tint);
+        uv?.Add(texture);
     }
 
     internal void Add(Vector3 a, Vector3 b, Vector3 c, bool top = false) => Add(a, b, c, top, default, default, default);
@@ -62,6 +78,31 @@ internal sealed class MeshTriangles
 
     internal void Quad(Vector3 a, Vector3 b, Vector3 c, Vector3 d, bool top = false)
     {
+        if (indices != null)
+        {
+            var first = (c - a).Cross(b - a);
+            var second = (d - a).Cross(c - a);
+            if (first.LengthSquared() >= .000001f && second.LengthSquared() >= .000001f)
+            {
+                var reverse = top && first.Y < 0;
+                var normal = (reverse ? -first : first).Normalized();
+                if (normal == (reverse ? -second : second).Normalized())
+                {
+                    var start = vertices.Count;
+                    AddVertex(a, normal, default);
+                    AddVertex(b, normal, default);
+                    AddVertex(c, normal, default);
+                    AddVertex(d, normal, default);
+                    indices.Add(start);
+                    indices.Add(start + (reverse ? 2 : 1));
+                    indices.Add(start + (reverse ? 1 : 2));
+                    indices.Add(start);
+                    indices.Add(start + (reverse ? 3 : 2));
+                    indices.Add(start + (reverse ? 2 : 3));
+                    return;
+                }
+            }
+        }
         Add(a, b, c, top);
         Add(a, c, d, top);
     }
@@ -129,5 +170,6 @@ internal sealed class MeshTriangles
         }
     }
 
-    internal SurfaceData Finish() => new(vertices.ToArray(), normals.ToArray(), colors?.ToArray(), uv?.ToArray());
+    internal SurfaceData Finish() => new(vertices.ToArray(), normals.ToArray(), colors?.ToArray(), uv?.ToArray(),
+        Indices: indices?.ToArray());
 }

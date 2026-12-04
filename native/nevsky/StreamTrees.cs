@@ -1,8 +1,77 @@
 using System;
 using Godot;
 
+internal enum StreamTreeSpecies { Unknown, Linden, Maple, Birch, Spruce }
+internal enum TreeHabitat { Street, Park, Woodland }
+
 internal static class StreamTrees
 {
+    internal static StreamTreeSpecies KnownSpecies(string? species, string? genus)
+    {
+        var known = Parse(species);
+        return known != StreamTreeSpecies.Unknown ? known : Parse(genus);
+
+        static StreamTreeSpecies Parse(string? name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return StreamTreeSpecies.Unknown;
+            var word = name.Trim().Split(' ', 2)[0].ToLowerInvariant();
+            return word switch
+            {
+                "tilia" => StreamTreeSpecies.Linden,
+                "acer" => StreamTreeSpecies.Maple,
+                "betula" => StreamTreeSpecies.Birch,
+                "picea" => StreamTreeSpecies.Spruce,
+                _ => StreamTreeSpecies.Unknown
+            };
+        }
+    }
+
+    internal static TreeHabitat Habitat(MapArea area) =>
+        area.Tag("landuse") == "forest" || area.Tag("natural") == "wood" ? TreeHabitat.Woodland :
+        area.Tag("leisure") is "park" or "garden" || area.Tag("landuse") == "recreation_ground" ?
+            TreeHabitat.Park : TreeHabitat.Street;
+
+    internal static TreeHabitat HabitatAt(Vector3 point, MapArea[] greenAreas, StreamRoadside roadside)
+    {
+        const float edge = 8;
+        var habitat = TreeHabitat.Street;
+        foreach (var area in greenAreas)
+        {
+            if (!area.Contains(point) || !area.Contains(point + Vector3.Right * edge) ||
+                !area.Contains(point - Vector3.Right * edge) || !area.Contains(point + Vector3.Back * edge) ||
+                !area.Contains(point - Vector3.Back * edge)) continue;
+            var candidate = Habitat(area);
+            if (candidate > habitat) habitat = candidate;
+        }
+        return habitat != TreeHabitat.Street && roadside.Occupied(point, edge) ? TreeHabitat.Street : habitat;
+    }
+
+    internal static StreamTreeSpecies ChooseSpecies(long id, Vector3 point, TreeHabitat habitat,
+        bool palace = false, StreamTreeSpecies known = StreamTreeSpecies.Unknown)
+    {
+        if (palace) return StreetMapBuilder.Seed(id + 712) < .57 ? StreamTreeSpecies.Maple : StreamTreeSpecies.Linden;
+        if (known != StreamTreeSpecies.Unknown) return known;
+        var choice = StreetMapBuilder.Seed(id + 712);
+        if (habitat != TreeHabitat.Street)
+        {
+            const int groveSize = 47;
+            var x = Mathf.FloorToInt(point.X / groveSize);
+            var z = Mathf.FloorToInt(point.Z / groveSize);
+            var grove = StreetMapBuilder.Seed(8179L + x * 73856093L + z * 19349663L);
+            if (habitat == TreeHabitat.Woodland)
+            {
+                if (choice < .81) return grove < .56 ? StreamTreeSpecies.Spruce : StreamTreeSpecies.Birch;
+            }
+            else if (choice < .78)
+            {
+                if (grove < .2) return StreamTreeSpecies.Spruce;
+                if (grove < .46) return StreamTreeSpecies.Birch;
+            }
+        }
+        if (choice >= .94) return StreamTreeSpecies.Birch;
+        return StreetMapBuilder.Seed(id + 213) < .59 ? StreamTreeSpecies.Linden : StreamTreeSpecies.Maple;
+    }
+
     internal static Vector3 Scale(StreamTree tree)
     {
         var age = StreetMapBuilder.Seed(tree.Id + 317);

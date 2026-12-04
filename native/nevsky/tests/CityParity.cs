@@ -11,7 +11,12 @@ public partial class CityParity : Node3D
     private PlayerCar player = null!;
     private TrafficVehicle target = null!;
     private TrafficVehicle waiting = null!;
+    private TrafficVehicle yielding = null!;
+    private TrafficVehicle following = null!;
+    private TrafficVehicle stopped = null!;
     private readonly Vector3 waitingPoint = new(6028, 0, -25);
+    private readonly Vector3 yieldingPoint = new(6053, 0, -12);
+    private readonly Vector3 queuePoint = new(6035, 0, 20);
     private Vector3 park;
     private readonly Vector3 riverCell = new(-1125, 0, -1125);
     private int tick;
@@ -21,6 +26,7 @@ public partial class CityParity : Node3D
     private float airGap;
     private CityDecoration decoration = null!;
     private Node3D propBlock = null!;
+    private MultiMeshInstance3D[] poleBatches = [];
     private StreetProp[] props = [];
 
     public override void _ExitTree() => cache?.Dispose();
@@ -113,7 +119,14 @@ public partial class CityParity : Node3D
         AddChild(target);
         waiting = NativeFleet.Instance.ForStyle(0, Colors.Beige);
         AddChild(waiting);
-        Check(target.FindChild("Wheel0", true, false) != null && target.FindChild("*paint*", true, false) is MeshInstance3D,
+        yielding = NativeFleet.Instance.ForStyle(0, Colors.SteelBlue);
+        AddChild(yielding);
+        stopped = NativeFleet.Instance.ForStyle(0, Colors.DarkGreen);
+        following = NativeFleet.Instance.ForStyle(0, Colors.Silver);
+        var painted = target.FindChildren("*", "MeshInstance3D", true, false).OfType<MeshInstance3D>()
+            .Any(mesh => mesh.Mesh != null && Enumerable.Range(0, mesh.Mesh.GetSurfaceCount())
+                .Any(index => mesh.GetActiveMaterial(index)?.ResourceName == "vehicle-paint"));
+        Check(target.FindChild("Wheel0", true, false) != null && painted,
             "Трафик использует исходный кузов и отдельные колёса");
         foreach (string action in new[] { "accelerate", "brake", "boost", "left", "right", "handbrake" })
             if (!InputMap.HasAction(action)) InputMap.AddAction(action);
@@ -125,6 +138,41 @@ public partial class CityParity : Node3D
         water.UpdateAround(riverCell, riverCell);
         tick++;
         if (tick == 45) Input.ActionPress("accelerate");
+        if (tick == 1)
+            yielding.Follow(yieldingPoint, Vector3.Forward, 7, true, yieldingPoint, (float)delta);
+        if (tick is > 1 and <= 65)
+            yielding.Follow(yieldingPoint + Vector3.Forward * 3, Vector3.Forward, 0, true, yieldingPoint,
+                (float)delta, braking: true, yielding: true);
+        if (tick == 66)
+        {
+            var travel = yieldingPoint.Z - yielding.Position.Z;
+            var speed = yielding.LinearVelocity.Dot(Vector3.Forward);
+            Check(travel is > 1 and < 5 && Math.Abs(speed) < 1.4f,
+                $"При уступании движущаяся машина останавливается управляемо: путь {travel:F2} м, скорость {speed:F2} м/с");
+            yielding.QueueFree();
+        }
+        if (tick == 70)
+        {
+            AddChild(stopped);
+            AddChild(following);
+        }
+        if (tick is >= 70 and <= 155)
+        {
+            stopped.Follow(queuePoint, Vector3.Forward, 0, true, queuePoint, (float)delta, braking: true, yielding: true);
+            var moving = tick < 99;
+            var point = queuePoint + new Vector3(.35f, 0, 5.2f - Math.Min(29, tick - 70) * .05f);
+            following.Follow(point, Vector3.Forward, moving ? 3 : 0, true, queuePoint, (float)delta,
+                braking: !moving, yielding: !moving);
+        }
+        if (tick == 156)
+        {
+            var push = queuePoint.Z - stopped.Position.Z;
+            var settled = stopped.LinearVelocity.Length();
+            Check(push is > .04f and < 2.2f && settled < .45f,
+                $"Две машины в очереди передают толчок и останавливаются: смещение {push:F2} м, скорость {settled:F2} м/с");
+            stopped.QueueFree();
+            following.QueueFree();
+        }
         if (tick < 285)
         {
             target.Follow(new Vector3(6000.88f, 0, -25), Vector3.Forward, 0, true, player.Position,
@@ -143,9 +191,8 @@ public partial class CityParity : Node3D
             Check(city.TryRoadPose(point, 0, out var spawn, out var spawnRoad, forSpawn: true) &&
                 spawnRoad?.Name == "Садовая улица" && CityData.Point(spawn).DistanceTo(point) < 20,
                 "Сгенерированные дороги у перекрёстка дают старт вдоль Садовой");
-            var canopies = stream.FindChildren("TreeCanopies", "MultiMeshInstance3D", true, false)
-                .OfType<MultiMeshInstance3D>().Sum(n => n.Multimesh.InstanceCount);
-            Check(canopies > 0, $"У загруженного парка есть видимые кроны: {canopies}");
+            var trees = CityTreeCheck.CountTreeInstances(stream);
+            Check(trees > 0, $"У загруженного парка есть отрисованные деревья: {trees}");
             for (var i = 0; i < 6; i++) stream.UpdateLighting(park, i * .1f, 0, true);
             var lights = stream.GetChildren().OfType<OmniLight3D>().ToArray();
             var night = lights.Length == 4 && lights.All(light => light.Visible && light.Position.Y > 5 && light.LightEnergy == 2);
@@ -177,15 +224,20 @@ public partial class CityParity : Node3D
             AddChild(propBlock);
             props = [new StreetProp("pole-check", "pole", null, [6000, 0, -25], 0, 2, 0)];
             decoration.Populate(propBlock, props);
+            poleBatches = propBlock.GetChildren().OfType<MultiMeshInstance3D>().ToArray();
+            Check(propBlock.GetChildren().OfType<CityObstacle>().Single().GetNodeOrNull<Node3D>("Visual") == null &&
+                poleBatches.Length == 3 && poleBatches.All(n => n.Multimesh.VisibleInstanceCount == 1),
+                "Целый фонарь полностью виден через инстансы");
             return;
         }
         if (tick == 330) Input.ActionPress("accelerate");
         if (tick < 570) return;
         Input.ActionRelease("accelerate");
-        Check(propBlock.GetChildren().OfType<RigidBody3D>().Any(node => node.Name == "StreetDebris"),
-            "Фонарь от удара стал подвижным обломком");
-        var batches = propBlock.GetChildren().OfType<MultiMeshInstance3D>().ToArray();
-        Check(batches.Length == 2 && batches.All(n => n.Multimesh.VisibleInstanceCount == 0),
+        var debris = propBlock.GetChildren().OfType<RigidBody3D>().SingleOrDefault(node => node.Name == "StreetDebris");
+        Check(debris?.GetNodeOrNull<Node3D>("Visual")?.GetChildren().OfType<MeshInstance3D>().Count() == 3 &&
+            debris.GetChildren().OfType<CollisionShape3D>().Count() == 1,
+            "Фонарь от удара стал подвижным обломком с тремя исходными деталями и коллизией");
+        Check(poleBatches.Length == 3 && poleBatches.All(n => n.Multimesh.VisibleInstanceCount == 0),
             "После удара исчезает исходный инстанс фонаря");
         var reloaded = new Node3D();
         AddChild(reloaded);

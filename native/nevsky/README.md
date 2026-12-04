@@ -67,6 +67,28 @@ node --experimental-transform-types scripts/build-native-elevation.mjs
 
 Генераторы записывают старты, маршруты, обзорную карту и высоты в `native/nevsky/assets/city`, кузова в `native/nevsky/assets/traffic`, а текстуры фасадов в `native/nevsky/assets/facades`. Модели в `native/vehicle-models` копируются в игровой каталог с габаритами из `dimensions.json`. Остальные кузова генерируются из профилей браузерной игры. Флаги `--models`, `--inspection` и `--reference-variants` записывают результаты в `work/vehicle-preview`. Для другого каталога просмотра задайте `VEHICLE_PREVIEW_DIR`.
 
+Слой Финского залива и Невы включён в проект. Для обновления установите Python-пакеты `osmium` и `shapely` и запустите `python scripts/build-native-hydrography.py ПУТЬ-К-РЕГИОНАЛЬНОЙ-ВЫГРУЗКЕ.osm.pbf`. Текущая версия собрана из объединённой выгрузки Петербурга и Ленинградской области от 11 сентября 2026 года, данные © OpenStreetMap contributors, ODbL 1.0.
+
+### Дворцовая площадь и набережная
+
+`scripts/build-palace-art.py` собирает GLB Зимнего дворца из контура отношения OSM 69424 и генерирует модели деревьев. Используйте ту же региональную выгрузку и Python-пакеты `osmium`, `shapely`, `numpy` и `Pillow`. Модели находятся в `native/nevsky/assets/landmarks` и включаются в игровой пакет. Внешний вид фасадов сверялся с фотографиями. [Вид со стороны площади](https://commons.wikimedia.org/wiki/File:Ermitage_South_facade_Saint_Petersburg.jpg) · [Вид с Невы](https://commons.wikimedia.org/wiki/File:Winter_Palace_Panorama_4.jpg)
+
+Флаг генератора `--facade-only` обновляет модель дворца без пересборки деревьев. Ближняя модель содержит оконные откосы и рамы, а мелкая лепнина загружается с дворцом и отображается отдельными группами вблизи камеры. [Фотография оконного обрамления](https://commons.wikimedia.org/wiki/File:0747Aa._St._Petersburg._Winter_Palace.jpg)
+
+Липа, клён, берёза и ель используются для деревьев с карты и парковых посадок. Команда `python scripts/build-palace-art.py --park-trees-only` пересобирает ближнюю и дальнюю модели берёзы и ели. Для этой команды нужен только Pillow.
+
+Мощение площади и штукатурка дворца используют PBR-текстуры ambientCG под CC0. Они хранятся в `native/nevsky/assets/landmarks/palace-surface` и входят в игровой пакет. Геометрия площади, берега и реки берётся из `.srtmap`. [PavingStones149](https://ambientcg.com/view?id=PavingStones149) · [PaintedPlaster015](https://ambientcg.com/view?id=PaintedPlaster015)
+
+`-- --palace-drive-check=ПАПКА --map-cache=ПУТЬ` запускает проезд с фиксированной траекторией и внутренним разрешением 1920 × 1080. В `frames.json` записываются средний FPS, время кадра и GPU, подгрузка кварталов и фактическое разрешение. Флаг `--palace-stock` включает прежнюю модель и деревья для сравнения, `--palace-stock-look` сохраняет новые модели с прежними материалами и светом, `--palace-warm-repeat` повторяет маршрут в той же сессии, а `--palace-captures` сохраняет контрольные кадры после сбора замеров. Флаг `--palace-frames-only` сразу открывает контрольные ракурсы и проверяет вклад отражения в кадр набережной.
+
+Флаг `--palace-closeup-only` сохраняет `facade-closeup.png` с фиксированной наклонной камеры у фасада. Флаг `--palace-route-frames` сохраняет кадры через каждые 25 м для визуального осмотра маршрута.
+
+### Тестовый APK для Android
+
+Для пресета `Android arm64` подготовьте Android SDK, JDK 17 и Android-шаблон той же версии Godot .NET. Пресет использует .NET 9 штатного отладочного шаблона.
+
+Поместите `work/SaintPetersburg.srtmap` в `native/nevsky/assets/maps/SaintPetersburg.srtmap.pck` как копию или жёсткую ссылку. Суффикс `.pck` заставляет Android-экспорт Godot хранить этот файл без повторного сжатия. Игра читает ZIP-кэш тайлами прямо из APK. Выберите отладочный экспорт `Android arm64` для получения подписанного APK.
+
 Другой набор исходных тайлов с такой же структурой можно передать аргументом второй команды. Исходный короткий участок находится рядом в `assets`. Его воспроизводит `scripts/bake-nevsky.ts` аналогичным запуском esbuild и Node.js.
 
 Для сборки ZIP после экспорта используйте `scripts/package-street-racer.py`. Скрипт принимает каталог экспорта, путь ZIP, путь новой папки для чистой распаковки и каталог пакетов NuGet, использованный при экспорте. Передайте `--map-cache work/SaintPetersburg.srtmap` или положите этот файл рядом с экспортированным EXE.

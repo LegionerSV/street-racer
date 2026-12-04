@@ -9,6 +9,22 @@ internal sealed record RailTrack(long Id, float[][] Points, string Service, long
 
 internal sealed class CityDecoration
 {
+    private readonly record struct PropLayout(float Length, float Height, float Width, float Slope)
+    {
+        internal Basis Tilt => new(Vector3.Right, Slope);
+
+        internal static PropLayout Of(StreetProp prop)
+        {
+            if (prop.Kind == "pole") return new(0, 7, .08f, 0);
+            var parapet = prop.Fence == "embankment";
+            return new(Mathf.Sqrt(prop.Length * prop.Length + prop.Rise * prop.Rise),
+                prop.Height > 0 ? prop.Height : parapet ? 1 : 1.82f,
+                prop.Width > 0 ? prop.Width : parapet ? .60f : .12f,
+                Mathf.Atan2(prop.Rise, prop.Length));
+        }
+    }
+
+    private readonly record struct PropPart(Vector3 Size, Vector3 Position, Material? BoxMaterial);
     private readonly StandardMaterial3D wood = new() { AlbedoColor = new Color("#3b3c34"), Roughness = 1 };
     private readonly StandardMaterial3D foliage = new() { AlbedoColor = new Color("#526d3d"), Roughness = 1 };
     private readonly Material steel;
@@ -20,6 +36,7 @@ internal sealed class CityDecoration
     private CylinderMesh? branch;
     private SphereMesh? crown;
     private CylinderMesh? lampPole;
+    private readonly Action<StreetProp, Node3D> attachDebrisVisual;
     internal bool Night { set => lamp.EmissionEnabled = value; }
 
     internal CityDecoration(StreamMaterials? materials = null)
@@ -27,41 +44,34 @@ internal sealed class CityDecoration
         materials ??= new StreamMaterials();
         steel = materials.Surface(CityFinish.Iron, new Color("#555951"));
         stone = materials.Surface(CityFinish.Granite, new Color("#a49d90"));
+        attachDebrisVisual = AttachDebrisVisual;
     }
 
-    internal void Populate(Node3D block, StreetProp[] props)
+    internal void Populate(Node3D block, StreetProp[] props, uint collisionLayer = 1)
     {
         var instances = new Dictionary<Mesh, List<(CityObstacle Body, Transform3D Transform)>>();
         foreach (var prop in props)
         {
             if (broken.Contains(prop.Id)) continue;
-            var body = CreateProp(prop);
+            var layout = PropLayout.Of(prop);
+            var body = CreateProp(prop, layout, collisionLayer);
             if (prop.Kind == "pole")
                 body.Lamp = body.Position + Vector3.Up * 6.7f;
             block.AddChild(body);
-            var visual = body.GetNode<Node3D>("Visual");
-            foreach (var mesh in visual.GetChildren().OfType<MeshInstance3D>())
+            var transform = body.Transform * new Transform3D(layout.Tilt, Vector3.Zero);
+            foreach (var part in Parts(prop, layout))
             {
-                var transform = body.Transform * visual.Transform * mesh.Transform;
                 Mesh primitive;
-                if (mesh.Mesh is BoxMesh box)
+                if (part.BoxMaterial is { } material)
                 {
-                    var material = box.Material ?? steel;
                     if (!boxes.TryGetValue(material, out var unit))
                         boxes[material] = unit = new BoxMesh { Size = Vector3.One, Material = material };
                     primitive = unit;
-                    transform *= new Transform3D(Basis.FromScale(box.Size), Vector3.Zero);
                 }
-                else
-                {
-                    lampPole ??= new CylinderMesh
-                    { Height = 7, TopRadius = .08f, BottomRadius = .08f, RadialSegments = 6, Rings = 1, Material = steel };
-                    primitive = lampPole;
-                }
+                else primitive = LampPole();
                 if (!instances.TryGetValue(primitive, out var batch)) instances[primitive] = batch = [];
-                batch.Add((body, transform));
+                batch.Add((body, transform * new Transform3D(Basis.FromScale(part.Size), part.Position)));
             }
-            visual.Hide();
         }
         foreach (var group in instances)
         {
@@ -95,71 +105,72 @@ internal sealed class CityDecoration
         crown ??= new SphereMesh { Radius = 3.1f, Height = 6.2f, RadialSegments = 12, Rings = 5, Material = foliage };
     }
 
-    private CityObstacle CreateProp(StreetProp prop)
+    private CityObstacle CreateProp(StreetProp prop, PropLayout layout, uint collisionLayer)
     {
-        bool pole = prop.Kind == "pole";
-        bool parapet = prop.Fence == "embankment";
         var body = new CityObstacle
         {
             Prop = prop, Position = CityData.Point(prop.Point),
             Rotation = new Vector3(0, prop.Heading, 0),
-            CommitDamage = id => broken.Add(id)
+            CollisionLayer = collisionLayer, CommitDamage = MarkBroken, AttachVisual = attachDebrisVisual
         };
-        var visual = new Node3D { Name = "Visual" };
-        body.AddChild(visual);
-        if (pole)
-        {
-            visual.AddChild(new MeshInstance3D
-            {
-                Mesh = lampPole ??= new CylinderMesh
-                { Height = 7, TopRadius = .08f, BottomRadius = .08f, RadialSegments = 6, Rings = 1, Material = steel },
-                Position = Vector3.Up * 3.5f
-            });
-            AddBox(visual, new Vector3(.7f, .14f, 1.4f), new Vector3(0, 6.95f, 0), lamp);
-            AddBox(visual, new Vector3(.26f, .16f, .26f), Vector3.Up * .08f, stone);
-            using var poleShape = new CylinderShape3D { Height = 7, Radius = .08f };
-            body.AddChild(new CollisionShape3D
-            {
-                Shape = poleShape, Position = Vector3.Up * 3.5f
-            });
-            return body;
-        }
-        var slope = Mathf.Atan2(prop.Rise, prop.Length);
-        var length = Mathf.Sqrt(prop.Length * prop.Length + prop.Rise * prop.Rise);
-        // The native Z axis points opposite the source geometry.
-        visual.Rotation = new Vector3(slope, 0, 0);
-        var height = prop.Height > 0 ? prop.Height : parapet ? 1 : 1.82f;
-        var width = prop.Width > 0 ? prop.Width : parapet ? .60f : .12f;
-        if (prop.Kind == "wall")
-            AddBox(visual, new Vector3(width, height, length), new Vector3(0, height * .5f, 0), stone);
-        else if (parapet)
-        {
-            AddBox(visual, new Vector3(width, .16f, length), new Vector3(0, .08f, 0), stone);
-            AddBox(visual, new Vector3(.46f, .68f, length), new Vector3(0, .5f, 0), stone);
-            AddBox(visual, new Vector3(width, .12f, length), new Vector3(0, .90f, 0), stone);
-            AddBox(visual, new Vector3(width * .86f, .04f, length), new Vector3(0, .98f, 0), stone);
-        }
-        else
-        {
-            var bar = Math.Min(.10f, height * .14f);
-            AddBox(visual, new Vector3(width, bar, length), new Vector3(0, height * .34f, 0), steel);
-            AddBox(visual, new Vector3(width, bar, length), new Vector3(0, height * .78f, 0), steel);
-            var count = Mathf.Max(1, Mathf.CeilToInt(length / .72f));
-            for (int i = 0; i <= count; i++)
-                AddBox(visual, new Vector3(.1f, height, .1f), new Vector3(0, height * .5f, length * (i / (float)count - .5f)), steel);
-        }
-        using var fenceShape = new BoxShape3D { Size = new Vector3(width, height, length) };
+        var pole = prop.Kind == "pole";
+        using Shape3D shape = pole ? new CylinderShape3D { Height = layout.Height, Radius = layout.Width }
+            : new BoxShape3D { Size = new Vector3(layout.Width, layout.Height, layout.Length) };
         body.AddChild(new CollisionShape3D
         {
-            Shape = fenceShape,
-            Position = visual.Basis * new Vector3(0, height * .5f, 0),
-            Rotation = new Vector3(slope, 0, 0)
+            Shape = shape, Position = layout.Tilt * (Vector3.Up * (layout.Height * .5f)),
+            Rotation = new Vector3(layout.Slope, 0, 0)
         });
         return body;
     }
 
-    private static void AddBox(Node3D root, Vector3 size, Vector3 point, Material material) =>
-        root.AddChild(new MeshInstance3D { Mesh = new BoxMesh { Size = size, Material = material }, Position = point });
+    private void MarkBroken(string id) => broken.Add(id);
+
+    private CylinderMesh LampPole() => lampPole ??= new CylinderMesh
+        { Height = 7, TopRadius = .08f, BottomRadius = .08f, RadialSegments = 6, Rings = 1, Material = steel };
+
+    private void AttachDebrisVisual(StreetProp prop, Node3D debris)
+    {
+        var layout = PropLayout.Of(prop);
+        // The native Z axis points opposite the source geometry.
+        var visual = new Node3D { Name = "Visual", Rotation = new Vector3(layout.Slope, 0, 0) };
+        foreach (var part in Parts(prop, layout))
+        {
+            Mesh mesh = part.BoxMaterial is { } material ? new BoxMesh { Size = part.Size, Material = material } : LampPole();
+            visual.AddChild(new MeshInstance3D { Mesh = mesh, Position = part.Position });
+        }
+        debris.AddChild(visual);
+    }
+
+    private IEnumerable<PropPart> Parts(StreetProp prop, PropLayout layout)
+    {
+        if (prop.Kind == "pole")
+        {
+            yield return new PropPart(Vector3.One, Vector3.Up * 3.5f, null);
+            yield return new PropPart(new Vector3(.7f, .14f, 1.4f), new Vector3(0, 6.95f, 0), lamp);
+            yield return new PropPart(new Vector3(.26f, .16f, .26f), Vector3.Up * .08f, stone);
+            yield break;
+        }
+        var (length, height, width, _) = layout;
+        if (prop.Kind == "wall")
+            yield return new PropPart(new Vector3(width, height, length), Vector3.Up * (height * .5f), stone);
+        else if (prop.Fence == "embankment")
+        {
+            yield return new PropPart(new Vector3(width, .16f, length), Vector3.Up * .08f, stone);
+            yield return new PropPart(new Vector3(.46f, .68f, length), Vector3.Up * .5f, stone);
+            yield return new PropPart(new Vector3(width, .12f, length), Vector3.Up * .90f, stone);
+            yield return new PropPart(new Vector3(width * .86f, .04f, length), Vector3.Up * .98f, stone);
+        }
+        else
+        {
+            var bar = Math.Min(.10f, height * .14f);
+            yield return new PropPart(new Vector3(width, bar, length), Vector3.Up * (height * .34f), steel);
+            yield return new PropPart(new Vector3(width, bar, length), Vector3.Up * (height * .78f), steel);
+            var count = Mathf.Max(1, Mathf.CeilToInt(length / .72f));
+            for (int i = 0; i <= count; i++)
+                yield return new PropPart(new Vector3(.1f, height, .1f), new Vector3(0, height * .5f, length * (i / (float)count - .5f)), steel);
+        }
+    }
 }
 
 internal sealed class CityPropBatch
@@ -203,6 +214,7 @@ internal partial class CityObstacle : StaticBody3D
     internal StreetProp Prop { get; init; } = null!;
     internal Vector3? Lamp { get; set; }
     internal Action<string> CommitDamage { get; init; } = null!;
+    internal Action<StreetProp, Node3D> AttachVisual { get; init; } = null!;
     private bool broken;
     private readonly List<(CityPropBatch Batch, int Index)> staticMeshes = [];
 
@@ -223,7 +235,6 @@ internal partial class CityObstacle : StaticBody3D
         CommitDamage(Prop.Id);
         foreach (var (batch, index) in staticMeshes)
             batch.Hide(index);
-        GetNode<Node3D>("Visual").Show();
         CollisionLayer = 0;
         var debris = new RigidBody3D
         {
@@ -233,6 +244,7 @@ internal partial class CityObstacle : StaticBody3D
             AngularVelocity = new Vector3(velocity.Z, 0, -velocity.X).LimitLength(5)
         };
         GetParent().AddChild(debris);
+        AttachVisual(Prop, debris);
         foreach (var child in GetChildren().OfType<Node3D>().ToArray()) child.Reparent(debris, false);
         QueueFree();
     }

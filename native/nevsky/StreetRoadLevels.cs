@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using Godot;
 
@@ -49,6 +50,47 @@ internal sealed partial class StreetMapBuilder
             var bridges = plans.Values.Where(road => road.Bridge && road.Way.Tag("bridge") != "movable").ToArray();
             var result = new RoadLevels();
             if (bridges.Length == 0) return result;
+            var links = new Dictionary<long, List<(long To, float Length, RoadPlan Plan)>>();
+            foreach (var road in plans.Values)
+            for (var i = 1; i < road.Points.Length; i++)
+            {
+                var from = road.Way.Nodes[i - 1];
+                var to = road.Way.Nodes[i];
+                var length = road.Station[i] - road.Station[i - 1];
+                if (!links.TryGetValue(from, out var fromLinks)) links[from] = fromLinks = [];
+                if (!links.TryGetValue(to, out var toLinks)) links[to] = toLinks = [];
+                fromLinks.Add((to, length, road));
+                toLinks.Add((from, length, road));
+            }
+            var connections = new Dictionary<(long Upper, long Lower), (Vector3 A, Vector3 B)[]>();
+            (Vector3 A, Vector3 B)[] Connections(RoadPlan upper, RoadPlan lower, float radius)
+            {
+                var pair = (upper.Way.Id, lower.Way.Id);
+                if (connections.TryGetValue(pair, out var known)) return known;
+                var result = new List<(Vector3 A, Vector3 B)>();
+                foreach (var i in new[] { 0, upper.Points.Length - 1 })
+                {
+                    var source = upper.Way.Nodes[i];
+                    var visited = new Dictionary<long, float> { [source] = 0 };
+                    var queue = new PriorityQueue<long, float>();
+                    queue.Enqueue(source, 0);
+                    while (queue.TryDequeue(out var node, out var distance))
+                    {
+                        if (distance > visited[node]) continue;
+                        foreach (var link in links[node])
+                        {
+                            if (link.Plan == upper || link.Plan == lower || link.Plan.Bridge || link.Plan.Tunnel) continue;
+                            var next = distance + link.Length;
+                            if (next > radius || next >= visited.GetValueOrDefault(link.To, float.PositiveInfinity)) continue;
+                            visited[link.To] = next;
+                            queue.Enqueue(link.To, next);
+                        }
+                    }
+                    foreach (var j in new[] { 0, lower.Points.Length - 1 })
+                        if (visited.ContainsKey(lower.Way.Nodes[j])) result.Add((upper.Points[i], lower.Points[j]));
+                }
+                return connections[pair] = result.ToArray();
+            }
             var index = new StreamRoadside();
             var bridgeBounds = bridges.Select(road => road.Points.Skip(1).Aggregate(
                 new Rect2(Flat(road.Points[0]), Vector2.Zero), (box, p) => box.Expand(Flat(p))).Grow(32)).ToArray();
@@ -79,12 +121,10 @@ internal sealed partial class StreetMapBuilder
                     {
                         var lowerPlan = plans[lower.Way];
                         if (Layer(lowerPlan) >= Layer(bridge)) continue;
-                        var join = bridge.Way.Nodes.Intersect(lowerPlan.Way.Nodes).Any();
-                        if (join && !lower.Bridge && !lower.Tunnel &&
-                            Math.Min(bridge.Station[segment - 1], bridge.Station[^1] - bridge.Station[segment]) < 8)
-                            continue;
                         var overlap = Overlap(a, b, bridge.Lanes.Width / 2 + 1.55f, lower);
                         if (overlap.Count < 3) continue;
+                        var joinRadius = Math.Min(40, bridge.Lanes.Width + lowerPlan.Lanes.Width + 4.4f);
+                        var nearbyJoins = Connections(bridge, lowerPlan, joinRadius);
                         var line = Flat(b - a);
                         var minStation = float.PositiveInfinity;
                         var maxStation = float.NegativeInfinity;
@@ -96,6 +136,8 @@ internal sealed partial class StreetMapBuilder
                             var t = Math.Clamp(Flat(point - a).Dot(line) / line.LengthSquared(), 0, 1);
                             var p = a.Lerp(b, t);
                             var q = lower.Nearest(point);
+                            if (nearbyJoins.Any(join => Flat(p - join.A).LengthSquared() <= joinRadius * joinRadius &&
+                                Flat(q - join.B).LengthSquared() <= joinRadius * joinRadius)) continue;
                             var station = bridge.Station[segment - 1] + length * (i - 1 + t) / (mesh.Length - 1);
                             var atBridgeEnd = Math.Min(station, bridge.Station[^1] - station) < Math.Min(12, bridge.Station[^1] * .35f);
                             var atLowerEnd = Math.Min(Flat(q - lowerPlan.Points[0]).LengthSquared(),
@@ -116,7 +158,8 @@ internal sealed partial class StreetMapBuilder
             return result;
         }
 
-        private static float Layer(RoadPlan plan) => Number(plan.Way.Tag("layer"), plan.Bridge ? 1 : plan.Tunnel ? -1 : 0);
+        private static float Layer(RoadPlan plan) => float.TryParse(plan.Way.Tag("layer"), NumberStyles.Float,
+            CultureInfo.InvariantCulture, out var value) && float.IsFinite(value) ? value : plan.Bridge ? 1 : plan.Tunnel ? -1 : 0;
 
         private static float StationAt(RoadPlan plan, Vector3 point)
         {
