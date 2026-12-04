@@ -17,30 +17,21 @@ internal sealed partial class StreetMapBuilder
             way.Tag("tunnel") is not ("" or "no" or "building_passage"));
     }
 
-    private Vector3[] Profile(RoadPlan road, int i, Func<float, float, float> terrain, RoadLevels? correction = null)
+    private static Vector3[] Profile(RoadPlan road, int i, Func<float, float, float> terrain, RoadLevels levels,
+        bool corrected = true)
     {
         var a = road.Points[i - 1]; var b = road.Points[i];
         var distance = road.Station[i] - road.Station[i - 1];
-        var span = road.Station[^1];
-        var count = Math.Clamp(Mathf.CeilToInt(distance / (road.Bridge || road.Tunnel || correction?.Covered(road) == true ? 2.5f : 12)), 1, 256);
+        var structure = road.Bridge || road.Tunnel;
+        var count = Math.Clamp(Mathf.CeilToInt(distance / (structure || corrected && levels.HasCut(road, i) ? 2.5f : 12)), 1, 256);
         var points = new Vector3[count + 1];
         for (var j = 0; j <= count; j++)
         {
             var t = j / (float)count;
             var p = a.Lerp(b, t);
             var station = road.Station[i - 1] + t * distance;
-            var h = terrain(p.X, p.Z);
-            if (road.Bridge || road.Tunnel)
-            {
-                var first = road.Points[0]; var last = road.Points[^1];
-                var start = terrain(first.X, first.Z); var end = terrain(last.X, last.Z);
-                var level = Mathf.Lerp(start, end, station / Math.Max(1, span));
-                var ramp = Math.Min(span * .40f, 90);
-                var rise = road.Tunnel ? -Math.Min(6.5f, ramp * .24f / 1.875f) :
-                    Math.Min(6.5f, ramp * .08f / 1.875f);
-                h = level + rise * Smoother(Math.Min(station, span - station) / Math.Max(.1f, ramp));
-            }
-            p.Y = h + .14f + (correction?.Lift(road, station) ?? 0);
+            var h = structure ? levels.StructureHeight(road, station) : terrain(p.X, p.Z);
+            p.Y = h + .14f + (corrected ? levels.Lift(road, i, t) : 0);
             points[j] = p;
         }
         return points;
@@ -58,8 +49,9 @@ internal sealed partial class StreetMapBuilder
         var ways = new Dictionary<long, MapWay>();
         var relations = new Dictionary<long, MapRelation>();
         var area = new Rect2(Flat(center) - Vector2.One * radius, Vector2.One * (radius * 2));
-        var northWest = cache.Source(new Vector3(area.Position.X, 0, area.Position.Y));
-        var southEast = cache.Source(new Vector3(area.End.X, 0, area.End.Y));
+        var context = area.Grow(RoadLevels.ApproachReach);
+        var northWest = cache.Source(new Vector3(context.Position.X, 0, context.Position.Y));
+        var southEast = cache.Source(new Vector3(context.End.X, 0, context.End.Y));
         for (var x = northWest.X; x <= southEast.X; x++)
         for (var z = northWest.Y; z <= southEast.Y; z++)
         {
@@ -72,7 +64,9 @@ internal sealed partial class StreetMapBuilder
                 if (ways.ContainsKey(way.Id) || !IsMotorRoad(way) || way.Nodes.Length < 2) continue;
                 if (!way.Nodes.All(tile.Points.ContainsKey)) continue;
                 var nodes = way.Nodes.Select(n => tile.Points[n]).ToArray();
-                if (!nodes.Any(n => area.Grow(120).HasPoint(Flat(n.Position)))) continue;
+                var limits = nodes.Aggregate(new Rect2(Flat(nodes[0].Position), Vector2.Zero),
+                    (bounds, node) => bounds.Expand(Flat(node.Position)));
+                if (!limits.Grow(1).Intersects(context)) continue;
                 ways.Add(way.Id, way);
                 foreach (var node in nodes) points.TryAdd(node.Id, node);
             }
@@ -82,7 +76,7 @@ internal sealed partial class StreetMapBuilder
 
         var segments = new List<RoadSegment>();
         var plans = ways.Values.Select(way => Plan(way, way.Nodes.Select(id => points[id]).ToArray())).ToArray();
-        var levels = RoadLevels.Find(this, plans, Height);
+        var levels = RoadLevels.Find(plans, Height);
         foreach (var plan in plans)
         {
             token.ThrowIfCancellationRequested();
@@ -92,7 +86,7 @@ internal sealed partial class StreetMapBuilder
                 var a = nodes[i - 1]; var b = nodes[i];
                 if (plan.Station[i] - plan.Station[i - 1] < .8f || !area.HasPoint(Flat(a.Position)) || !area.HasPoint(Flat(b.Position))) continue;
                 segments.Add(new RoadSegment(plan.Way, i - 1, a.Id, b.Id, plan.Lanes, plan.Bridge,
-                    plan.Tunnel || levels.Covered(plan), Profile(plan, i, Height, levels)));
+                    plan.Tunnel, Profile(plan, i, Height, levels)));
             }
         }
         var rules = StreamTurnRules.Read(relations.Values);

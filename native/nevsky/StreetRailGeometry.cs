@@ -10,15 +10,18 @@ internal sealed partial class StreetMapBuilder
         way.Tag("usage") != "disused" && way.Tag("access") != "no";
 
     private static RailTrack[] BuildRailways(List<(MapWay Way, MapPoint[] Points)> railways, IEnumerable<Vector3> stations,
-        Rect2 block, Func<Vector3, Vector3> ground, StreamRoadside roads, Dictionary<MapSurface, MeshTriangles> meshes)
+        Rect2 block, Func<Vector3, Vector3> ground, Func<Vector3, float> terrain, Func<Vector3, float?> waterLevel,
+        StreamRoadside roads, Dictionary<MapSurface, MeshTriangles> meshes)
     {
         if (railways.Count == 0) return [];
         var links = new Dictionary<long, List<(long Node, float Length)>>();
         var distances = new Dictionary<long, float>();
         var nearbyBridges = new PriorityQueue<long, float>();
         var tracks = new List<RailTrack>();
+        var positions = new Dictionary<long, Vector3>();
         foreach (var (way, nodes) in railways)
         {
+            foreach (var node in nodes) positions.TryAdd(node.Id, node.Position);
             if (way.Tag("bridge") is not ("" or "no"))
                 foreach (var node in nodes)
                     if (distances.TryAdd(node.Id, 0)) nearbyBridges.Enqueue(node.Id, 0);
@@ -48,10 +51,11 @@ internal sealed partial class StreetMapBuilder
             var points = new List<Vector3>();
             var bridge = way.Tag("bridge") is not ("" or "no");
             var finlandBridge = bridge && way.Tag("wikidata") == "Q3562936";
-            var bridgeLength = finlandBridge ? nodes.Zip(nodes.Skip(1),
+            var bridgeLength = bridge ? nodes.Zip(nodes.Skip(1),
                 (a, b) => Flat(a.Position).DistanceTo(Flat(b.Position))).Sum() : 0;
-            var firstBank = finlandBridge ? ground(nodes[0].Position).Y : 0;
-            var lastBank = finlandBridge ? ground(nodes[^1].Position).Y : 0;
+            var firstBank = bridge ? ground(nodes[0].Position).Y : 0;
+            var lastBank = bridge ? ground(nodes[^1].Position).Y : 0;
+            var tram = way.Tag("railway") == "tram";
             var railHalfWidth = Math.Clamp(Number(way.Tag("gauge"), way.Tag("railway") == "narrow_gauge" ? 750 : 1520), 500, 2200) / 2000;
             var station = 0f;
             for (var i = 1; i < nodes.Length; i++)
@@ -60,17 +64,25 @@ internal sealed partial class StreetMapBuilder
                 var length = Flat(a.Position).DistanceTo(Flat(b.Position));
                 if (length < .05f) continue;
                 var count = Math.Clamp(Mathf.CeilToInt(length / 8), 1, 512);
+                var normalA = RailNormal(i - 1);
+                var normalB = RailNormal(i);
                 if (points.Count == 0) points.Add(PointAt(0));
                 for (var j = 1; j <= count; j++)
                 {
                     var sample = PointAt(j / (float)count);
                     var prev = points[^1];
                     points.Add(sample);
-                    DrawTrack(prev, sample, railHalfWidth, station + length * (j - 1) / count,
-                        way.Tag("railway") == "tram", bridge);
+                    var from = station + length * (j - 1) / count;
+                    var to = station + length * j / count;
+                    DrawTrack(prev, sample, railHalfWidth, from, tram, bridge);
                     if (bridge)
-                        DrawDeck(prev, sample, railHalfWidth + 1.25f, station + length * (j - 1) / count,
-                            station + length * j / count, bridgeLength);
+                    {
+                        DrawDeck(prev, sample, railHalfWidth + 1.25f, from, to, finlandBridge ? bridgeLength : 0);
+                        if (!finlandBridge) DrawSupports(prev, sample, railHalfWidth + 1.25f, from, to, bridgeLength);
+                    }
+                    else if (!tram)
+                        DrawEmbankment(prev, sample, normalA.Lerp(normalB, (j - 1f) / count), normalA.Lerp(normalB, j / (float)count),
+                            railHalfWidth + .5f);
                 }
                 station += length;
 
@@ -86,6 +98,27 @@ internal sealed partial class StreetMapBuilder
             }
             if (points.Count >= 2 && way.Tag("railway") != "tram")
                 tracks.Add(new RailTrack(way.Id, points.Select(ArrayPoint).ToArray(), way.Tag("service"), way.Nodes));
+
+            Vector3 RailNormal(int i)
+            {
+                var point = nodes[i].Position;
+                var other = i == 0 ? nodes[1].Id : nodes[i - 1].Id;
+                var next = i < nodes.Length - 1 ? nodes[i + 1].Position : point;
+                var previous = i > 0 ? nodes[i - 1].Position : point;
+                if (i == 0 || i == nodes.Length - 1)
+                {
+                    var neighbor = links[nodes[i].Id].Where(link => link.Node != other)
+                        .Select(link => link.Node).Distinct().Take(2).ToArray();
+                    if (neighbor.Length == 1)
+                    {
+                        if (i == 0) previous = positions[neighbor[0]];
+                        else next = positions[neighbor[0]];
+                    }
+                }
+                var side = Lateral(previous, next);
+                var direction = previous == point ? Lateral(point, next) : Lateral(previous, point);
+                return side / Math.Max(.7f, side.Dot(direction));
+            }
         }
         var sidings = tracks.Where(t => t.Service is "siding" or "yard" or "spur")
             .Select(track => (Track: track, Path: new TravelPath(track.Points))).Where(t => t.Path.Length >= 85).ToArray();
@@ -124,6 +157,77 @@ internal sealed partial class StreetMapBuilder
         }
         return tracks.ToArray();
 
+        void DrawEmbankment(Vector3 a, Vector3 b, Vector3 normalA, Vector3 normalB, float width)
+        {
+            var middle = a.Lerp(b, .5f);
+            if (!new Rect2(Flat(a), Vector2.Zero).Expand(Flat(b)).Grow(13).Intersects(block)) return;
+            if (waterLevel(a) != null || waterLevel(b) != null || waterLevel(middle) != null) return;
+            var depth = Math.Max(a.Y - terrain(a), b.Y - terrain(b));
+            if (depth < .28f) return;
+            var length = Flat(a).DistanceTo(Flat(b));
+            var mesh = meshes[MapSurface.RailEmbankment];
+            var halfWidth = Math.Max(2.1f, width);
+            foreach (var (from, to) in roads.FreeSpans(a with { Y = terrain(a) }, b with { Y = terrain(b) },
+                margin: halfWidth + Math.Min(9, depth * 1.7f)))
+            {
+                var u = Flat(a).DistanceTo(Flat(from)) / length;
+                var v = Flat(a).DistanceTo(Flat(to)) / length;
+                var start = a.Lerp(b, u); var end = a.Lerp(b, v);
+                var left = normalA.Lerp(normalB, u); var right = normalA.Lerp(normalB, v);
+                var (topLeft, footLeft) = Section(start, left);
+                var (topRight, footRight) = Section(end, right);
+                var (topFarLeft, footFarLeft) = Section(start, -left);
+                var (topFarRight, footFarRight) = Section(end, -right);
+                mesh.Paint(new Color("#696355"));
+                mesh.ClipQuad(topFarLeft, topLeft, topRight, topFarRight, block);
+                mesh.Paint(new Color("#62674e"));
+                mesh.ClipQuad(footLeft, topLeft, topRight, footRight, block);
+                mesh.ClipQuad(topFarLeft, footFarLeft, footFarRight, topFarRight, block);
+                if (u > .01f) mesh.ClipPolygon([footFarLeft, footLeft, topLeft, topFarLeft], block, top: false);
+                if (v < .99f) mesh.ClipPolygon([footRight, footFarRight, topFarRight, topRight], block, top: false);
+            }
+
+            (Vector3 Top, Vector3 Foot) Section(Vector3 point, Vector3 normal)
+            {
+                var top = point + normal * halfWidth + Vector3.Down * .115f;
+                var spread = Math.Clamp((top.Y - terrain(top)) * 1.7f, .1f, 9);
+                var foot = top + normal * spread;
+                foot.Y = Math.Min(top.Y, terrain(foot)) - .25f;
+                return (top, foot);
+            }
+        }
+
+        void DrawSupports(Vector3 a, Vector3 b, float width, float from, float to, float total)
+        {
+            SupportAt(1.25f, abutment: true);
+            SupportAt(total - 1.25f, abutment: true);
+            var firstPier = 15 + Math.Max(0, Mathf.Ceil((from - 15) / 30)) * 30;
+            for (var station = firstPier; total >= 42 && station < Math.Min(to, total - 8); station += 30)
+                SupportAt(station, abutment: false);
+
+            void SupportAt(float station, bool abutment)
+            {
+                if (station < from || station >= to) return;
+                var center = a.Lerp(b, (station - from) / (to - from));
+                if (!Own(block, center)) return;
+                var top = center.Y - .79f;
+                var bottom = terrain(center) - .45f;
+                if (waterLevel(center) is { } level) bottom = Math.Min(bottom, level - 3);
+                if (top - bottom < 1.2f || roads.At(center).Any(road =>
+                {
+                    if (road.Tunnel && !road.OpenCut) return false;
+                    var nearest = road.Nearest(center);
+                    return nearest.Y >= bottom - .5f && nearest.Y < top + 1 &&
+                        Flat(nearest - center).Length() < road.HalfWidth + (abutment ? width : 1.3f) + 1.5f;
+                })) return;
+                var stone = meshes[MapSurface.BridgeStone];
+                stone.Paint(new Color("#838077"));
+                var along = new Vector3(b.X - a.X, 0, b.Z - a.Z).Normalized();
+                stone.Box(center with { Y = bottom }, along * (abutment ? .8f : .65f),
+                    Lateral(a, b) * (abutment ? width : width * .8f), top - bottom);
+            }
+        }
+
         void DrawDeck(Vector3 a, Vector3 b, float width, float from, float to, float total)
         {
             if (!new Rect2(Flat(a), Vector2.Zero).Expand(Flat(b)).Grow(width).Intersects(block)) return;
@@ -136,6 +240,8 @@ internal sealed partial class StreetMapBuilder
             var thickness = Vector3.Down * .65f;
             mesh.Paint(new Color("#666968"));
             mesh.ClipQuad(baseA - side, baseA + side, baseB + side, baseB - side, block);
+            mesh.ClipPolygon([baseA - side + thickness, baseB - side + thickness,
+                baseB + side + thickness, baseA + side + thickness], block, top: false);
             foreach (var shift in new[] { side, -side })
             {
                 var u = baseA + shift;

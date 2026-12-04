@@ -130,6 +130,8 @@ internal sealed class StreamScene
             MapSurface.BridgeIron => ("structures-iron", new Color("#56615e"), true),
             MapSurface.Sleepers => ("sleepers", new Color("#554b41"), false),
             MapSurface.Ballast => ("ballast", new Color("#756c60"), false),
+            MapSurface.RailEmbankment => ("rail-embankment", new Color("#696653"), true),
+            MapSurface.BuildingPassage => ("building-passage", new Color("#ada99b"), true),
             MapSurface.Curb => ("curbs", new Color("#a99e91"), false),
             MapSurface.Sett => ("paved-sett", new Color("#918478"), true),
             MapSurface.PavingSlab => ("paved-slab", new Color("#a7a29a"), true),
@@ -179,7 +181,8 @@ internal sealed class StreamScene
             materials[surfaceKey] = mat;
         }
         var detailedStructure = StreamMaterials.IsRoof(surface) || surface is MapSurface.BridgeStone or MapSurface.BridgeIron or
-            MapSurface.MonumentStone or MapSurface.MonumentPlaster or MapSurface.MonumentBronze;
+            MapSurface.RailEmbankment or MapSurface.BuildingPassage or MapSurface.MonumentStone or
+            MapSurface.MonumentPlaster or MapSurface.MonumentBronze;
         var visual = new MeshInstance3D
         {
             Name = palaceRiver ? "palace-river" : layer.Item1, Mesh = mesh, MaterialOverride = mat,

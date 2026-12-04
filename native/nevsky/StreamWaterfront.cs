@@ -7,6 +7,15 @@ internal static class StreamWaterfront
 {
     internal static bool IsRiver(MapArea area) => area.Tag("water") is "river" or "canal" || area.Tag("waterway") is "riverbank" or "canal";
 
+    internal static bool SeparatesLand(Vector2 point, Vector2 along, IReadOnlyList<MapArea> water)
+    {
+        var across = new Vector2(-along.Y, along.X).Normalized() * .22f;
+        var left = point + across;
+        var right = point - across;
+        return water.Any(area => area.Contains(new Vector3(left.X, 0, left.Y))) !=
+            water.Any(area => area.Contains(new Vector3(right.X, 0, right.Y)));
+    }
+
     internal static bool IsUntypedChannel(MapArea area)
     {
         if (area.Tag("water") != "" || area.Tag("waterway") != "" || area.Holes.Length != 0) return false;
@@ -40,7 +49,7 @@ internal static class StreamWaterfront
 
     internal static void Add(MapArea area, Func<Vector3, float> waterLevel, Rect2 block, float step, StreamRoadside roads,
         Func<Vector3, float> terrain, MeshTriangles mesh, Action<Vector2, Vector2>? markShore = null,
-        Func<Vector2, MeshTriangles>? finish = null)
+        Func<Vector2, MeshTriangles>? finish = null, IReadOnlyList<MapArea>? water = null)
     {
         var near = new Dictionary<Vector2, bool>();
         foreach (var ring in area.Holes.Prepend(area.Outer))
@@ -51,7 +60,9 @@ internal static class StreamWaterfront
             if (a.DistanceSquaredTo(b) < .0001f || !new Rect2(a, Vector2.Zero).Expand(b).Grow(.01f).Intersects(block)) continue;
             foreach (var (p, q) in Spans(a, b, step))
             {
-                if (!block.HasPoint((p + q) / 2) || !HasRoad(p) || !HasRoad(q)) continue;
+                var middle = (p + q) / 2;
+                if (!block.HasPoint(middle) || water != null && !SeparatesLand(middle, q - p, water) ||
+                    !HasRoad(p) || !HasRoad(q)) continue;
                 var start = new Vector3(p.X, 0, p.Y);
                 var end = new Vector3(q.X, 0, q.Y);
                 var topStart = terrain(start);
@@ -61,7 +72,7 @@ internal static class StreamWaterfront
                 if (!float.IsFinite(topStart) || !float.IsFinite(topEnd) ||
                     !float.IsFinite(levelStart) || !float.IsFinite(levelEnd) ||
                     topStart <= levelStart && topEnd <= levelEnd) continue;
-                var wall = finish?.Invoke((p + q) / 2) ?? mesh;
+                var wall = finish?.Invoke(middle) ?? mesh;
                 wall.Paint(new Color("#9b8d82"));
                 var span = end - start;
                 wall.ClipPolygon([start with { Y = levelStart - 3 }, end with { Y = levelEnd - 3 },

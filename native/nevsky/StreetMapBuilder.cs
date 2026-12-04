@@ -29,11 +29,14 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
         var center = new Vector3(block.GetCenter().X, 0, block.GetCenter().Y);
         var id = cache.Source(center);
         var tiles = new Dictionary<TileId, MapTile> { [id] = cache.Read(id) };
-        foreach (var x in new[] { -1, 1 })
-        foreach (var z in new[] { -1, 1 })
+        var context = block.Grow(RoadLevels.ApproachReach + 105);
+        var northWest = cache.Source(new Vector3(context.Position.X, 0, context.Position.Y));
+        var southEast = cache.Source(new Vector3(context.End.X, 0, context.End.Y));
+        for (var x = northWest.X; x <= southEast.X; x++)
+        for (var z = northWest.Y; z <= southEast.Y; z++)
         {
-            var corner = cache.Source(center + new Vector3(x * (length * .5f + 105), 0, z * (length * .5f + 105)));
-            if (!tiles.ContainsKey(corner) && cache.Contains(corner)) tiles[corner] = cache.Read(corner);
+            var neighbor = new TileId(x, z);
+            if (neighbor != id && cache.Contains(neighbor)) tiles[neighbor] = cache.Read(neighbor);
         }
         token.ThrowIfCancellationRequested();
         var points = new Dictionary<long, MapPoint>();
@@ -61,6 +64,9 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
         var lampSites = new List<(string Id, Vector3 Point, long Way, bool Bridge)>();
         var passages = new List<StreamBuildingCuts.Passage>();
         var bridgeEdges = new List<(string Id, long Way, Vector3 A, Vector3 B)>();
+        var bridgeSections = new List<(StreamRoadside.Road Road, int Segment, int Sample)>();
+        var palaceBankEdges = new List<(Vector2 A, Vector2 B)>();
+        var tunnelPortals = new List<(Vector3 Point, Vector3 Side)>();
         var props = new List<StreetProp>();
         var trees = new List<StreamTree>();
         var footprints = new List<float[][]>();
@@ -91,12 +97,21 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
                 if (limits.Grow(1).Intersects(bounds.Grow(350))) railways.Add((way, positions));
                 continue;
             }
-            if (limits.Grow(1).Intersects(junctionBounds.Grow(145)) && IsMotorRoad(way))
+            var motorRoad = IsMotorRoad(way);
+            if (limits.Grow(1).Intersects(context) && motorRoad)
                 roadPlans.Add((Plan(way, positions), positions, limits.Grow(1).Intersects(junctionBounds)));
+            if (!motorRoad && way.Tag("tunnel") == "building_passage" && MotorRoads.Contains(way.Tag("highway")) &&
+                limits.Grow(6).Intersects(bounds))
+            {
+                var width = StreamLanes.Read(way).Width;
+                for (var i = 1; i < positions.Length; i++)
+                    AddPassage(way, AtGround(positions[i - 1].Position) + Vector3.Up * .14f,
+                        AtGround(positions[i].Position) + Vector3.Up * .14f, width, unpaved: true);
+            }
             if (limits.Grow(1).Intersects(bounds) && Barrier(way) != null)
                 barriers.Add((way, positions.Select(p => p.Position).ToArray()));
         }
-        var roadLevels = RoadLevels.Find(this, roadPlans.Select(road => road.Plan), (x, z) => Height(x, z, road: true));
+        var roadLevels = RoadLevels.Find(roadPlans.Select(road => road.Plan), (x, z) => Height(x, z, road: true));
         foreach (var (plan, nodes, draw) in roadPlans)
             if (draw) AddRoad(plan, nodes);
         var crossings = StreamJunctions.Build(junctionLinks).Where(crossing => crossing.Bounds.Intersects(block)).ToArray();
@@ -108,12 +123,19 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
             if (roadside.JoinCarriageways(road, ways) is not { } join) continue;
             joins.Add(road, join);
             if (road.Way < join.Other && join.HasGap)
+            {
                 role[MapSurface.Road].ClipQuad(join.NearA, join.NearB, join.FarB, join.FarA, block);
+                if (road.Bridge)
+                    Deck(join.NearA, join.NearB, join.FarB, join.FarA, BridgeMaterial(road.Way), false, false);
+            }
         }
+        foreach (var (road, segment, sample) in bridgeSections)
+            DrawBridge(road, segment, sample, joins.GetValueOrDefault(road).Side);
         foreach (var (road, side, surface, face) in pavingFaces)
             if (!joins.TryGetValue(road, out var join) || side != join.Side)
                 StreamJunctions.AddOutside(role[surface], face, block, crossings, roadside, road.Way);
         var shoreTerrain = new StreamShoreTerrain(block, terrainStep);
+        var waterAreas = shore.Select(water => water.Area).ToArray();
         SampleDryTerrain();
         foreach (var (area, level) in shore)
         {
@@ -121,8 +143,12 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
             var spans = StreamWaterfront.ContourCells(area, block, terrainStep);
             if (StreamWaterfront.IsRiver(area))
                 StreamWaterfront.Add(area, level, block, terrainStep, roadside, DryMeshHeight, role[MapSurface.Quay],
-                    (a, b) => spans.Add(new Rect2(a, Vector2.Zero).Expand(b).Grow(.02f)),
-                    withPalaceLook ? p => role[palaceSite.IsQuay(p) ? MapSurface.PalaceQuay : MapSurface.Quay] : null);
+                    (a, b) =>
+                    {
+                        spans.Add(new Rect2(a, Vector2.Zero).Expand(b).Grow(.02f));
+                        if (palaceSite.IsQuay(a.Lerp(b, .5f))) palaceBankEdges.Add((a, b));
+                    },
+                    withPalaceLook ? p => role[palaceSite.IsQuay(p) ? MapSurface.PalaceQuay : MapSurface.Quay] : null, waterAreas);
             shoreTerrain.Add(area, level, spans);
             if (area.Tag("water") != "sea" && area.Bounds.Intersects(block))
                 waters.Add(area.Outer.Append(area.Outer[0]).Select(p => ArrayPoint(p with { Y = level(p) })).ToArray());
@@ -131,6 +157,10 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
             for (var i = 0; i < landMesh.Length; i++)
                 landMesh[i] = dryLandMesh[i] with { Y = LandHeight(dryLandMesh[i], dryLandMesh[i].Y) };
         WriteTerrain();
+        foreach (var road in roadside.Roads)
+            if (road.Tunnel && new Rect2(Flat(road.A), Vector2.Zero).Expand(Flat(road.B))
+                .Grow(road.HalfWidth + TunnelCutOffset + 2).Intersects(block)) BuildTunnelLining(road);
+        foreach (var (point, side) in tunnelPortals) BuildTunnelPortal(point, side);
         var roofShells = StreamRoofShells.Assemble(areas).Where(CanCloseRoofShell).Select(shell => (Shell: shell,
             Parent: envelopes.FirstOrDefault(candidate => candidate.Bounds.Grow(.25f).Encloses(shell.Bounds) &&
                 shell.Outline.All(point => InOutline(candidate, point))))).ToArray();
@@ -186,7 +216,8 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
             var p = lamp.Bridge ? lamp.Point : lamp.Point with { Y = MeshHeight(lamp.Point) };
             props.Add(new StreetProp(lamp.Id, "pole", null, ArrayPoint(p), 0, 2, 0));
         }
-        AddFences(areas, shore.Select(w => w.Area).ToArray(), barriers, bridgeEdges, roadside, block, DryMeshHeight, props, crossings, token);
+        AddFences(areas, waterAreas, barriers, bridgeEdges, roadside, joins, block, DryMeshHeight,
+            props, crossings, palaceBankEdges, palaceSite.IsQuay, token);
         if (crossings.Length != 0)
         {
             props.RemoveAll(prop => crossings.Any(c => c.Covers(CityData.Point(prop.Point), 1.5f)));
@@ -204,7 +235,7 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
             StreamTrees.AddTrunk(tree, role[MapSurface.TreeTrunks]);
         }
         var tracks = BuildRailways(railways, points.Values.Where(p => p.RailStation).Select(p => p.Position), block,
-            AtGround, roadside, role);
+            AtGround, p => LandHeight(p, DryLandHeight(p, Height(p.X, p.Z))), RailWaterLevel, roadside, role);
         var turns = StreamTurnRules.Read(relations.Values);
         var graph = BuildRoads(roads, points, turns.Nodes);
         var parks = areas.Where(IsGreen).Where(a => a.Bounds.Intersects(block)).Select(a => a.Outer.Select(ArrayPoint).ToArray()).ToArray();
@@ -222,6 +253,13 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
         }
 
         Vector3 AtGround(Vector3 p) => p with { Y = Height(p.X, p.Z) };
+
+        float? RailWaterLevel(Vector3 point)
+        {
+            foreach (var water in shore)
+                if (water.Area.Contains(point)) return water.Level(point);
+            return null;
+        }
 
         Func<Vector3, float> WaterLevel(MapArea area)
         {
@@ -244,8 +282,7 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
             var lanes = plan.Lanes;
             var width = lanes.Width;
             var bridge = plan.Bridge;
-            var openCut = roadLevels.Covered(plan);
-            var tunnel = plan.Tunnel || openCut;
+            var tunnel = plan.Tunnel;
             var heights = plan.Points;
             var station = plan.Station;
             var mergeJunction = !bridge && !tunnel && way.Tag("tunnel") != "building_passage" &&
@@ -256,17 +293,23 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
                 if (Flat(a).DistanceSquaredTo(Flat(b)) < .64f) continue;
                 var extent = new Rect2(Flat(a), Vector2.Zero).Expand(Flat(b)).Grow(width * .5f + 28);
                 if (!extent.Intersects(junctionBounds)) continue;
-                var left = RoadNormal(heights, i - 1) * width / 2;
-                var right = RoadNormal(heights, i) * width / 2;
+                var left = roadLevels.PortalNormal(way.Id, nodes[i - 1].Id, RoadNormal(heights, i - 1)) * width / 2;
+                var right = roadLevels.PortalNormal(way.Id, nodes[i].Id, RoadNormal(heights, i)) * width / 2;
                 var distance = Flat(a).DistanceTo(Flat(b));
                 var profile = Profile(plan, i, (x, z) => Height(x, z, road: true), roadLevels);
-                if (mergeJunction)
+                if (mergeJunction && !roadLevels.OpenCut(plan, i, .5f))
                     junctionLinks.Add(new StreamJunctions.Link(nodes[i - 1].Id, nodes[i].Id, profile[0], profile[^1], width, distance));
                 if (!extent.Intersects(bounds)) continue;
-                if (way.Tag("tunnel") == "building_passage")
-                    passages.Add(new StreamBuildingCuts.Passage(profile[0], profile[^1], width + .6f));
+                if (tunnel && i == 1 && roadLevels.IsTunnelPortal(nodes[0].Id)) tunnelPortals.Add((profile[0], left));
+                if (tunnel && i == heights.Length - 1 && roadLevels.IsTunnelPortal(nodes[^1].Id))
+                    tunnelPortals.Add((profile[^1], right));
                 var count = profile.Length - 1;
                 var (walkLeft, walkRight) = tunnel ? (false, false) : StreamRoadside.Sidewalks(way);
+                if (bridge)
+                {
+                    walkLeft |= way.Tag("sidewalk:left") == "separate";
+                    walkRight |= way.Tag("sidewalk:right") == "separate";
+                }
                 for (int k = 1; k <= count; k++)
                 {
                     var t = k / (float)count;
@@ -275,14 +318,17 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
                     var l = left.Lerp(right, u);
                     var r = left.Lerp(right, t);
                     var q = profile[k - 1];
+                    if (way.Tag("tunnel") == "building_passage") AddPassage(way, q, p, width);
+                    var openCut = roadLevels.OpenCut(plan, i, (t + u) * .5f);
                     role[MapSurface.Road].ClipQuad(q - l, q + l, p + r, p - r, block);
-                    var road = new StreamRoadside.Road(q, p, width * .5f, way.Id, bridge, tunnel,
+                    var road = new StreamRoadside.Road(q, p, width * .5f, way.Id, bridge, tunnel || openCut,
                         walkLeft, walkRight, openCut, l, r);
                     roadside.Add(road);
-                    if (!bridge && !tunnel) grade.Add(q, p, width * .5f);
+                    if (bridge) bridgeSections.Add((road, i, k));
+                    if (!bridge && !tunnel && !openCut) grade.Add(q, p, width * .5f);
                     if (lanes.Total > 1 && width >= 5 && way.Tag("lane_markings") != "no")
                         AddMarkings(q, p, l, r, lanes, station[i - 1] + distance * u);
-                    if ((walkLeft || walkRight) && extent.Intersects(block))
+                    if ((walkLeft || walkRight) && !openCut && extent.Intersects(block))
                     {
                         var lip = Vector3.Up * .10f;
                         foreach (var sign in new[] { -1, 1 })
@@ -302,28 +348,42 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
                                 curbB + cap + dr.Normalized() * .145f, curbB + cap]));
                         }
                     }
-                    if (bridge)
-                    {
-                        var ll = l + l.Normalized() * (walkLeft ? 1.38f : 0);
-                        var lr = r + r.Normalized() * (walkLeft ? 1.38f : 0);
-                        var rl = l + l.Normalized() * (walkRight ? 1.38f : 0);
-                        var rr = r + r.Normalized() * (walkRight ? 1.38f : 0);
-                        var leftLip = Vector3.Up * (walkLeft ? .10f : 0);
-                        var rightLip = Vector3.Up * (walkRight ? .10f : 0);
-                        bridgeEdges.Add(($"bridge/{way.Id}/{i}/{k}/1", way.Id, q + ll + leftLip, p + lr + leftLip));
-                        bridgeEdges.Add(($"bridge/{way.Id}/{i}/{k}/2", way.Id, q - rl + rightLip, p - rr + rightLip));
-                        var deckMaterial = way.Tags.GetValueOrDefault("bridge:material", way.Tag("material"));
-                        Deck(q + ll + leftLip, p + lr + leftLip, p - rr + rightLip, q - rl + rightLip, deckMaterial);
-                    }
-                    if (tunnel) TunnelSides(q, p, l, r, openCut);
                 }
                 roads.Add(new RoadSegment(way, i - 1, nodes[i - 1].Id, nodes[i].Id, lanes, bridge, tunnel, profile));
                 if (way.Tag("lit") == "yes" && !tunnel && width >= 5)
-                    AddLamps(way.Id, profile, left, right, station[i - 1], bridge);
+                {
+                    var side = lanes.OneWay != 0 ? -lanes.OneWay : walkRight && !walkLeft ? -1 : 1;
+                    AddLamps(way.Id, profile, left * side, right * side, station[i - 1], bridge,
+                        side == 1 ? walkLeft : walkRight);
+                }
             }
         }
 
-        void Deck(Vector3 a, Vector3 b, Vector3 c, Vector3 d, string material)
+        void AddPassage(MapWay way, Vector3 a, Vector3 b, float width, bool unpaved = false) =>
+            passages.Add(new StreamBuildingCuts.Passage(a, b, width + .6f,
+                Math.Clamp(Number(way.Tag("maxheight"), 5.5f), 2, 6.5f), unpaved));
+
+        string BridgeMaterial(long way) => ways[way].Tags.GetValueOrDefault("bridge:material", ways[way].Tag("material"));
+
+        void DrawBridge(StreamRoadside.Road road, int segment, int sample, int innerSide)
+        {
+            var walkLeft = road.WalkLeft && innerSide != 1;
+            var walkRight = road.WalkRight && innerSide != -1;
+            var leftLip = Vector3.Up * (walkLeft ? .10f : 0);
+            var rightLip = Vector3.Up * (walkRight ? .10f : 0);
+            var a = road.A + Edge(road.LeftA, walkLeft) + leftLip;
+            var b = road.B + Edge(road.LeftB, walkLeft) + leftLip;
+            var c = road.B - Edge(road.LeftB, walkRight) + rightLip;
+            var d = road.A - Edge(road.LeftA, walkRight) + rightLip;
+            var id = $"bridge/{road.Way}/{segment}/{sample}";
+            if (innerSide != 1) bridgeEdges.Add(($"{id}/1", road.Way, a, b));
+            if (innerSide != -1) bridgeEdges.Add(($"{id}/2", road.Way, d, c));
+            Deck(a, b, c, d, BridgeMaterial(road.Way), innerSide != 1, innerSide != -1);
+
+            static Vector3 Edge(Vector3 lateral, bool walk) => walk ? lateral + lateral.Normalized() * 1.38f : lateral;
+        }
+
+        void Deck(Vector3 a, Vector3 b, Vector3 c, Vector3 d, string material, bool left, bool right)
         {
             var mesh = role[material switch
             {
@@ -332,25 +392,79 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
                 _ => MapSurface.Structures
             }];
             var drop = Vector3.Down * .55f;
-            mesh.ClipQuad(a, b, b + drop, a + drop, block);
-            mesh.ClipQuad(c, d, d + drop, c + drop, block);
+            if (left) mesh.ClipQuad(a, b, b + drop, a + drop, block);
+            if (right) mesh.ClipQuad(c, d, d + drop, c + drop, block);
             mesh.ClipQuad(a + drop, d + drop, c + drop, b + drop, block);
         }
 
-        void TunnelSides(Vector3 from, Vector3 to, Vector3 left, Vector3 right, bool openCut)
+        void BuildTunnelLining(StreamRoadside.Road road)
         {
-            const float clear = 4.8f;
-            var limit = openCut ? 6.5f : clear;
-            var highA = Math.Clamp(Height(from.X, from.Z) - from.Y, 0, limit);
-            var highB = Math.Clamp(Height(to.X, to.Z) - to.Y, 0, limit);
-            if (highA < .2f && highB < .2f) return;
-            left += left.Normalized() * .35f;
-            right += right.Normalized() * .35f;
-            var upA = Vector3.Up * highA; var upB = Vector3.Up * highB;
-            role[MapSurface.Structures].ClipQuad(from + left, to + right, to + right + upB, from + left + upA, block);
-            role[MapSurface.Structures].ClipQuad(to - right, from - left, from - left + upA, to - right + upB, block);
-            if (!openCut && highA >= clear && highB >= clear)
-                role[MapSurface.Structures].ClipQuad(from - left + upA, from + left + upA, to + right + upB, to - right + upB, block);
+            var from = road.A;
+            var to = road.B;
+            var left = road.LeftA;
+            var right = road.LeftB;
+            var innerA = left + left.Normalized() * TunnelWallOffset;
+            var innerB = right + right.Normalized() * TunnelWallOffset;
+            var walls = role[MapSurface.Structures];
+            var toe = Vector3.Down * .025f;
+            foreach (var side in new[] { -1, 1 })
+            {
+                var start = from + innerA * side;
+                var end = to + innerB * side;
+                walls.ClipQuad(from + left * side + toe, start + toe, end + toe, to + right * side + toe, block);
+                if (!road.OpenCut)
+                {
+                    InsideWall(start, end, start + Vector3.Up * TunnelClearance, end + Vector3.Up * TunnelClearance, side);
+                    continue;
+                }
+
+                var outerA = Flat(from + (left + left.Normalized() * TunnelCutOffset) * side);
+                var outerB = Flat(to + (right + right.Normalized() * TunnelCutOffset) * side);
+                var edge = outerB - outerA;
+                if (edge.LengthSquared() < .0001f) continue;
+                foreach (var (a, b) in StreamWaterfront.Spans(outerA, outerB, terrainStep))
+                {
+                    var p = start.Lerp(end, (a - outerA).Dot(edge) / edge.LengthSquared());
+                    var q = start.Lerp(end, (b - outerA).Dot(edge) / edge.LengthSquared());
+                    var outerP = GroundEdge(a, p.Y);
+                    var outerQ = GroundEdge(b, q.Y);
+                    var topP = p with { Y = outerP.Y };
+                    var topQ = q with { Y = outerQ.Y };
+                    InsideWall(p, q, topP, topQ, side);
+                    walls.ClipQuad(topP, outerP, outerQ, topQ, block);
+                }
+            }
+            if (!road.OpenCut)
+            {
+                var roof = Vector3.Up * TunnelClearance;
+                walls.ClipPolygon([from - innerA + roof, to - innerB + roof,
+                    to + innerB + roof, from + innerA + roof], block, top: false);
+            }
+
+            void InsideWall(Vector3 a, Vector3 b, Vector3 topA, Vector3 topB, int side) =>
+                walls.ClipPolygon(side == 1 ? [b + toe, a + toe, topA, topB] : [a + toe, b + toe, topB, topA],
+                    block, top: false);
+        }
+
+        void BuildTunnelPortal(Vector3 point, Vector3 side)
+        {
+            var edge = side + side.Normalized() * TunnelCutOffset;
+            var left = point - edge;
+            var right = point + edge;
+            var height = point.Y + TunnelClearance;
+            foreach (var (a, b) in StreamWaterfront.Spans(Flat(left), Flat(right), terrainStep))
+            {
+                var topA = GroundEdge(a, height + .16f);
+                var topB = GroundEdge(b, height + .16f);
+                role[MapSurface.Structures].ClipPolygon([topA with { Y = height }, topB with { Y = height }, topB, topA],
+                    block, top: false);
+            }
+        }
+
+        Vector3 GroundEdge(Vector2 point, float floor)
+        {
+            var sample = new Vector3(point.X, 0, point.Y);
+            return sample with { Y = Math.Max(floor, DryMeshHeight(sample)) + .025f };
         }
 
         void AddMarkings(Vector3 a, Vector3 b, Vector3 left, Vector3 right, StreamLanes lanes, float traveled)
@@ -375,7 +489,7 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
             }
         }
 
-        void AddLamps(long idWay, Vector3[] profile, Vector3 left, Vector3 right, float traveled, bool bridge)
+        void AddLamps(long idWay, Vector3[] profile, Vector3 left, Vector3 right, float traveled, bool bridge, bool walk)
         {
             var meters = Flat(profile[0]).DistanceTo(Flat(profile[^1]));
             for (float t = (32 - traveled % 32) % 32; t < meters; t += 32)
@@ -384,7 +498,8 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
                 var station = fraction * (profile.Length - 1);
                 var i = Math.Min(Mathf.FloorToInt(station), profile.Length - 2);
                 var side = left.Lerp(right, fraction);
-                var p = profile[i].Lerp(profile[i + 1], station - i) + side + side.Normalized() * (bridge ? -.20f : 1.1f);
+                var p = profile[i].Lerp(profile[i + 1], station - i) + side +
+                    side.Normalized() * (bridge && !walk ? -.20f : 1.1f) + Vector3.Up * (bridge && walk ? .10f : 0);
                 if (!Own(block, p)) continue;
                 lampSites.Add(($"map-pole/{idWay}/{(int)(traveled + t)}", p, idWay, bridge));
             }
@@ -519,8 +634,9 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
                     shellsByParent[area.Key].Any(shell => shell.Top >= height * .92f))) return;
             var cuts = new StreamBuildingCuts();
             var cutBounds = area.Bounds.Grow(.18f);
-            foreach (var passage in passages)
-                if (passage.Bounds.Grow(5).Intersects(cutBounds)) cuts.AddPassage(passage, approach: 5);
+            var buildingPassages = passages.Where(passage => passage.Bounds.Grow(.25f).Intersects(cutBounds)).ToArray();
+            foreach (var passage in buildingPassages)
+                cuts.AddPassage(passage, passage.Clearance, approach: .25f);
             if (baseY < ground + 4.5f && !StreamFacades.RoofOnly(area))
                 foreach (var road in BuildingRoads(area, owner))
                     cuts.AddPassage(new StreamBuildingCuts.Passage(road.A, road.B, road.HalfWidth * 2 + .6f), 4.5f, .12f);
@@ -557,6 +673,13 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
             roof.Add(area, mesh, cuts);
             footprints.Add(polygon.Select(ArrayPoint).ToArray());
             if (StreamFacades.RoofOnly(area)) return;
+            if (buildingPassages.Length > 0)
+            {
+                var lining = role[MapSurface.BuildingPassage];
+                lining.Paint(wall.Darkened(.28f));
+                foreach (var passage in buildingPassages)
+                    StreamBuildingCuts.AddLining(passage, area, baseY, roof.Eaves, lining, role[MapSurface.Paved], MeshHeight);
+            }
             var kind = area.Tag("building");
             var windowed = !useModel && StreamFacades.HasWindows(area, parent);
             var facadeSurface = monument && !windowed ? StreamMaterials.Monument(material) : StreamFacades.Surface(material, kind, windowed);
@@ -695,7 +818,7 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
             }
         }
 
-        float DryLandHeight(Vector3 p, float y) => roadside.NearTunnelPortal(p, grade.At(p.X, p.Z, y));
+        float DryLandHeight(Vector3 p, float y) => grade.At(p.X, p.Z, y);
 
         float LandHeight(Vector3 p, float dry)
         {
@@ -748,6 +871,7 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
         return edges.Select(edge => edge with
         {
             Next = adjacency[edge.To].Where(next => edge.From != next.To &&
+                Math.Abs(edge.Points[^1][1] - next.Points[0][1]) < .55f &&
                 turns[(edge.To, edge.Way)].All(rule => rule.Allows(next.Way))).Select(next => next.Id).ToArray()
         }).ToArray();
 

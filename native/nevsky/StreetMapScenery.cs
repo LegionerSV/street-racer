@@ -57,8 +57,10 @@ internal sealed partial class StreetMapBuilder
     }
 
     private static void AddFences(MapArea[] areas, MapArea[] water, List<(MapWay Way, Vector3[] Points)> barriers,
-        List<(string Id, long Way, Vector3 A, Vector3 B)> bridges, StreamRoadside roadside, Rect2 block,
-        Func<Vector3, float> height, List<StreetProp> props, StreamJunctions.Crossing[] crossings, CancellationToken token)
+        List<(string Id, long Way, Vector3 A, Vector3 B)> bridges, StreamRoadside roadside,
+        IReadOnlyDictionary<StreamRoadside.Road, StreamRoadside.Join> joins, Rect2 block,
+        Func<Vector3, float> height, List<StreetProp> props, StreamJunctions.Crossing[] crossings,
+        List<(Vector2 A, Vector2 B)> palaceBankEdges, Func<Vector2, bool> onPalaceBank, CancellationToken token)
     {
         var explicitFences = new List<(Vector3 A, Vector3 B)>();
         foreach (var (way, line) in barriers)
@@ -69,7 +71,7 @@ internal sealed partial class StreetMapBuilder
             var taggedWidth = Number(way.Tag("width"), fence == "wall" ? .65f : .12f);
             for (var i = 1; i < line.Length; i++)
                 AddLine($"osm-fence/{way.Id}/{i}", line[i - 1], line[i], fence,
-                    Math.Clamp(taggedHeight, .25f, 25), Math.Clamp(taggedWidth, .05f, 6), snap: fence == "park", explicitSource: true);
+                    Math.Clamp(taggedHeight, .25f, 25), Math.Clamp(taggedWidth, .05f, 6), explicitSource: true);
         }
         foreach (var area in areas)
         {
@@ -82,6 +84,13 @@ internal sealed partial class StreetMapBuilder
         }
         foreach (var (id, way, a, b) in bridges)
             AddSection(id, a, b, "bridge", 1.04f, .12f, way);
+        foreach (var (a, b) in palaceBankEdges.Distinct())
+        {
+            var start = new Vector3(a.X, 0, a.Y);
+            var end = new Vector3(b.X, 0, b.Y);
+            var id = FormattableString.Invariant($"palace-bank/{a.X:F2}/{a.Y:F2}");
+            AddSection(id, start with { Y = height(start) }, end with { Y = height(end) }, "embankment", 0, 0, 0);
+        }
 
         const float reach = 60;
         var banks = water.Where(StreamWaterfront.IsRiver).ToArray();
@@ -94,16 +103,21 @@ internal sealed partial class StreetMapBuilder
         {
             if (road.Bridge || road.Tunnel || !Own(block.Grow(14), road.A.Lerp(road.B, .5f))) continue;
             var normal = new Vector3(road.Line.Y, 0, -road.Line.X).Normalized();
+            var innerSide = joins.GetValueOrDefault(road).Side;
             var left = Bank(road.WalkLeft, 1);
             var right = Bank(road.WalkRight, -1);
             var side = left.Score < right.Score ? left : right;
             if (side.Score >= reach || Math.Abs(left.Score - right.Score) <= .2f) continue;
             if (!roadside.FacesWater(side.A.Lerp(side.B, .5f), side.Shore, road.Way)) continue;
+            var bankPoint = Flat(side.Shore);
+            if (onPalaceBank(bankPoint) && palaceBankEdges.Any(edge => edge.A.Lerp(edge.B, .5f).DistanceSquaredTo(bankPoint) < 10 * 10))
+                continue;
             var tag = FormattableString.Invariant($"bank/{road.Way}/{road.A.X:F2}/{road.A.Z:F2}");
             AddSection(tag, side.A, side.B, "embankment", 0, 0, road.Way);
 
             (Vector3 A, Vector3 B, Vector3 Shore, float Score) Bank(bool walk, int sign)
             {
+                if (sign == innerSide) return (default, default, default, float.PositiveInfinity);
                 var offset = normal * ((road.HalfWidth + (walk ? 1.48f : .35f)) * sign) + Vector3.Up * (walk ? .1f : 0);
                 var a = road.A + offset; var b = road.B + offset;
                 var middle = a.Lerp(b, .5f);
@@ -117,7 +131,8 @@ internal sealed partial class StreetMapBuilder
                     if (squared <= .0001f) continue;
                     var nearest = Flat(start) + edge * Math.Clamp(Flat(middle - start).Dot(edge) / squared, 0, 1);
                     var toBank = nearest - Flat(middle);
-                    if (toBank.Dot(Flat(normal * sign)) <= 0 || toBank.LengthSquared() >= best) continue;
+                    if (toBank.Dot(Flat(normal * sign)) <= 0 || toBank.LengthSquared() >= best ||
+                        !StreamWaterfront.SeparatesLand(nearest, edge, water)) continue;
                     best = toBank.LengthSquared();
                     closest = new Vector3(nearest.X, middle.Y, nearest.Y);
                 }
@@ -140,6 +155,7 @@ internal sealed partial class StreetMapBuilder
                 if (snap)
                 {
                     var along = q - p;
+                    if (explicitFences.Any(pair => NearExplicit(pair, p.Lerp(q, .5f), along))) continue;
                     p = roadside.SnapParkEdge(p, along);
                     q = roadside.SnapParkEdge(q, along);
                 }
@@ -152,7 +168,7 @@ internal sealed partial class StreetMapBuilder
         {
             var part = 0;
             foreach (var (p, q) in roadside.FreeSpans(a, b, skip, bridge: fence == "bridge", crossings: crossings,
-                margin: fence == "embankment" ? .62f : Math.Max(.22f, wide / 2 + .12f)))
+                margin: fence == "embankment" ? .62f : Math.Max(.22f, wide / 2 + .12f), embankment: fence == "embankment"))
             {
                 var piece = part++;
                 var center = p.Lerp(q, .5f);

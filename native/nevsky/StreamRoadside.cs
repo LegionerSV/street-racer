@@ -48,19 +48,24 @@ internal sealed class StreamRoadside
         var name = way.Tag("name");
         var category = way.Tag("highway");
         var direction = Direction(way);
-        if (road.Bridge || road.Tunnel || direction == 0 || name.Length == 0 ||
-            category.EndsWith("_link", StringComparison.Ordinal) || way.Tag("tunnel") == "building_passage") return null;
+        if (road.Tunnel || direction == 0 || name.Length == 0 ||
+            category.EndsWith("_link", StringComparison.Ordinal) || way.Tag("tunnel") == "building_passage" ||
+            HasDivider(way)) return null;
+        var quay = name.Contains("набережн", StringComparison.OrdinalIgnoreCase);
+        var pairedEdges = road.Bridge || quay || way.Tag("sidewalk:left") == "no" && way.Tag("sidewalk:right") == "separate";
+        var maxGap = pairedEdges ? 4.5f : 2;
+        var maxHeightDelta = road.Bridge ? .9f : .25f;
         var along = road.Line.Normalized() * direction;
         var normal = new Vector2(along.Y, -along.X);
         var nearest = float.PositiveInfinity;
         Join? result = null;
         foreach (var group in Around(road.A.Lerp(road.B, .5f), road.Line.Length() / 2 + road.HalfWidth + 22)
-            .Where(other => other.Way != road.Way && !other.Bridge && !other.Tunnel).GroupBy(other => other.Way))
+            .Where(other => other.Way != road.Way && other.Bridge == road.Bridge && !other.Tunnel).GroupBy(other => other.Way))
         {
             var otherWay = ways[group.Key];
             var opposite = Direction(otherWay);
             if (opposite == 0 || otherWay.Tag("name") != name || otherWay.Tag("highway") != category ||
-                Layer(otherWay) != Layer(way) || otherWay.Tag("tunnel") == "building_passage") continue;
+                Layer(otherWay) != Layer(way) || otherWay.Tag("tunnel") == "building_passage" || HasDivider(otherWay)) continue;
             var a = Across(road.A);
             var b = Across(road.B);
             if (a == null || b == null) continue;
@@ -75,13 +80,14 @@ internal sealed class StreamRoadside
                 (Vector3 Edge, float Gap)? best = null;
                 foreach (var other in group)
                 {
-                    if (other.Line.Normalized().Dot(along) * opposite > -.985f) continue;
+                    if (other.Line.Normalized().Dot(along) * opposite > (pairedEdges ? -.96f : -.985f)) continue;
                     var t = Mathf.Clamp(Flat(point - other.A).Dot(along) / other.Line.Dot(along), 0, 1);
                     var center = other.A.Lerp(other.B, t);
                     var offset = Flat(center - point);
                     var clearance = offset.Dot(normal) - road.HalfWidth - other.HalfWidth;
-                    if (Math.Abs(offset.Dot(along)) > .25f || Math.Abs(center.Y - point.Y) > .25f ||
-                        clearance is < -1.6f or > 2 || clearance >= (best?.Gap ?? float.PositiveInfinity)) continue;
+                    if (Math.Abs(offset.Dot(along)) > (pairedEdges ? .8f : .25f) ||
+                        Math.Abs(center.Y - point.Y) > maxHeightDelta || clearance < -1.6f || clearance > maxGap ||
+                        clearance >= (best?.Gap ?? float.PositiveInfinity)) continue;
                     best = (center + other.LeftA.Lerp(other.LeftB, t) * opposite, clearance);
                 }
                 return best;
@@ -96,6 +102,7 @@ internal sealed class StreamRoadside
             _ => 0
         };
         static string Layer(MapWay way) => way.Tag("layer") is "" ? "0" : way.Tag("layer");
+        static bool HasDivider(MapWay way) => way.Tag("divider") is "yes" or "median" or "grass" or "barrier";
     }
 
     internal void Add(Road road)
@@ -125,10 +132,10 @@ internal sealed class StreamRoadside
         List<List<Vector3>>? polygons = null;
         foreach (var road in roads)
         {
-            var below = road.Bridge ? .57f : .07f;
-            var ceiling = road.Tunnel && !road.OpenCut ? 4.65f : float.PositiveInfinity;
+            var below = road.Bridge ? .57f : road.Tunnel ? .28f : .07f;
+            var ceiling = road.Tunnel && !road.OpenCut ? StreetMapBuilder.TunnelClearance - .05f : float.PositiveInfinity;
             if (high < Math.Min(road.A.Y, road.B.Y) - below || low > Math.Max(road.A.Y, road.B.Y) + ceiling) continue;
-            var margin = road.Bridge ? .15f : 0;
+            var margin = road.Bridge ? .15f : road.Tunnel ? StreetMapBuilder.TunnelCutOffset : 0;
             var width = Math.Max(road.LeftA.Length(), road.LeftB.Length()) + margin;
             if (!new Rect2(Flat(road.A), Vector2.Zero).Expand(Flat(road.B)).Grow(width).Intersects(bounds)) continue;
             var footprint = road.Footprint(margin);
@@ -195,38 +202,21 @@ internal sealed class StreamRoadside
         return result;
     }
 
-    internal float NearTunnelPortal(Vector3 point, float ground)
-    {
-        var height = ground;
-        foreach (var road in At(point))
-        {
-            if (!road.Tunnel) continue;
-            var nearest = road.Nearest(point);
-            var depth = ground - nearest.Y;
-            if (depth < .05f || !road.OpenCut && depth > 5.1f) continue;
-            var across = Flat(point - nearest).Length();
-            var edge = road.HalfWidth + .4f;
-            if (across >= edge + 3.4f) continue;
-            var low = Mathf.Lerp(nearest.Y - .22f, ground, Mathf.SmoothStep(edge, edge + 3.4f, across));
-            height = Math.Min(height, low);
-        }
-        return height;
-    }
-
     internal bool FacesWater(Vector3 bank, Vector3 shore, long way) =>
         !Around(bank.Lerp(shore, .5f), Flat(shore - bank).Length() / 2 + 2).Any(road => road.Way != way && !road.Tunnel &&
             Covered(bank, shore with { Y = bank.Y }, road, road.HalfWidth + .25f, 1.5f, out _, out _));
 
     internal IEnumerable<(Vector3 A, Vector3 B)> FreeSpans(Vector3 a, Vector3 b, long skip = 0, bool bridge = false,
-        IReadOnlyList<StreamJunctions.Crossing>? crossings = null, float margin = .22f)
+        IReadOnlyList<StreamJunctions.Crossing>? crossings = null, float margin = .22f, bool embankment = false)
     {
         List<(float Start, float End)> spans = [(0, 1)];
         var delta = b - a;
         foreach (var road in At(a.Lerp(b, .5f)))
         {
             if (road.Tunnel || road.Way == skip) continue;
-            var width = road.HalfWidth + (bridge && road.Bridge ? 1.55f : margin);
-            if (Covered(a, b, road, width, road.Bridge && bridge ? 1.25f : .75f, out var lo, out var hi)) Cut(lo, hi);
+            var width = road.HalfWidth + (road.Bridge && (bridge || embankment) ? 1.55f : margin);
+            var tolerance = road.Bridge && embankment ? float.PositiveInfinity : road.Bridge && bridge ? 1.25f : .75f;
+            if (Covered(a, b, road, width, tolerance, out var lo, out var hi)) Cut(lo, hi);
             if (spans.Count == 0) yield break;
         }
         if (crossings != null)

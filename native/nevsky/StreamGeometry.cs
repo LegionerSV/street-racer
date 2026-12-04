@@ -8,7 +8,7 @@ internal enum MapSurface
     TreeTrunks, Wagons, Vessels, BrickFacade, StoneFacade, ModernFacade, WoodFacade, BareBrickFacade, BareStoneFacade,
     BareModernFacade, BareWoodFacade, FacadeTrim, BrickRecessedFacade, StoneRecessedFacade, ModernRecessedFacade,
     WoodRecessedFacade, PlasterRecessedFacade, FacadeWindowTrim, FacadeGlass, FacadeArchitecture, BarePlasterFacade,
-    Sett, PavingSlab, Curb, Ballast, BridgeStone, BridgeIron,
+    Sett, PavingSlab, Curb, Ballast, BridgeStone, BridgeIron, RailEmbankment, BuildingPassage,
     RoofTile, RoofSeam, RoofSlate, RoofFelt, RoofCopper, RoofGold, RoofStone, RoofPlaster,
     MonumentStone, MonumentPlaster, MonumentBronze, PalaceCollision, PalacePaving, PalaceQuay, PalaceSlabs
 }

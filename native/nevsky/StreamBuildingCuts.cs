@@ -8,7 +8,7 @@ internal sealed class StreamBuildingCuts
     private const float EdgeMargin = .004f;
     private readonly List<Prism> masks = [];
 
-    internal readonly record struct Passage(Vector3 A, Vector3 B, float Width)
+    internal readonly record struct Passage(Vector3 A, Vector3 B, float Width, float Clearance = 5.5f, bool Unpaved = false)
     {
         internal Rect2 Bounds => new Rect2(Flat(A), Vector2.Zero).Expand(Flat(B)).Grow(Width / 2);
     }
@@ -64,6 +64,43 @@ internal sealed class StreamBuildingCuts
         var along = new Vector3(line.X, 0, line.Y).Normalized() * approach;
         Add([passage.A - along + side, passage.B + along + side, passage.B + along - side, passage.A - along - side], -1000, clearance,
             passage.A, line * ((passage.B.Y - passage.A.Y) / line.LengthSquared()));
+    }
+
+    internal static void AddLining(Passage passage, MapArea area, float floor, float eaves, MeshTriangles mesh,
+        MeshTriangles paving, Func<Vector3, float> ground)
+    {
+        var line = Flat(passage.B - passage.A);
+        if (line.LengthSquared() < .0001f || passage.Width <= 0 || !passage.Bounds.Intersects(area.Bounds)) return;
+        var side = new Vector3(line.Y, 0, -line.X).Normalized() * (passage.Width / 2);
+        var a = passage.A - side;
+        var b = passage.B - side;
+        var c = passage.B + side;
+        var d = passage.A + side;
+        var ceiling = Vector3.Up * passage.Clearance;
+        var walls = new List<Vector3>[]
+        {
+            [a + Vector3.Down * .25f, b + Vector3.Down * .25f, b + ceiling, a + ceiling],
+            [c + Vector3.Down * .25f, d + Vector3.Down * .25f, d + ceiling, c + ceiling],
+            [a + ceiling, b + ceiling, c + ceiling, d + ceiling]
+        };
+        var outside = new List<List<Vector3>>();
+        foreach (var (p, q, r, s) in MapAreas.GroundSlices(area, passage.Bounds))
+        {
+            Vector3[] slice = [p, q, r, s];
+            foreach (var face in walls)
+            {
+                outside.Clear();
+                var piece = StreamMeshClip.Convex(face, slice, outside);
+                piece = StreamMeshClip.Keep(piece, point => point.Y - floor, outside);
+                piece = StreamMeshClip.Keep(piece, point => eaves - point.Y, outside);
+                mesh.Polygon(piece, top: false);
+            }
+            if (!passage.Unpaved) continue;
+            outside.Clear();
+            var surface = StreamMeshClip.Convex([a, b, c, d], slice, outside);
+            paving.Paint(new Color("#78766c"));
+            paving.Polygon(surface.ConvertAll(point => point with { Y = Math.Max(point.Y, ground(point) + .03f) }), top: true);
+        }
     }
 
     internal void AddArchedOpening(MapArea area, float floor, float height)

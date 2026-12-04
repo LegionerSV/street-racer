@@ -6,15 +6,67 @@ using Godot;
 
 internal sealed partial class StreetMapBuilder
 {
+    internal const float TunnelClearance = 5.7f;
+    internal const float TunnelWallOffset = .35f;
+    internal const float TunnelCutOffset = .55f;
+
     private sealed class RoadLevels
     {
         private const float DeckDepth = .55f;
         private const float RoadClearance = 3.5f;
+        internal const float ApproachReach = 320;
         private readonly Slopes raised = new();
         private readonly Slopes lowered = new();
+        private readonly Dictionary<long, float> tunnelDepths = new();
+        private readonly HashSet<long> tunnelPortals = [];
+        private readonly Dictionary<(long Way, long Node), Vector3> portalNormals = new();
+        private readonly Dictionary<(long Way, int Segment), List<(float Depth, float Distance, bool Reverse)>> approaches = new();
+        private readonly Dictionary<long, StructureSpan> spans = new();
 
-        internal float Lift(RoadPlan road, float station) => raised.At(road, station) - lowered.At(road, station);
-        internal bool Covered(RoadPlan road) => lowered.Corrections.ContainsKey(road.Way.Id);
+        private readonly record struct Link(long To, float Length, RoadPlan Plan, int From, int End);
+        private readonly record struct StructureSpan(float Start, float End, float Length, float Offset, bool Reverse);
+
+        internal float StructureHeight(RoadPlan road, float station)
+        {
+            var span = spans[road.Way.Id];
+            var along = span.Offset + (span.Reverse ? road.Station[^1] - station : station);
+            var height = Mathf.Lerp(span.Start, span.End, along / Math.Max(.05f, span.Length));
+            if (!road.Bridge || span.Length < .05f) return height;
+            var ramp = Math.Min(span.Length * .40f, 90);
+            var rise = Math.Min(6.5f, ramp * .08f / 1.875f);
+            return height + rise * Smoother(Math.Min(along, span.Length - along) / ramp);
+        }
+
+        internal float Lift(RoadPlan road, int segment, float fraction)
+        {
+            var station = Mathf.Lerp(road.Station[segment - 1], road.Station[segment], fraction);
+            return raised.At(road, station) - Drop(road, segment, fraction, station);
+        }
+
+        internal bool OpenCut(RoadPlan road, int segment, float fraction) => !road.Bridge && !road.Tunnel &&
+            Drop(road, segment, fraction, Mathf.Lerp(road.Station[segment - 1], road.Station[segment], fraction)) > .10f;
+
+        internal bool HasCut(RoadPlan road, int segment) => lowered.Corrections.ContainsKey(road.Way.Id) ||
+            approaches.ContainsKey((road.Way.Id, segment));
+
+        internal bool IsTunnelPortal(long node) => tunnelPortals.Contains(node);
+
+        internal Vector3 PortalNormal(long way, long node, Vector3 normal) =>
+            portalNormals.TryGetValue((way, node), out var shared) ? (shared.Dot(normal) < 0 ? -shared : shared) : normal;
+
+        private float Drop(RoadPlan road, int segment, float fraction, float station)
+        {
+            var depth = tunnelDepths.GetValueOrDefault(road.Way.Id);
+            if (approaches.TryGetValue((road.Way.Id, segment), out var entries))
+                foreach (var (drop, distance, reverse) in entries)
+                {
+                    var along = (road.Station[segment] - road.Station[segment - 1]) * (reverse ? 1 - fraction : fraction);
+                    depth = Math.Max(depth, drop * (1 - Smoother((distance + along) / Ramp(drop))));
+                }
+            return Math.Max(depth, lowered.At(road, station));
+        }
+
+        private static float Ramp(float depth) => Math.Clamp(depth * 31.25f, 100, ApproachReach);
 
         private sealed class Slopes
         {
@@ -44,13 +96,12 @@ internal sealed partial class StreetMapBuilder
             private static float Fade(float lift, float distance) => lift * (1 - Smoother(distance / Math.Max(35, lift * 25)));
         }
 
-        internal static RoadLevels Find(StreetMapBuilder builder, IEnumerable<RoadPlan> roads, Func<float, float, float> terrain)
+        internal static RoadLevels Find(IEnumerable<RoadPlan> roads, Func<float, float, float> terrain)
         {
             var plans = roads.ToDictionary(road => road.Way.Id);
-            var bridges = plans.Values.Where(road => road.Bridge && road.Way.Tag("bridge") != "movable").ToArray();
+            var bridges = plans.Values.Where(road => road.Bridge).OrderBy(Layer).ThenBy(road => road.Way.Id).ToArray();
             var result = new RoadLevels();
-            if (bridges.Length == 0) return result;
-            var links = new Dictionary<long, List<(long To, float Length, RoadPlan Plan)>>();
+            var links = new Dictionary<long, List<Link>>();
             foreach (var road in plans.Values)
             for (var i = 1; i < road.Points.Length; i++)
             {
@@ -59,9 +110,13 @@ internal sealed partial class StreetMapBuilder
                 var length = road.Station[i] - road.Station[i - 1];
                 if (!links.TryGetValue(from, out var fromLinks)) links[from] = fromLinks = [];
                 if (!links.TryGetValue(to, out var toLinks)) links[to] = toLinks = [];
-                fromLinks.Add((to, length, road));
-                toLinks.Add((from, length, road));
+                if (length < .05f) continue;
+                fromLinks.Add(new Link(to, length, road, i - 1, i));
+                toLinks.Add(new Link(from, length, road, i, i - 1));
             }
+            result.JoinStructureProfiles(plans.Values, links, terrain);
+            result.FitTunnels(plans.Values, links, terrain);
+            if (bridges.Length == 0) return result;
             var connections = new Dictionary<(long Upper, long Lower), (Vector3 A, Vector3 B)[]>();
             (Vector3 A, Vector3 B)[] Connections(RoadPlan upper, RoadPlan lower, float radius)
             {
@@ -102,7 +157,7 @@ internal sealed partial class StreetMapBuilder
                     var bounds = new Rect2(Flat(road.Points[segment - 1]), Vector2.Zero)
                         .Expand(Flat(road.Points[segment])).Grow(road.Lanes.Width / 2);
                     if (!bridgeBounds.Any(candidate => bounds.Intersects(candidate))) continue;
-                    var mesh = builder.Profile(road, segment, terrain);
+                    var mesh = Profile(road, segment, terrain, result, corrected: road.Tunnel);
                     for (var i = 1; i < mesh.Length; i++)
                         index.Add(new StreamRoadside.Road(mesh[i - 1], mesh[i], road.Lanes.Width / 2, road.Way.Id,
                             road.Bridge, road.Tunnel, false, false));
@@ -113,7 +168,7 @@ internal sealed partial class StreetMapBuilder
             {
                 var length = bridge.Station[segment] - bridge.Station[segment - 1];
                 if (length < .8f) continue;
-                var mesh = builder.Profile(bridge, segment, terrain);
+                var mesh = Profile(bridge, segment, terrain, result, corrected: false);
                 for (var i = 1; i < mesh.Length; i++)
                 {
                     var a = mesh[i - 1]; var b = mesh[i];
@@ -129,7 +184,7 @@ internal sealed partial class StreetMapBuilder
                         var minStation = float.PositiveInfinity;
                         var maxStation = float.NegativeInfinity;
                         var deficit = 0f;
-                        var maxHeight = lowerPlan.Way.Tag("covered") == "yes" ? Number(lowerPlan.Way.Tag("maxheight"), 0) : 0;
+                        var maxHeight = Number(lowerPlan.Way.Tag("maxheight"), 0);
                         var lowerHere = !lower.Bridge && !lower.Tunnel && maxHeight >= 2;
                         foreach (var point in overlap)
                         {
@@ -142,10 +197,11 @@ internal sealed partial class StreetMapBuilder
                             var atBridgeEnd = Math.Min(station, bridge.Station[^1] - station) < Math.Min(12, bridge.Station[^1] * .35f);
                             var atLowerEnd = Math.Min(Flat(q - lowerPlan.Points[0]).LengthSquared(),
                                 Flat(q - lowerPlan.Points[^1]).LengthSquared()) < 16 * 16;
-                            if (!lower.Bridge && !lower.Tunnel && atBridgeEnd && atLowerEnd) continue;
+                            if (!lowerHere && !lower.Bridge && !lower.Tunnel && atBridgeEnd && atLowerEnd) continue;
                             if (lowerHere) station = StationAt(lowerPlan, q);
                             minStation = Math.Min(minStation, station);
                             maxStation = Math.Max(maxStation, station);
+                            if (lower.Bridge) q.Y += result.raised.At(lowerPlan, StationAt(lowerPlan, q));
                             var clearance = lowerHere ? Math.Clamp(maxHeight, RoadClearance, 6.5f) : RoadClearance;
                             deficit = Math.Max(deficit, q.Y - p.Y + DeckDepth + clearance + .18f);
                         }
@@ -156,6 +212,129 @@ internal sealed partial class StreetMapBuilder
                 }
             }
             return result;
+        }
+
+        private void JoinStructureProfiles(IEnumerable<RoadPlan> plans, Dictionary<long, List<Link>> links,
+            Func<float, float, float> terrain)
+        {
+            var structures = plans.Where(road => road.Bridge || road.Tunnel).OrderBy(road => road.Way.Id).ToArray();
+            var visited = new HashSet<long>();
+            foreach (var road in structures)
+            {
+                var first = road.Way.Nodes[0];
+                var last = road.Way.Nodes[^1];
+                if (Next(road, first) == null) AddChain(road, first);
+                else if (Next(road, last) == null) AddChain(road, last);
+            }
+            foreach (var road in structures) AddChain(road, road.Way.Nodes[0]);
+
+            RoadPlan? Next(RoadPlan road, long node)
+            {
+                var connections = links[node];
+                if (connections.Count != 2) return null;
+                var other = connections[0].Plan == road ? connections[1].Plan : connections[0].Plan;
+                return other != road && other.Tunnel == road.Tunnel && other.Bridge == road.Bridge &&
+                    Layer(other) == Layer(road) && (other.Way.Nodes[0] == node || other.Way.Nodes[^1] == node) ? other : null;
+            }
+
+            void AddChain(RoadPlan seed, long node)
+            {
+                var chain = new List<(RoadPlan Road, float Offset, bool Reverse)>();
+                var start = seed.Points[seed.Way.Nodes[0] == node ? 0 : ^1];
+                var end = start;
+                var length = 0f;
+                for (RoadPlan? road = seed; road != null && visited.Add(road.Way.Id); road = Next(road, node))
+                {
+                    var reverse = road.Way.Nodes[0] != node;
+                    chain.Add((road, length, reverse));
+                    length += road.Station[^1];
+                    node = road.Way.Nodes[reverse ? 0 : ^1];
+                    end = road.Points[reverse ? 0 : ^1];
+                }
+                var startHeight = terrain(start.X, start.Z);
+                var endHeight = terrain(end.X, end.Z);
+                foreach (var (road, offset, reverse) in chain)
+                    spans[road.Way.Id] = new StructureSpan(startHeight, endHeight, length, offset, reverse);
+            }
+        }
+
+        private void FitTunnels(IEnumerable<RoadPlan> plans,
+            Dictionary<long, List<Link>> links, Func<float, float, float> terrain)
+        {
+            var seen = new HashSet<long>();
+            foreach (var start in plans.Where(plan => plan.Tunnel).OrderBy(plan => plan.Way.Id))
+            {
+                if (!seen.Add(start.Way.Id)) continue;
+                var group = new List<RoadPlan> { start };
+                var depth = 0f;
+                for (var member = 0; member < group.Count; member++)
+                {
+                    var road = group[member];
+                    for (var i = 1; i < road.Points.Length; i++)
+                    {
+                        foreach (var point in Profile(road, i, terrain, this, corrected: false))
+                            depth = Math.Max(depth, point.Y + 6.5f - terrain(point.X, point.Z));
+                    }
+                    foreach (var node in road.Way.Nodes)
+                    foreach (var link in links[node])
+                        if (link.Plan.Tunnel && Layer(link.Plan) == Layer(start) && seen.Add(link.Plan.Way.Id))
+                            group.Add(link.Plan);
+                }
+
+                var members = group.Select(road => road.Way.Id).ToHashSet();
+                foreach (var road in group)
+                {
+                    tunnelDepths[road.Way.Id] = depth;
+                    foreach (var (node, adjacent) in new[] { (0, 1), (road.Points.Length - 1, road.Points.Length - 2) })
+                    {
+                        var portal = road.Way.Nodes[node];
+                        if (links[portal].Count(link => members.Contains(link.Plan.Way.Id)) != 1) continue;
+                        AddApproach(portal, road.Way.Id, road.Points[adjacent], road.Way.Tag("name"), depth, links);
+                    }
+                }
+            }
+        }
+
+        private void AddApproach(long portal, long tunnel, Vector3 previous, string name, float depth, Dictionary<long, List<Link>> links)
+        {
+            var node = portal;
+            var distance = 0f;
+            var visited = new HashSet<long>();
+            while (distance < Ramp(depth) && visited.Add(node))
+            {
+                Link? continuation = null;
+                var score = .35f;
+                foreach (var option in links[node])
+                {
+                    if (option.Plan.Bridge || option.Plan.Tunnel || visited.Contains(option.To)) continue;
+                    var from = option.Plan.Points[option.From];
+                    var direction = Flat(option.Plan.Points[option.End] - from).Normalized();
+                    var alignment = direction.Dot(Flat(from - previous).Normalized());
+                    if (alignment < .35f) continue;
+                    if (name.Length > 0 && option.Plan.Way.Tag("name") == name) alignment += .5f;
+                    if (alignment < score || alignment == score && continuation is { } current &&
+                        (option.Plan.Way.Id, option.To).CompareTo((current.Plan.Way.Id, current.To)) >= 0) continue;
+                    continuation = option;
+                    score = alignment;
+                }
+                if (continuation is not { } link) break;
+                if (node == portal)
+                {
+                    tunnelPortals.Add(portal);
+                    var point = link.Plan.Points[link.From];
+                    var entrance = Lateral(previous, point);
+                    var approach = Lateral(point, link.Plan.Points[link.End]);
+                    var shared = (entrance + approach).Normalized();
+                    shared /= Math.Max(.7f, shared.Dot(entrance));
+                    portalNormals[(tunnel, portal)] = portalNormals[(link.Plan.Way.Id, portal)] = shared;
+                }
+                var segment = (link.Plan.Way.Id, Math.Max(link.From, link.End));
+                if (!approaches.TryGetValue(segment, out var values)) approaches[segment] = values = [];
+                values.Add((depth, distance, link.From > link.End));
+                previous = link.Plan.Points[link.From];
+                node = link.To;
+                distance += link.Length;
+            }
         }
 
         private static float Layer(RoadPlan plan) => float.TryParse(plan.Way.Tag("layer"), NumberStyles.Float,

@@ -85,8 +85,12 @@ public partial class SadovayaCheck : Node3D
             Check(hit.Name == "", $"Проезд под аркой, смещение {offset:+0.0;-0.0;0.0} м: {hit.Name} {hit.Point}");
         }
         var ceiling = Surface(middle + Vector3.Up * 2, middle + Vector3.Up * 24);
-        Check(ceiling.Name == "buildings" || ceiling.Name.StartsWith("facade-", StringComparison.Ordinal),
-            $"Над проездом остаётся объём арки: {ceiling.Name}, {ceiling.Point.Y - middle.Y:F2} м");
+        var clearance = ceiling.Point.Y - middle.Y;
+        Check(ceiling.Name == "building-passage" && Math.Abs(clearance - 5.5f) < .05f,
+            $"Под аркой есть перекрытие с просветом {clearance:F2} м");
+        var volume = Surface(middle + Vector3.Up * 5.7f, middle + Vector3.Up * 24);
+        Check(volume.Name == "buildings" || volume.Name.StartsWith("facade-", StringComparison.Ordinal),
+            $"Над перекрытием остаётся объём арки: {volume.Name}");
 
         var poles = stream.FindChildren("*", "StaticBody3D", true, false).OfType<CityObstacle>()
             .Where(p => p.Prop.Kind == "pole" && p.GlobalPosition.DistanceSquaredTo(bank with { Y = p.GlobalPosition.Y }) < 115 * 115)
