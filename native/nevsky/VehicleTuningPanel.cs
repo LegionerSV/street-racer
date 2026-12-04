@@ -38,9 +38,7 @@ public partial class VehicleTuningPanel : PanelContainer
         rows.AddChild(new HSeparator());
         rows.AddChild(new Label { Text = "Пресет" });
         choices = new OptionButton { Name = "Presets", FocusMode = FocusModeEnum.None, AccessibilityName = "Пресет" };
-        choices.AddItem("Текущая игра");
-        choices.AddItem("До изменений");
-        foreach (var preset in presets.Items) choices.AddItem(preset.Name);
+        ShowPresets();
         choices.ItemSelected += LoadPreset;
         rows.AddChild(choices);
 
@@ -119,6 +117,14 @@ public partial class VehicleTuningPanel : PanelContainer
         status.Text = $"Загружен пресет «{choices.GetItemText(index)}».";
     }
 
+    private void ShowPresets()
+    {
+        choices.Clear();
+        choices.AddItem("Текущая игра");
+        choices.AddItem("До изменений");
+        foreach (var preset in presets.Items) choices.AddItem(preset.Name);
+    }
+
     private void SavePreset()
     {
         var name = presetName.Text.Trim();
@@ -134,12 +140,13 @@ public partial class VehicleTuningPanel : PanelContainer
             status.Text = "Это имя уже занято. Введите другое.";
             return;
         }
-        if (presets.Save(name, Car.Handling) != Error.Ok)
+        var error = presets.Save(name, Car.Handling);
+        if (error != Error.Ok)
         {
-            status.Text = "Не удалось сохранить пресет.";
+            status.Text = error == Error.AlreadyExists ? "Это имя уже занято. Введите другое." : "Не удалось сохранить пресет.";
             return;
         }
-        choices.AddItem(name);
+        ShowPresets();
         choices.Select(choices.ItemCount - 1);
         presetName.Clear();
         presetName.ReleaseFocus();

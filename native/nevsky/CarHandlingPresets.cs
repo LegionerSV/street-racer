@@ -35,11 +35,29 @@ internal sealed class CarHandlingPresets(string path)
 
     internal Error Save(string name, CarHandling handling)
     {
-        if (name.Length is 0 or > 36 || Contains(name)) return Error.InvalidParameter;
-        using var config = new ConfigFile();
-        for (int i = 0; i <= items.Count; i++)
+        if (name.Length is 0 or > 36) return Error.InvalidParameter;
+        try
         {
-            var preset = i < items.Count ? items[i] : new Preset(name, handling);
+            using var guard = new System.IO.FileStream(ProjectSettings.GlobalizePath(path + ".lock"),
+                System.IO.FileMode.OpenOrCreate, System.IO.FileAccess.Write, System.IO.FileShare.None);
+            return SaveLocked(name, handling);
+        }
+        catch (UnauthorizedAccessException) { return Error.FileNoPermission; }
+        catch (System.IO.IOException) { return Error.FileCantOpen; }
+    }
+
+    private Error SaveLocked(string name, CarHandling handling)
+    {
+        var current = new CarHandlingPresets(path);
+        var (loadError, skipped) = current.Load();
+        if (loadError != Error.Ok) return loadError;
+        if (skipped > 0) return Error.FileCorrupt;
+        if (current.Contains(name)) return Error.AlreadyExists;
+        current.items.Add(new Preset(name, handling));
+        using var config = new ConfigFile();
+        for (int i = 0; i < current.items.Count; i++)
+        {
+            var preset = current.items[i];
             string section = $"preset_{i}";
             config.SetValue(section, "name", preset.Name);
             var values = preset.Handling.Values();
@@ -48,7 +66,11 @@ internal sealed class CarHandlingPresets(string path)
         string temporary = path + ".tmp";
         var error = config.Save(temporary);
         if (error == Error.Ok) error = DirAccess.RenameAbsolute(temporary, path);
-        if (error == Error.Ok) items.Add(new Preset(name, handling));
+        if (error == Error.Ok)
+        {
+            items.Clear();
+            items.AddRange(current.items);
+        }
         else if (FileAccess.FileExists(temporary)) DirAccess.RemoveAbsolute(temporary);
         return error;
     }

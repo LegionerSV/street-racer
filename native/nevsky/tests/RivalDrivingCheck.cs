@@ -36,7 +36,18 @@ public partial class RivalDrivingCheck : Node3D
         var path = new StationPath(points, 7);
         var racer = NativeFleet.Instance.Racer(Colors.Goldenrod, null);
         AddChild(racer);
-        var driver = new RivalDriver(path, laps, new RacerTraits(.85f, .5f, .8f), 0);
+        var traits = new RacerTraits(.85f, .5f, .8f);
+        var virtualDriver = new RivalDriver(path, laps, traits, 0);
+        virtualDriver.Place(racer, 0);
+        for (int i = 0; i < 180; i++) virtualDriver.StepVirtual(200, 0, 1f / 60);
+        Check(virtualDriver.PositionForGap(racer, false, 0).Z < racer.Position.Z - 15 &&
+            virtualDriver.PositionForGap(racer, true, 0) == racer.Position,
+            "Вдали соперник оценивает помехи от своей позиции на маршруте, рядом — от физического кузова");
+        var wheel = (Node3D)racer.FindChild("Wheel0", true, false);
+        var restingWheel = wheel.Basis;
+        virtualDriver.Place(racer, 0, 1f / 60);
+        Check(!restingWheel.IsEqualApprox(wheel.Basis), "При движении вне физической зоны колёса продолжают вращаться");
+        var driver = new RivalDriver(path, laps, traits, 0);
         driver.Place(racer, 0);
         Input.ActionPress("left");
         Input.ActionPress("handbrake");
