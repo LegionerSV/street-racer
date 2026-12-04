@@ -193,12 +193,12 @@ public partial class StreetGame
                     for (int lane = 0; lane < t.Road.Offsets.Length; lane++)
                     {
                         if (lane == (t.AvoidanceLane ?? t.Lane) % t.Road.Offsets.Length) continue;
-                        if (!LaneClear(t.Road.Offsets[lane])) continue;
+                        if (!LaneClear(t.Road.LaneOffset(t.Path, t.Travel, lane))) continue;
                         t.AvoidanceLane = lane;
                         break;
                     }
                 }
-                else if (t.AvoidanceLane != null && LaneClear(t.Road.Offsets.ElementAtOrDefault(t.Lane % t.Road.Offsets.Length)))
+                else if (t.AvoidanceLane != null && LaneClear(t.Road.LaneOffset(t.Path, t.Travel, t.Lane)))
                     t.AvoidanceLane = null;
             }
             if (t.Next?.Shared == true && traffic.Any(other => other != t && other.Road.Way == t.Next.Way &&
@@ -233,27 +233,31 @@ public partial class StreetGame
             if (t.Travel >= stop) { t.Travel = stop; t.Speed = 0; }
             if (t.Travel >= t.Path.Length && t.Next is { } next)
             {
+                var nextPath = new TravelPath(next.Points);
+                var lane = next.ContinuingLane(t.Road, t.Path, nextPath, t.AvoidanceLane ?? t.Lane);
+                if (next.ContinuesTaper(t.Road)) t.Lane = lane;
                 t.Travel = Mathf.Max(0, t.Travel - t.Path.Length);
                 t.Previous = t.Road;
                 t.Road = next;
                 trafficTurns.Enter(t.Ways, next.Way);
-                t.Path = new TravelPath(next.Points);
+                t.Path = nextPath;
                 t.Next = null;
                 t.AvoidanceLane = null;
                 t.Guide = null;
                 EnsureGuide(t);
             }
             frame = t.Guide!.Sample(t.Travel + t.GuideOffset);
-            var offset = t.Road.Offsets.Length == 0 ? 0 : t.Road.Offsets[(t.AvoidanceLane ?? t.Lane) % t.Road.Offsets.Length];
-            t.Offset = Mathf.MoveToward(t.Offset, offset, dt * 1.5f);
+            var offset = t.Road.LaneOffset(t.Path, t.Travel, t.AvoidanceLane ?? t.Lane);
+            var slope = t.Road.LaneSlope(t.Path, t.Travel, t.AvoidanceLane ?? t.Lane);
+            t.Offset = Mathf.MoveToward(t.Offset, offset, dt * (1.5f + t.Speed * Math.Abs(slope)));
             var forward = frame.Forward;
             var point = frame.Point + forward.Cross(Vector3.Up) * t.Offset;
             t.Point = point;
-            t.Forward = forward;
+            t.Forward = (forward + forward.Cross(Vector3.Up) * slope).Normalized();
             var distance = t.Vehicle.Visible ? distanceToPlayer : point.DistanceTo(p);
             var ahead = t.Vehicle.Visible ? inFront : (point - p).Dot(playerHeading) >= distance * .3f;
             var visible = distance <= (ahead ? quality == 3 ? 280 : 420 : t.Vehicle.Visible ? 245 : 220);
-            t.Vehicle.Follow(point, forward, t.Speed, visible && stream!.IsReady(frame.Point), p, dt,
+            t.Vehicle.Follow(point, t.Forward, t.Speed, visible && stream!.IsReady(frame.Point), p, dt,
                 t.Speed < wasMoving - .015f || desired < .2f, turnDirection, seconds, yielding: yielding);
 
             void Sense(TrafficMotion other, bool player)
@@ -341,7 +345,7 @@ public partial class StreetGame
             var station = path.Length * (.1f + .8f * (float)NativeFleet.Seed(id * 113));
             var sample = path.Sample(station);
             var lane = id % Math.Max(1, entry.Offsets.Length);
-            var offset = entry.Offsets.ElementAtOrDefault(lane);
+            var offset = entry.LaneOffset(path, station, lane);
             var point = sample.Point + sample.Forward.Cross(Vector3.Up) * offset;
             var delta = point - player;
             if (delta.LengthSquared() < 38 * 38 || Mathf.Abs(delta.Y) > 8 ||

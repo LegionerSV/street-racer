@@ -48,15 +48,26 @@ internal sealed class TravelPath
 
     internal (Vector3 Point, Vector3 Forward) Sample(float distance)
     {
-        distance = Mathf.Clamp(distance, 0, Length);
-        var index = System.Array.BinarySearch(lengths, distance);
-        if (index < 0) index = ~index;
-        index = Mathf.Clamp(index, 1, points.Length - 1);
+        var (index, fraction) = Section(distance);
         var a = points[index - 1];
         var b = points[index];
         var diff = b - a;
         var direction = new Vector3(diff.X, 0, diff.Z).Normalized();
-        return (a.Lerp(b, Mathf.Clamp((distance - lengths[index - 1]) /
-            Mathf.Max(.001f, lengths[index] - lengths[index - 1]), 0, 1)), direction);
+        return (a.Lerp(b, fraction), direction);
+    }
+
+    internal float Interpolate(float[] samples, float distance)
+    {
+        var (index, fraction) = Section(distance);
+        return Mathf.Lerp(samples[index - 1], samples[index], fraction);
+    }
+
+    private (int Index, float Fraction) Section(float distance)
+    {
+        distance = Mathf.Clamp(distance, 0, Length);
+        var index = System.Array.BinarySearch(lengths, distance);
+        if (index < 0) index = ~index;
+        index = Mathf.Clamp(index, 1, points.Length - 1);
+        return (index, Mathf.Clamp((distance - lengths[index - 1]) / Mathf.Max(.001f, lengths[index] - lengths[index - 1]), 0, 1));
     }
 }

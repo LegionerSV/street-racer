@@ -38,6 +38,8 @@ public partial class RoadStreamingRegressions : Node3D
         var path = OS.GetCmdlineUserArgs().Single(arg => arg.StartsWith("--map-cache=", StringComparison.Ordinal))[12..];
         city.TileCache = cache = new MapTileCache(path, city.Center);
         var builder = new StreetMapBuilder(cache, city);
+        CheckLaneTaper(city, builder, 59.9425465, 30.3167755, 836341927, 548349398, 2507563567, dropsLeft: true);
+        CheckLaneTaper(city, builder, 59.9394495, 30.3088099, 346532154, 346532155, 2452137139, sideStreet: true);
         marata = city.ToLocal(59.9211646, 30.3441599);
         bridge = city.ToLocal(59.9085244, 30.3183700);
         var roads = builder.RoadNetwork(marata, 300, CancellationToken.None).Roads;
@@ -131,6 +133,51 @@ public partial class RoadStreamingRegressions : Node3D
     }
 
     public override void _ExitTree() => cache?.Dispose();
+
+    private void CheckLaneTaper(CityData city, StreetMapBuilder builder, double lat, double lon, long wide, long narrow, long node,
+        bool dropsLeft = false, bool sideStreet = false)
+    {
+        var target = city.ToLocal(lat, lon);
+        var roads = builder.RoadNetwork(target, 220, CancellationToken.None).Roads;
+        var entry = roads.Single(road => road.Way == wide && road.To == node);
+        var exit = roads.Single(road => road.Way == narrow && road.From == node);
+        var path = new TravelPath(entry.Points);
+        var exitPath = new TravelPath(exit.Points);
+        var sections = new[] { -30f, -20f, -12f, -6f, -1f, 1f }.Select(distance =>
+            distance < 0 ? path.Sample(path.Length + distance) : exitPath.Sample(distance)).ToArray();
+        var triangles = sections.SelectMany(section => new[] { Cell(section.Point),
+            Cell(section.Point + section.Forward.Cross(Vector3.Up) * 6) }).Distinct().ToDictionary(key => key, key =>
+            builder.Build(key, CancellationToken.None).Surfaces[MapSurface.Road].Vertices.Chunk(3)
+                .Select(face => face.Select(point => new Vector2(point.X, point.Z)).ToArray()).ToArray());
+        var widths = sections.Select(section =>
+        {
+            var side = section.Forward.Cross(Vector3.Up);
+            for (var step = 1; step <= 60; step++)
+            {
+                var point = section.Point + side * (.1f * step);
+                if (!triangles[Cell(point)].Any(face => Geometry2D.IsPointInPolygon(new Vector2(point.X, point.Z), face)))
+                    return .1f * (step - 1);
+            }
+            return 6;
+        }).ToArray();
+        Check(entry.Next.Contains(exit.Id) && widths[1] > widths[2] + .25f && widths[2] > widths[3] + .20f &&
+            Math.Abs(widths[3] - exit.Width / 2) < .35f && (sideStreet || Math.Abs(widths[^2] - widths[^1]) < .3f),
+            $"{entry.Name}: переход {entry.Lanes}→{exit.Lanes}, правый край в метрах: {string.Join(", ", widths.Select(w => $"{w:F2}"))}");
+
+        var dropped = dropsLeft ? 0 : entry.Offsets.Length - 1;
+        var adjacent = dropsLeft ? 1 : dropped - 1;
+        var middle = path.Length - 12;
+        var separation = Math.Abs(entry.LaneOffset(path, middle, dropped) - entry.LaneOffset(path, middle, adjacent));
+        var matches = Enumerable.Range(0, entry.Offsets.Length).All(lane =>
+        {
+            var next = exit.ContinuingLane(entry, path, exitPath, lane);
+            return Math.Abs(entry.LaneOffset(path, path.Length, lane) - exit.LaneOffset(exitPath, 0, next)) < .01f;
+        });
+        Check(matches && separation is > .2f and < 2.4f,
+            $"{entry.Name}: траектории совпадают на стыке {matches}, между сливающимися полосами за 12 м осталось {separation:F2} м");
+
+        Vector2I Cell(Vector3 point) => new(Mathf.FloorToInt(point.X / city.Size), Mathf.FloorToInt(-point.Z / city.Size));
+    }
 
     private void WriteTunnelFixture(string path, CityData city)
     {

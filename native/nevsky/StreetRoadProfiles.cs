@@ -18,12 +18,12 @@ internal sealed partial class StreetMapBuilder
     }
 
     private static Vector3[] Profile(RoadPlan road, int i, Func<float, float, float> terrain, RoadLevels levels,
-        bool corrected = true)
+        bool corrected = true, bool dense = false)
     {
         var a = road.Points[i - 1]; var b = road.Points[i];
         var distance = road.Station[i] - road.Station[i - 1];
         var structure = road.Bridge || road.Tunnel;
-        var count = Math.Clamp(Mathf.CeilToInt(distance / (structure || corrected && levels.HasCut(road, i) ? 2.5f : 12)), 1, 256);
+        var count = Math.Clamp(Mathf.CeilToInt(distance / (dense || structure || corrected && levels.HasCut(road, i) ? 2.5f : 12)), 1, 256);
         var points = new Vector3[count + 1];
         for (var j = 0; j <= count; j++)
         {
@@ -129,6 +129,9 @@ internal sealed partial class StreetMapBuilder
         return height / 6 - cache.Datum;
     }
 
+    private RoadTapers FindRoadTapers(IEnumerable<RoadPlan> plans, RoadLevels levels) => RoadTapers.Find(plans, (road, end) =>
+        end ? Profile(road, road.Points.Length - 1, RoadHeight, levels)[^1].Y : Profile(road, 1, RoadHeight, levels)[0].Y);
+
     internal (RoadInfo[] Roads, StreamTurnRules Rules) RoadNetwork(Vector3 center, float radius, CancellationToken token)
     {
         var points = new Dictionary<long, MapPoint>();
@@ -163,6 +166,7 @@ internal sealed partial class StreetMapBuilder
         var segments = new List<RoadSegment>();
         var plans = ways.Values.Select(way => Plan(way, way.Nodes.Select(id => points[id]).ToArray())).ToArray();
         var levels = SolveRoadLevels(plans, token);
+        var tapers = FindRoadTapers(plans, levels);
         foreach (var plan in plans)
         {
             token.ThrowIfCancellationRequested();
@@ -171,11 +175,10 @@ internal sealed partial class StreetMapBuilder
             {
                 var a = nodes[i - 1]; var b = nodes[i];
                 if (plan.Station[i] - plan.Station[i - 1] < .8f || !area.HasPoint(Flat(a.Position)) || !area.HasPoint(Flat(b.Position))) continue;
-                segments.Add(new RoadSegment(plan.Way, i - 1, a.Id, b.Id, plan.Lanes, plan.Bridge,
-                    plan.Tunnel, Profile(plan, i, RoadHeight, levels)));
+                segments.Add(new RoadSegment(plan, i - 1, Profile(plan, i, RoadHeight, levels, dense: tapers.Covers(plan, i))));
             }
         }
         var rules = StreamTurnRules.Read(relations.Values);
-        return (BuildRoads(segments, points, rules.Nodes), rules);
+        return (BuildRoads(segments, points, rules.Nodes, tapers), rules);
     }
 }

@@ -22,8 +22,11 @@ internal sealed record StreamLanes(int Total, int Forward, int Backward, int Bot
     {
         if (Shared) yield break;
         for (var i = 1; i < Total; i++)
-            yield return (-Width / 2 + i * Width / Total, Backward > 0 && (i == Backward || i == Backward + BothWays));
+            yield return (Boundary(i), Divider(i));
     }
+
+    internal float Boundary(int index) => -Width / 2 + index * Width / Total;
+    internal bool Divider(int index) => Backward > 0 && (index == Backward || index == Backward + BothWays);
 
     internal static StreamLanes Read(MapWay way)
     {

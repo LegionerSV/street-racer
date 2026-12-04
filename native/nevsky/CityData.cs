@@ -10,7 +10,40 @@ internal sealed record District(string Id, string Name, double Lat, double Lon, 
 internal sealed record CityChunk(int X, int Z);
 internal sealed record RoadInfo(string Id, string Name, float Width, int Lanes, bool Estimated, float[] Offsets,
     float Speed, bool Bridge, bool Tunnel, float[][] Points, int Signal, string[] Next,
-    long From = 0, long To = 0, long Way = 0, string? Category = null, bool Shared = false);
+    long From = 0, long To = 0, long Way = 0, string? Category = null, bool Shared = false)
+{
+    internal long TaperFrom { get; init; }
+    internal long TaperTo { get; init; }
+    internal float[][]? LaneVariation { get; init; }
+
+    internal float NominalLaneOffset(int lane) => Offsets.Length > 0 ? Offsets[lane % Offsets.Length] : 0;
+
+    internal float LaneOffset(TravelPath path, float distance, int lane)
+    {
+        return LaneVariation is { } variation ? path.Interpolate(variation[lane % Offsets.Length], distance) : NominalLaneOffset(lane);
+    }
+
+    internal float LaneSlope(TravelPath path, float distance, int lane)
+    {
+        if (LaneVariation == null) return 0;
+        var start = Mathf.Max(0, distance - 1.25f);
+        var end = Mathf.Min(path.Length, distance + 1.25f);
+        return (LaneOffset(path, end, lane) - LaneOffset(path, start, lane)) / Math.Max(.001f, end - start);
+    }
+
+    internal int ContinuingLane(RoadInfo previous, TravelPath previousPath, TravelPath path, int lane)
+    {
+        if (!ContinuesTaper(previous) || Offsets.Length == 0) return lane;
+        var offset = previous.LaneOffset(previousPath, previousPath.Length, lane);
+        var nearest = 0;
+        for (var i = 1; i < Offsets.Length; i++)
+            if (Math.Abs(LaneOffset(path, 0, i) - offset) < Math.Abs(LaneOffset(path, 0, nearest) - offset)) nearest = i;
+        return nearest;
+    }
+
+    internal bool ContinuesTaper(RoadInfo previous) => Way != previous.Way &&
+        (previous.TaperTo != 0 && previous.TaperTo == Way || TaperFrom != 0 && TaperFrom == previous.Way);
+}
 internal sealed record RaceInfo(string Id, string Kind, string Title, int Laps, float Length, float[][] Points, string[] Edges);
 internal sealed partial record CityData(CityCenter Center, int Size, District[] Districts, CityChunk[] Chunks,
     RoadInfo[] Roads, RaceInfo[] Routes, float[][] Drive, float[][][] Water)
