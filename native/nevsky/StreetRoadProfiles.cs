@@ -43,6 +43,92 @@ internal sealed partial class StreetMapBuilder
         return t * t * t * (t * (t * 6 - 15) + 10);
     }
 
+    private RoadLevels SolveRoadLevels(IEnumerable<RoadPlan> local, CancellationToken token)
+    {
+        var plans = local.ToDictionary(plan => plan.Way.Id);
+        var structures = new Queue<RoadPlan>(plans.Values.Where(plan => plan.Bridge || plan.Tunnel));
+        var inspected = new HashSet<long>();
+        var sources = new Dictionary<TileId, (MapTile Tile, ILookup<long, MapWay> Connections)>();
+        var tunnelEnds = new Dictionary<long, Vector3>();
+        while (structures.TryDequeue(out var structure))
+        {
+            token.ThrowIfCancellationRequested();
+            if (structure.Tunnel)
+            {
+                tunnelEnds.TryAdd(structure.Way.Nodes[0], structure.Points[0]);
+                tunnelEnds.TryAdd(structure.Way.Nodes[^1], structure.Points[^1]);
+            }
+            for (var i = 0; i < structure.Points.Length; i++)
+            {
+                var node = structure.Way.Nodes[i];
+                if (!inspected.Add(node)) continue;
+                if (SourceRoads(cache.Source(structure.Points[i])) is not { } source) continue;
+                foreach (var way in source.Connections[node])
+                {
+                    if (ReadPlan(way, source.Tile) is not { } plan) continue;
+                    if (plan.Bridge || plan.Tunnel) structures.Enqueue(plan);
+                }
+            }
+        }
+        foreach (var (node, point) in tunnelEnds)
+        {
+            if (SourceRoads(cache.Source(point)) is not { } source || !source.Connections[node].Any(IsSurfaceRoad)) continue;
+            var reach = Vector3.One * RoadLevels.ApproachReach;
+            var northWest = cache.Source(point - reach);
+            var southEast = cache.Source(point + reach);
+            var bounds = new Rect2(Flat(point - reach), Flat(reach * 2));
+            for (var x = northWest.X; x <= southEast.X; x++)
+            for (var y = northWest.Y; y <= southEast.Y; y++)
+            {
+                token.ThrowIfCancellationRequested();
+                if (SourceRoads(new TileId(x, y)) is not { } neighbor) continue;
+                foreach (var way in neighbor.Tile.Ways)
+                {
+                    if (plans.ContainsKey(way.Id) || !IsSurfaceRoad(way) || !IsMotorRoad(way) ||
+                        way.Nodes.Length < 2 || !way.Nodes.All(neighbor.Tile.Points.ContainsKey)) continue;
+                    var nodes = way.Nodes.Select(key => neighbor.Tile.Points[key]).ToArray();
+                    var limits = nodes.Aggregate(new Rect2(Flat(nodes[0].Position), Vector2.Zero),
+                        (rect, mapPoint) => rect.Expand(Flat(mapPoint.Position)));
+                    if (limits.Grow(1).Intersects(bounds)) plans.Add(way.Id, Plan(way, nodes));
+                }
+            }
+        }
+        return RoadLevels.Find(plans.Values, RoadHeight);
+
+        RoadPlan? ReadPlan(MapWay way, MapTile tile)
+        {
+            if (plans.ContainsKey(way.Id) || !way.Nodes.All(tile.Points.ContainsKey)) return null;
+            var plan = Plan(way, way.Nodes.Select(key => tile.Points[key]).ToArray());
+            plans.Add(way.Id, plan);
+            return plan;
+        }
+
+        (MapTile Tile, ILookup<long, MapWay> Connections)? SourceRoads(TileId id)
+        {
+            if (sources.TryGetValue(id, out var source)) return source;
+            if (!cache.Contains(id)) return null;
+            var tile = cache.Read(id);
+            var connections = tile.Ways.Where(way => IsMotorRoad(way) && way.Nodes.Length >= 2)
+                .SelectMany(way => way.Nodes.Select(key => (Node: key, Way: way)))
+                .ToLookup(link => link.Node, link => link.Way);
+            return sources[id] = (tile, connections);
+        }
+
+        static bool IsSurfaceRoad(MapWay way) => way.Tag("bridge") is "" or "no" &&
+            way.Tag("tunnel") is "" or "no" or "building_passage";
+    }
+
+    private float RoadHeight(float x, float z)
+    {
+        if (cache.Terrain is { } terrain) return terrain.At(x, z, road: true) - cache.Datum;
+        var id = cache.Source(new Vector3(x, 0, z));
+        if (!cache.Contains(id)) return 0;
+        var tile = cache.Read(id);
+        var height = tile.Elevation(x, z) * 2 + tile.Elevation(x - 8, z) + tile.Elevation(x + 8, z) +
+            tile.Elevation(x, z - 8) + tile.Elevation(x, z + 8);
+        return height / 6 - cache.Datum;
+    }
+
     internal (RoadInfo[] Roads, StreamTurnRules Rules) RoadNetwork(Vector3 center, float radius, CancellationToken token)
     {
         var points = new Dictionary<long, MapPoint>();
@@ -76,7 +162,7 @@ internal sealed partial class StreetMapBuilder
 
         var segments = new List<RoadSegment>();
         var plans = ways.Values.Select(way => Plan(way, way.Nodes.Select(id => points[id]).ToArray())).ToArray();
-        var levels = RoadLevels.Find(plans, Height);
+        var levels = SolveRoadLevels(plans, token);
         foreach (var plan in plans)
         {
             token.ThrowIfCancellationRequested();
@@ -86,17 +172,10 @@ internal sealed partial class StreetMapBuilder
                 var a = nodes[i - 1]; var b = nodes[i];
                 if (plan.Station[i] - plan.Station[i - 1] < .8f || !area.HasPoint(Flat(a.Position)) || !area.HasPoint(Flat(b.Position))) continue;
                 segments.Add(new RoadSegment(plan.Way, i - 1, a.Id, b.Id, plan.Lanes, plan.Bridge,
-                    plan.Tunnel, Profile(plan, i, Height, levels)));
+                    plan.Tunnel, Profile(plan, i, RoadHeight, levels)));
             }
         }
         var rules = StreamTurnRules.Read(relations.Values);
         return (BuildRoads(segments, points, rules.Nodes), rules);
-
-        float Height(float x, float z)
-        {
-            if (cache.Terrain is { } terrain) return terrain.At(x, z, road: true) - cache.Datum;
-            var id = cache.Source(new Vector3(x, 0, z));
-            return cache.Contains(id) ? cache.Read(id).Elevation(x, z) - cache.Datum : 0;
-        }
     }
 }

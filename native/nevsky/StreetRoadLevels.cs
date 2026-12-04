@@ -14,16 +14,18 @@ internal sealed partial class StreetMapBuilder
     {
         private const float DeckDepth = .55f;
         private const float RoadClearance = 3.5f;
+        private const float ApproachMetersPerDrop = 31.25f;
         internal const float ApproachReach = 320;
         private readonly Slopes raised = new();
         private readonly Slopes lowered = new();
         private readonly Dictionary<long, float> tunnelDepths = new();
         private readonly HashSet<long> tunnelPortals = [];
         private readonly Dictionary<(long Way, long Node), Vector3> portalNormals = new();
-        private readonly Dictionary<(long Way, int Segment), List<(float Depth, float Distance, bool Reverse)>> approaches = new();
+        private readonly Dictionary<(long Way, int Segment), List<Approach>> approaches = new();
         private readonly Dictionary<long, StructureSpan> spans = new();
 
         private readonly record struct Link(long To, float Length, RoadPlan Plan, int From, int End);
+        private readonly record struct Approach(float Depth, float Reach, float Start, float End);
         private readonly record struct StructureSpan(float Start, float End, float Length, float Offset, bool Reverse);
 
         internal float StructureHeight(RoadPlan road, float station)
@@ -58,15 +60,16 @@ internal sealed partial class StreetMapBuilder
         {
             var depth = tunnelDepths.GetValueOrDefault(road.Way.Id);
             if (approaches.TryGetValue((road.Way.Id, segment), out var entries))
-                foreach (var (drop, distance, reverse) in entries)
+                foreach (var (drop, reach, start, end) in entries)
                 {
-                    var along = (road.Station[segment] - road.Station[segment - 1]) * (reverse ? 1 - fraction : fraction);
-                    depth = Math.Max(depth, drop * (1 - Smoother((distance + along) / Ramp(drop))));
+                    var length = road.Station[segment] - road.Station[segment - 1];
+                    var distance = Math.Min(start + length * fraction, end + length * (1 - fraction));
+                    depth = Math.Max(depth, drop * (1 - Smoother(distance / reach)));
                 }
             return Math.Max(depth, lowered.At(road, station));
         }
 
-        private static float Ramp(float depth) => Math.Clamp(depth * 31.25f, 100, ApproachReach);
+        private static float Ramp(float depth) => Math.Clamp(depth * ApproachMetersPerDrop, 100, ApproachReach);
 
         private sealed class Slopes
         {
@@ -282,60 +285,111 @@ internal sealed partial class StreetMapBuilder
                 }
 
                 var members = group.Select(road => road.Way.Id).ToHashSet();
+                var minor = group.All(IsAccessRoad);
+                var approachesByPortal = new List<(Dictionary<long, float> Distance, float Limit, float Layer)>();
                 foreach (var road in group)
                 {
-                    tunnelDepths[road.Way.Id] = depth;
                     foreach (var (node, adjacent) in new[] { (0, 1), (road.Points.Length - 1, road.Points.Length - 2) })
                     {
                         var portal = road.Way.Nodes[node];
                         if (links[portal].Count(link => members.Contains(link.Plan.Way.Id)) != 1) continue;
-                        AddApproach(portal, road.Way.Id, road.Points[adjacent], road.Way.Tag("name"), depth, links);
+                        if (FindPortalExit(road, portal, road.Points[adjacent], links[portal]) is not { } exit) continue;
+                        var layer = Layer(exit.Plan);
+                        var (distance, limit) = ApproachDistances(portal, layer, Ramp(depth), minor, links);
+                        approachesByPortal.Add((distance, limit, layer));
                     }
+                }
+                foreach (var approach in approachesByPortal)
+                    depth = Math.Min(depth, approach.Limit / ApproachMetersPerDrop);
+                foreach (var road in group) tunnelDepths[road.Way.Id] = depth;
+                foreach (var (distance, limit, layer) in approachesByPortal)
+                    AddApproach(distance, depth, Math.Min(Ramp(depth), limit), layer, links);
+            }
+        }
+
+        private Link? FindPortalExit(RoadPlan tunnel, long portal, Vector3 previous, List<Link> options)
+        {
+            Link? exit = null;
+            var score = float.NegativeInfinity;
+            foreach (var option in options)
+            {
+                if (option.Plan.Bridge || option.Plan.Tunnel) continue;
+                var point = option.Plan.Points[option.From];
+                var alignment = Flat(option.Plan.Points[option.End] - point).Normalized().Dot(Flat(point - previous).Normalized());
+                var name = tunnel.Way.Tag("name");
+                if (name.Length > 0 && option.Plan.Way.Tag("name") == name) alignment += .5f;
+                if (alignment < score || alignment == score && exit is { } current &&
+                    (option.Plan.Way.Id, option.To).CompareTo((current.Plan.Way.Id, current.To)) >= 0) continue;
+                exit = option;
+                score = alignment;
+            }
+            if (exit is not { } link) return null;
+            tunnelPortals.Add(portal);
+            var start = link.Plan.Points[link.From];
+            var entrance = Lateral(previous, start);
+            var shared = entrance;
+            var direction = Flat(link.Plan.Points[link.End] - start).Normalized();
+            if (direction.Dot(Flat(start - previous).Normalized()) >= .35f)
+            {
+                shared = (entrance + Lateral(start, link.Plan.Points[link.End])).Normalized();
+                shared /= Math.Max(.7f, shared.Dot(entrance));
+                portalNormals[(link.Plan.Way.Id, portal)] = shared;
+            }
+            portalNormals[(tunnel.Way.Id, portal)] = shared;
+            return link;
+        }
+
+        private static (Dictionary<long, float> Distance, float Limit) ApproachDistances(long portal, float layer, float reach,
+            bool minor, Dictionary<long, List<Link>> links)
+        {
+            var distances = new Dictionary<long, float> { [portal] = 0 };
+            var limit = float.PositiveInfinity;
+            var queue = new PriorityQueue<long, float>();
+            queue.Enqueue(portal, 0);
+            while (queue.TryDequeue(out var node, out var distance))
+            {
+                if (distance > distances[node] || distance >= reach) continue;
+                var outgoing = links[node];
+                if (minor && outgoing.Any(link => IsSurfaceLink(link, layer) && !IsAccessRoad(link.Plan)))
+                {
+                    limit = Math.Min(limit, distance);
+                    continue;
+                }
+                foreach (var link in outgoing)
+                {
+                    if (!IsSurfaceLink(link, layer)) continue;
+                    var next = distance + link.Length;
+                    if (next >= reach || next >= distances.GetValueOrDefault(link.To, float.PositiveInfinity)) continue;
+                    distances[link.To] = next;
+                    queue.Enqueue(link.To, next);
+                }
+            }
+            return (distances, limit);
+        }
+
+        private void AddApproach(Dictionary<long, float> distances, float depth, float reach, float layer,
+            Dictionary<long, List<Link>> links)
+        {
+            if (depth <= 0 || reach <= 0) return;
+            var visited = new HashSet<(long Way, int Segment)>();
+            foreach (var (node, distance) in distances)
+            {
+                if (distance >= reach) continue;
+                foreach (var link in links[node])
+                {
+                    if (!IsSurfaceLink(link, layer)) continue;
+                    var segment = (link.Plan.Way.Id, Math.Max(link.From, link.End));
+                    if (!visited.Add(segment)) continue;
+                    var other = distances.GetValueOrDefault(link.To, float.PositiveInfinity);
+                    if (!approaches.TryGetValue(segment, out var values)) approaches[segment] = values = [];
+                    values.Add(link.From < link.End ? new Approach(depth, reach, distance, other) : new Approach(depth, reach, other, distance));
                 }
             }
         }
 
-        private void AddApproach(long portal, long tunnel, Vector3 previous, string name, float depth, Dictionary<long, List<Link>> links)
-        {
-            var node = portal;
-            var distance = 0f;
-            var visited = new HashSet<long>();
-            while (distance < Ramp(depth) && visited.Add(node))
-            {
-                Link? continuation = null;
-                var score = .35f;
-                foreach (var option in links[node])
-                {
-                    if (option.Plan.Bridge || option.Plan.Tunnel || visited.Contains(option.To)) continue;
-                    var from = option.Plan.Points[option.From];
-                    var direction = Flat(option.Plan.Points[option.End] - from).Normalized();
-                    var alignment = direction.Dot(Flat(from - previous).Normalized());
-                    if (alignment < .35f) continue;
-                    if (name.Length > 0 && option.Plan.Way.Tag("name") == name) alignment += .5f;
-                    if (alignment < score || alignment == score && continuation is { } current &&
-                        (option.Plan.Way.Id, option.To).CompareTo((current.Plan.Way.Id, current.To)) >= 0) continue;
-                    continuation = option;
-                    score = alignment;
-                }
-                if (continuation is not { } link) break;
-                if (node == portal)
-                {
-                    tunnelPortals.Add(portal);
-                    var point = link.Plan.Points[link.From];
-                    var entrance = Lateral(previous, point);
-                    var approach = Lateral(point, link.Plan.Points[link.End]);
-                    var shared = (entrance + approach).Normalized();
-                    shared /= Math.Max(.7f, shared.Dot(entrance));
-                    portalNormals[(tunnel, portal)] = portalNormals[(link.Plan.Way.Id, portal)] = shared;
-                }
-                var segment = (link.Plan.Way.Id, Math.Max(link.From, link.End));
-                if (!approaches.TryGetValue(segment, out var values)) approaches[segment] = values = [];
-                values.Add((depth, distance, link.From > link.End));
-                previous = link.Plan.Points[link.From];
-                node = link.To;
-                distance += link.Length;
-            }
-        }
+        private static bool IsSurfaceLink(Link link, float layer) => !link.Plan.Bridge && !link.Plan.Tunnel && Layer(link.Plan) == layer;
+
+        private static bool IsAccessRoad(RoadPlan road) => road.Way.Tag("highway") is "service" or "track";
 
         private static float Layer(RoadPlan plan) => float.TryParse(plan.Way.Tag("layer"), NumberStyles.Float,
             CultureInfo.InvariantCulture, out var value) && float.IsFinite(value) ? value : plan.Bridge ? 1 : plan.Tunnel ? -1 : 0;

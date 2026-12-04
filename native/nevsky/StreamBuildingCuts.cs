@@ -8,7 +8,8 @@ internal sealed class StreamBuildingCuts
     private const float EdgeMargin = .004f;
     private readonly List<Prism> masks = [];
 
-    internal readonly record struct Passage(Vector3 A, Vector3 B, float Width, float Clearance = 5.5f, bool Unpaved = false)
+    internal readonly record struct Passage(Vector3 A, Vector3 B, float Width, float Clearance = 5.5f,
+        bool Unpaved = false, bool HasLining = false)
     {
         internal Rect2 Bounds => new Rect2(Flat(A), Vector2.Zero).Expand(Flat(B)).Grow(Width / 2);
     }

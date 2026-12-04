@@ -6,6 +6,7 @@ using Godot;
 internal sealed class StreamRoadside
 {
     private const float CellSize = 24;
+    private const float BridgeSeamOverlap = .10f;
     private readonly Dictionary<Vector2I, List<Road>> cells = new();
     internal List<Road> Roads { get; } = [];
 
@@ -13,6 +14,11 @@ internal sealed class StreamRoadside
         bool WalkLeft, bool WalkRight, bool OpenCut = false, Vector3 LeftA = default, Vector3 LeftB = default)
     {
         internal Vector2 Line => Flat(B - A);
+        internal Road Slice(float start, float end) => this with
+        {
+            A = A.Lerp(B, start), B = A.Lerp(B, end),
+            LeftA = LeftA.Lerp(LeftB, start), LeftB = LeftA.Lerp(LeftB, end)
+        };
         internal Vector3 Nearest(Vector3 point) => A.Lerp(B, Mathf.Clamp(Flat(point - A).Dot(Line) / Line.LengthSquared(), 0, 1));
         internal float HeightOffset(Vector3 point) => point.Y - Mathf.Lerp(A.Y, B.Y, Flat(point - A).Dot(Line) / Line.LengthSquared());
         internal Vector3[] Footprint(float margin)
@@ -24,6 +30,9 @@ internal sealed class StreamRoadside
     }
 
     internal readonly record struct Join(long Other, int Side, Vector3 NearA, Vector3 NearB, Vector3 FarA, Vector3 FarB, bool HasGap);
+    internal readonly record struct JoinedSpan(float Start, float End, int Side);
+    internal readonly record struct BridgeJoin(Road Near, Road Far, JoinedSpan NearSpan, JoinedSpan FarSpan,
+        Vector3 NearA, Vector3 NearB, Vector3 FarA, Vector3 FarB);
 
     internal static (bool Left, bool Right) Sidewalks(MapWay way)
     {
@@ -48,13 +57,12 @@ internal sealed class StreamRoadside
         var name = way.Tag("name");
         var category = way.Tag("highway");
         var direction = Direction(way);
-        if (road.Tunnel || direction == 0 || name.Length == 0 ||
+        if (road.Bridge || road.Tunnel || direction == 0 || name.Length == 0 ||
             category.EndsWith("_link", StringComparison.Ordinal) || way.Tag("tunnel") == "building_passage" ||
             HasDivider(way)) return null;
         var quay = name.Contains("набережн", StringComparison.OrdinalIgnoreCase);
-        var pairedEdges = road.Bridge || quay || way.Tag("sidewalk:left") == "no" && way.Tag("sidewalk:right") == "separate";
+        var pairedEdges = quay || way.Tag("sidewalk:left") == "no" && way.Tag("sidewalk:right") == "separate";
         var maxGap = pairedEdges ? 4.5f : 2;
-        var maxHeightDelta = road.Bridge ? .9f : .25f;
         var along = road.Line.Normalized() * direction;
         var normal = new Vector2(along.Y, -along.X);
         var nearest = float.PositiveInfinity;
@@ -86,7 +94,7 @@ internal sealed class StreamRoadside
                     var offset = Flat(center - point);
                     var clearance = offset.Dot(normal) - road.HalfWidth - other.HalfWidth;
                     if (Math.Abs(offset.Dot(along)) > (pairedEdges ? .8f : .25f) ||
-                        Math.Abs(center.Y - point.Y) > maxHeightDelta || clearance < -1.6f || clearance > maxGap ||
+                        Math.Abs(center.Y - point.Y) > .25f || clearance < -1.6f || clearance > maxGap ||
                         clearance >= (best?.Gap ?? float.PositiveInfinity)) continue;
                     best = (center + other.LeftA.Lerp(other.LeftB, t) * opposite, clearance);
                 }
@@ -94,16 +102,73 @@ internal sealed class StreamRoadside
             }
         }
         return result;
-
-        static int Direction(MapWay way) => way.Tag("oneway") switch
-        {
-            "yes" or "1" or "true" => 1,
-            "-1" => -1,
-            _ => 0
-        };
-        static string Layer(MapWay way) => way.Tag("layer") is "" ? "0" : way.Tag("layer");
-        static bool HasDivider(MapWay way) => way.Tag("divider") is "yes" or "median" or "grass" or "barrier";
     }
+
+    internal IEnumerable<BridgeJoin> BridgeJoins(Road road, IReadOnlyDictionary<long, MapWay> ways,
+        IReadOnlyDictionary<long, MapPoint> points, IReadOnlySet<long> bridgeApproaches)
+    {
+        var way = ways[road.Way];
+        var name = way.Tag("name");
+        var category = way.Tag("highway");
+        var side = Direction(way);
+        if (road.Tunnel || side == 0 || name.Length == 0 || category.EndsWith("_link", StringComparison.Ordinal) || HasDivider(way)) yield break;
+
+        var along = road.Line.Normalized() * side;
+        var normal = new Vector2(along.Y, -along.X);
+        var axis = Math.Abs(along.X) > Math.Abs(along.Y) ? Vector2.Right : Vector2.Down;
+        var nearA = road.A + road.LeftA * side;
+        var nearB = road.B + road.LeftB * side;
+        var nearLength = Flat(nearB - nearA).Dot(axis);
+        if (Math.Abs(nearLength) < .01f) yield break;
+        foreach (var other in Around(road.A.Lerp(road.B, .5f), road.Line.Length() / 2 + road.HalfWidth + 22))
+        {
+            if (other.Tunnel || other.Way == road.Way || (other.Bridge ? other.Way < road.Way : !bridgeApproaches.Contains(other.Way))) continue;
+            var otherWay = ways[other.Way];
+            var opposite = Direction(otherWay);
+            if (opposite == 0 || other.Line.Normalized().Dot(along) * opposite > -.96f ||
+                otherWay.Tag("name") != name || otherWay.Tag("highway") != category ||
+                (other.Bridge && Layer(otherWay) != Layer(way)) || HasDivider(otherWay)) continue;
+            if (Flat(other.A - road.A).Dot(normal) <= 0) continue;
+
+            var farA = other.A + other.LeftA * opposite;
+            var farB = other.B + other.LeftB * opposite;
+            var farStart = Flat(farA - nearA).Dot(axis);
+            var farLength = Flat(farB - farA).Dot(axis);
+            if (Math.Abs(farLength) < .01f) continue;
+            var offset = -farStart / farLength;
+            var scale = nearLength / farLength;
+            var farOffset = farA.Lerp(farB, offset) - nearA;
+            var change = (farB - farA) * scale - (nearB - nearA);
+            var start = other.Bridge ? -SeamOverlap(road.A, way.Nodes[0], nearLength) : 0;
+            var end = other.Bridge ? 1 + SeamOverlap(road.B, way.Nodes[^1], nearLength) : 1;
+            var farMin = other.Bridge ? -SeamOverlap(other.A, otherWay.Nodes[0], farLength) : 0;
+            var farMax = other.Bridge ? 1 + SeamOverlap(other.B, otherWay.Nodes[^1], farLength) : 1;
+            var heightTolerance = other.Bridge ? .9f : .45f;
+            if (!Clip(offset, scale, farMin, farMax, ref start, ref end) ||
+                !Clip(Flat(farOffset).Dot(normal), Flat(change).Dot(normal), -1.6f, 4.5f, ref start, ref end) ||
+                !Clip(farOffset.Y, change.Y, -heightTolerance, heightTolerance, ref start, ref end) ||
+                (end - start) * Math.Abs(nearLength) < .0001f) continue;
+
+            var farFrom = offset + scale * start;
+            var farTo = offset + scale * end;
+            yield return new BridgeJoin(road, other,
+                new JoinedSpan(Math.Clamp(start, 0, 1), Math.Clamp(end, 0, 1), side),
+                new JoinedSpan(Math.Clamp(Math.Min(farFrom, farTo), 0, 1), Math.Clamp(Math.Max(farFrom, farTo), 0, 1), opposite),
+                nearA.Lerp(nearB, start), nearA.Lerp(nearB, end), farA.Lerp(farB, farFrom), farA.Lerp(farB, farTo));
+        }
+
+        float SeamOverlap(Vector3 end, long node, float length) => Flat(end).DistanceSquaredTo(Flat(points[node].Position)) < .0001f
+            ? BridgeSeamOverlap / Math.Abs(length) : 0;
+    }
+
+    private static int Direction(MapWay way) => way.Tag("oneway") switch
+    {
+        "yes" or "1" or "true" => 1,
+        "-1" => -1,
+        _ => 0
+    };
+    private static string Layer(MapWay way) => way.Tag("layer") is "" ? "0" : way.Tag("layer");
+    private static bool HasDivider(MapWay way) => way.Tag("divider") is "yes" or "median" or "grass" or "barrier";
 
     internal void Add(Road road)
     {
@@ -214,8 +279,9 @@ internal sealed class StreamRoadside
         foreach (var road in At(a.Lerp(b, .5f)))
         {
             if (road.Tunnel || road.Way == skip) continue;
-            var width = road.HalfWidth + (road.Bridge && (bridge || embankment) ? 1.55f : margin);
-            var tolerance = road.Bridge && embankment ? float.PositiveInfinity : road.Bridge && bridge ? 1.25f : .75f;
+            var bridgeEdge = bridge && skip != 0;
+            var width = road.HalfWidth + (road.Bridge && (embankment || bridge && !bridgeEdge) ? 1.55f : margin);
+            var tolerance = road.Bridge && embankment ? float.PositiveInfinity : road.Bridge && bridge && !bridgeEdge ? 1.25f : .75f;
             if (Covered(a, b, road, width, tolerance, out var lo, out var hi)) Cut(lo, hi);
             if (spans.Count == 0) yield break;
         }
