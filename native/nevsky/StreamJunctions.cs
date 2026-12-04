@@ -15,11 +15,18 @@ internal static class StreamJunctions
 
     internal sealed record Crossing(Vector3[] Polygon)
     {
+        private readonly Vector3 normal = (Polygon[1] - Polygon[0]).Cross(Polygon[2] - Polygon[0]);
         internal float Height => Polygon[0].Y;
         internal Rect2 Bounds { get; } = Polygon.Skip(1)
             .Aggregate(new Rect2(Flat(Polygon[0]), Vector2.Zero), (bounds, p) => bounds.Expand(Flat(p)));
         internal bool Covers(Vector3 point, float tolerance) =>
             Math.Abs(point.Y - Height) < tolerance && Bounds.HasPoint(Flat(point)) && MapArea.Inside(Polygon, point);
+
+        internal float HeightAt(Vector3 point)
+        {
+            var offset = point - Polygon[0];
+            return Math.Abs(normal.Y) < .000001f ? Height : Height - (offset.X * normal.X + offset.Z * normal.Z) / normal.Y;
+        }
     }
 
     internal static Crossing[] Build(IReadOnlyList<Link> roads)
@@ -145,8 +152,8 @@ internal static class StreamJunctions
     private static void Subtract(List<Vector3> polygon, Crossing crossing, List<List<Vector3>> exterior)
     {
         const float halfHeight = .6f;
-        var inside = StreamMeshClip.Keep(polygon, p => p.Y - crossing.Height + halfHeight, exterior);
-        inside = StreamMeshClip.Keep(inside, p => crossing.Height + halfHeight - p.Y, exterior);
+        var inside = StreamMeshClip.Keep(polygon, p => p.Y - crossing.HeightAt(p) + halfHeight, exterior);
+        inside = StreamMeshClip.Keep(inside, p => crossing.HeightAt(p) + halfHeight - p.Y, exterior);
         StreamMeshClip.Convex(inside, crossing.Polygon, exterior);
     }
 

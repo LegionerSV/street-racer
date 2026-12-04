@@ -116,6 +116,7 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
         var crossings = StreamJunctions.Build(junctionLinks).Where(crossing => crossing.Bounds.Intersects(block)).ToArray();
         foreach (var crossing in crossings)
             role[MapSurface.Junction].ClipPolygon(crossing.Polygon.Select(p => p - Vector3.Up * .02f).ToList(), block);
+        var joinedPavement = new List<StreamJunctions.Crossing>();
         var joins = new Dictionary<StreamRoadside.Road, StreamRoadside.Join>();
         var bridgeEnds = roadPlans.Where(item => item.Plan.Bridge).SelectMany(item => new[]
         {
@@ -130,7 +131,7 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
             if (road.Bridge || roadside.JoinCarriageways(road, ways) is not { } join) continue;
             joins.Add(road, join);
             if (road.Way < join.Other && join.HasGap)
-                role[MapSurface.Road].ClipQuad(join.NearA, join.NearB, join.FarB, join.FarA, block);
+                AddJoinedPavement(join.NearA, join.NearB, join.FarB, join.FarA);
         }
         var bridgeJoins = new Dictionary<StreamRoadside.Road, List<StreamRoadside.JoinedSpan>>();
         foreach (var (road, _, _) in bridgeSections)
@@ -140,6 +141,7 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
             AddBridgeSpan(join.Far, join.FarSpan);
             FillBridgeGap(join);
         }
+        var pavingMasks = crossings.Concat(joinedPavement).ToArray();
         foreach (var (road, segment, sample) in bridgeSections)
         {
             var bridgeId = $"bridge/{road.Way}/{segment}/{sample}";
@@ -411,7 +413,7 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
             }
 
             void Pave(MapSurface surface, List<Vector3> face) =>
-                StreamJunctions.AddOutside(role[surface], face, block, crossings, roadside, road.Way);
+                StreamJunctions.AddOutside(role[surface], face, block, pavingMasks, roadside, road.Way);
         }
 
         void AddBridgeSpan(StreamRoadside.Road road, StreamRoadside.JoinedSpan span)
@@ -429,8 +431,25 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
             if (Math.Max(gapA, gapB) <= .01f) return;
             if (gapA < 0) nearA = farA = nearA.Lerp(nearB, gapA / (gapA - gapB));
             if (gapB < 0) nearB = farB = nearB.Lerp(nearA, gapB / (gapB - gapA));
-            role[MapSurface.Road].ClipQuad(nearA, nearB, farB, farA, block);
+            AddJoinedPavement(nearA, nearB, farB, farA);
             Deck(nearA, nearB, farB, farA, BridgeMaterial(near.Way), false, false);
+        }
+
+        void AddJoinedPavement(Vector3 a, Vector3 b, Vector3 c, Vector3 d)
+        {
+            AddTriangle(a, b, c);
+            AddTriangle(a, c, d);
+
+            void AddTriangle(Vector3 first, Vector3 second, Vector3 third)
+            {
+                var winding = Flat(second - first).Cross(Flat(third - first));
+                if (Math.Abs(winding) < .000001f) return;
+                var polygon = winding > 0 ? new[] { first, second, third } : new[] { first, third, second };
+                var mask = new StreamJunctions.Crossing(polygon);
+                if (!mask.Bounds.Intersects(block)) return;
+                role[MapSurface.Road].ClipPolygon(polygon.ToList(), block);
+                joinedPavement.Add(mask);
+            }
         }
 
         void DrawRoadSpans(StreamRoadside.Road road, Action<StreamRoadside.Road, int, int> draw)
@@ -641,7 +660,7 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
                 else if (surface == MapSurface.PalacePaving)
                     PaveTerrainCells([a, b, c, d]);
                 else if (surface is MapSurface.Paved or MapSurface.Sett or MapSurface.PavingSlab)
-                    StreamJunctions.AddOutside(role[surface], [AtTop(a), AtTop(b), AtTop(c), AtTop(d)], block, crossings, roadside);
+                    StreamJunctions.AddOutside(role[surface], [AtTop(a), AtTop(b), AtTop(c), AtTop(d)], block, pavingMasks, roadside);
                 else role[surface].ClipQuad(AtTop(a), AtTop(b), AtTop(c), AtTop(d), block);
             }
 
@@ -671,7 +690,7 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
                 }
 
                 void Pave(List<Vector3> polygon) =>
-                    StreamJunctions.AddOutside(role[surface], polygon.ConvertAll(AtTop), block, crossings, roadside);
+                    StreamJunctions.AddOutside(role[surface], polygon.ConvertAll(AtTop), block, pavingMasks, roadside);
             }
         }
 

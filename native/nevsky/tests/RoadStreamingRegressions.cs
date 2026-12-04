@@ -38,6 +38,7 @@ public partial class RoadStreamingRegressions : Node3D
         var path = OS.GetCmdlineUserArgs().Single(arg => arg.StartsWith("--map-cache=", StringComparison.Ordinal))[12..];
         city.TileCache = cache = new MapTileCache(path, city.Center);
         var builder = new StreetMapBuilder(cache, city);
+        CheckPavingOnJoinedRoad(city, builder);
         CheckLaneTaper(city, builder, 59.9425465, 30.3167755, 836341927, 548349398, 2507563567, dropsLeft: true);
         CheckLaneTaper(city, builder, 59.9394495, 30.3088099, 346532154, 346532155, 2452137139, sideStreet: true);
         marata = city.ToLocal(59.9211646, 30.3441599);
@@ -133,6 +134,34 @@ public partial class RoadStreamingRegressions : Node3D
     }
 
     public override void _ExitTree() => cache?.Dispose();
+
+    private void CheckPavingOnJoinedRoad(CityData city, StreetMapBuilder builder)
+    {
+        var target = city.ToLocal(59.9424597, 30.3163416);
+        var key = new Vector2I(Mathf.FloorToInt(target.X / city.Size), Mathf.FloorToInt(-target.Z / city.Size));
+        var surfaces = builder.Build(key, CancellationToken.None, withPalaceLook: true).Surfaces;
+        var track = builder.RoadNetwork(target, 100, CancellationToken.None).Roads
+            .Single(road => road.Way == 237296235 && road.From == 2455238906);
+        var path = new TravelPath(track.Points);
+        var samples = new[] { -.15f, 0, .15f }.SelectMany(x => new[] { -.15f, 0, .15f }
+            .Select(z => target + new Vector3(x, 0, z))).ToArray();
+        var paved = samples.Count(point => Covers(MapSurface.Road, point));
+        var stray = samples.Count(HasSidewalk);
+        var sidewalk = Enumerable.Range(13, 8).Any(distance =>
+        {
+            var (point, direction) = path.Sample(distance);
+            return Enumerable.Range(41, 15).Any(offset =>
+                HasSidewalk(point + direction.Cross(Vector3.Up) * (offset * .1f)));
+        });
+        Check(paved == samples.Length && stray == 0 && sidewalk,
+            $"Дворцовая у Зимней канавки: асфальт в {paved}/{samples.Length} точках, плитка на стыке в {stray}, тротуар у берега {sidewalk}");
+
+        bool HasSidewalk(Vector3 point) => Covers(MapSurface.Sidewalk, point) || Covers(MapSurface.PalaceSlabs, point);
+
+        bool Covers(MapSurface kind, Vector3 point) => surfaces.TryGetValue(kind, out var surface) &&
+            surface.Vertices.Chunk(3).Any(face => Geometry2D.IsPointInPolygon(new Vector2(point.X, point.Z),
+                face.Select(vertex => new Vector2(vertex.X, vertex.Z)).ToArray()));
+    }
 
     private void CheckLaneTaper(CityData city, StreetMapBuilder builder, double lat, double lon, long wide, long narrow, long node,
         bool dropsLeft = false, bool sideStreet = false)
