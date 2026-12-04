@@ -19,6 +19,7 @@ public partial class StreetGame
         internal float Speed;
         internal int Lane;
         internal float Offset;
+        internal required TrafficLaneChange LaneChange;
         internal RoadInfo? Next;
         internal RoadInfo? Previous;
         internal StationPath? Guide;
@@ -122,7 +123,7 @@ public partial class StreetGame
     {
         car?.HideNitro();
         foreach (var driver in traffic) driver.Vehicle.Hold();
-        foreach (var racer in racers) racer.Vehicle.Hold();
+        foreach (var racer in racers) HoldRival(racer);
     }
 
     private void TickTraffic(float dt)
@@ -229,13 +230,19 @@ public partial class StreetGame
                 t.Vehicle.Follow(t.Point, t.Forward, 0, t.Vehicle.Visible && stream.IsReady(own.Point), p, dt, true, held: true);
                 continue;
             }
+            t.LaneChange.Advance(Mathf.Min(advance, stop - t.Travel));
             t.Travel += advance;
             if (t.Travel >= stop) { t.Travel = stop; t.Speed = 0; }
             if (t.Travel >= t.Path.Length && t.Next is { } next)
             {
                 var nextPath = new TravelPath(next.Points);
                 var lane = next.ContinuingLane(t.Road, t.Path, nextPath, t.AvoidanceLane ?? t.Lane);
-                if (next.ContinuesTaper(t.Road)) t.Lane = lane;
+                if (next.ContinuesTaper(t.Road))
+                {
+                    t.Lane = lane;
+                    var nominal = next.Offsets.Length == 0 ? 0 : next.Offsets[lane % next.Offsets.Length];
+                    t.LaneChange = new TrafficLaneChange(nominal);
+                }
                 t.Travel = Mathf.Max(0, t.Travel - t.Path.Length);
                 t.Previous = t.Road;
                 t.Road = next;
@@ -246,19 +253,25 @@ public partial class StreetGame
                 t.Guide = null;
                 EnsureGuide(t);
             }
-            frame = t.Guide!.Sample(t.Travel + t.GuideOffset);
-            var offset = t.Road.LaneOffset(t.Path, t.Travel, t.AvoidanceLane ?? t.Lane);
-            var slope = t.Road.LaneSlope(t.Path, t.Travel, t.AvoidanceLane ?? t.Lane);
-            t.Offset = Mathf.MoveToward(t.Offset, offset, dt * (1.5f + t.Speed * Math.Abs(slope)));
-            var forward = frame.Forward;
-            var point = frame.Point + forward.Cross(Vector3.Up) * t.Offset;
+            var station = t.Travel + t.GuideOffset;
+            frame = t.Guide!.Sample(station);
+            var laneIndex = t.AvoidanceLane ?? t.Lane;
+            var offset = t.Road.Offsets.Length == 0 ? 0 : t.Road.Offsets[laneIndex % t.Road.Offsets.Length];
+            t.LaneChange.SetTarget(offset, t.Speed);
+            var laneMotion = TrafficLaneMotion(t.Road, t.Path, t.LaneChange, t.Travel);
+            t.Offset = laneMotion.Offset;
+            var forward = laneMotion.Forward(frame.Forward);
+            var point = frame.Point + frame.Forward.Cross(Vector3.Up) * laneMotion.Offset;
             t.Point = point;
-            t.Forward = (forward + forward.Cross(Vector3.Up) * slope).Normalized();
+            t.Forward = forward;
             var distance = t.Vehicle.Visible ? distanceToPlayer : point.DistanceTo(p);
             var ahead = t.Vehicle.Visible ? inFront : (point - p).Dot(playerHeading) >= distance * .3f;
             var visible = distance <= (ahead ? quality == 3 ? 280 : 420 : t.Vehicle.Visible ? 245 : 220);
-            t.Vehicle.Follow(point, t.Forward, t.Speed, visible && stream!.IsReady(frame.Point), p, dt,
-                t.Speed < wasMoving - .015f || desired < .2f, turnDirection, seconds, yielding: yielding);
+            var roadCurvature = t.Guide.Sample(station - 2).Forward.SignedAngleTo(
+                t.Guide.Sample(station + 2).Forward, Vector3.Up) * .25f;
+            t.Vehicle.Follow(point, forward, t.Speed, visible && stream!.IsReady(frame.Point), p, dt,
+                t.Speed < wasMoving - .015f || desired < .2f, turnDirection, seconds, yielding: yielding,
+                steer: laneMotion.Steering(t.Vehicle.Spec.Wheelbase, roadCurvature));
 
             void Sense(TrafficMotion other, bool player)
             {
@@ -298,6 +311,34 @@ public partial class StreetGame
             for (int z = -1; z <= 1; z++)
                 if (bins.TryGetValue(cell + new Vector2I(x, z), out var near))
                     foreach (var item in near) yield return item;
+        }
+    }
+
+    private static TrafficLaneSample TrafficLaneMotion(RoadInfo road, TravelPath path, TrafficLaneChange lane, float station)
+    {
+        if (road.LaneVariation == null || road.Offsets.Length == 0) return lane.Sample();
+        var center = Offset(0);
+        var before = Offset(-1);
+        var after = Offset(1);
+        return new TrafficLaneSample(center, (after - before) * .5f, before + after - 2 * center);
+
+        float Offset(float ahead)
+        {
+            var nominal = lane.Sample(ahead).Offset;
+            int lower = -1, upper = -1;
+            for (int i = 0; i < road.Offsets.Length; i++)
+            {
+                var edge = road.Offsets[i];
+                if (edge <= nominal && (lower < 0 || edge > road.Offsets[lower])) lower = i;
+                if (edge >= nominal && (upper < 0 || edge < road.Offsets[upper])) upper = i;
+            }
+            if (lower < 0 || upper < 0 || lower == upper)
+            {
+                var nearest = Math.Max(lower, upper);
+                return nominal + road.LaneOffset(path, station + ahead, nearest) - road.Offsets[nearest];
+            }
+            return Mathf.Lerp(road.LaneOffset(path, station + ahead, lower), road.LaneOffset(path, station + ahead, upper),
+                Mathf.InverseLerp(road.Offsets[lower], road.Offsets[upper], nominal));
         }
     }
 
@@ -356,7 +397,8 @@ public partial class StreetGame
             var speed = entry.Speed * .7f;
             vehicle.Follow(point, sample.Forward, speed, true, player, 0);
             var driver = new Driver { Id = id, Road = entry, Path = path, Vehicle = vehicle,
-                Travel = station, Lane = lane, Offset = offset, Speed = speed, Point = point, Forward = sample.Forward };
+                Travel = station, Lane = lane, Offset = offset, LaneChange = new TrafficLaneChange(entry.Offsets.ElementAtOrDefault(lane)),
+                Speed = speed, Point = point, Forward = sample.Forward };
             trafficTurns.Enter(driver.Ways, entry.Way);
             traffic.Add(driver);
             if (mainIds.Contains(entry.Id)) onMain++;

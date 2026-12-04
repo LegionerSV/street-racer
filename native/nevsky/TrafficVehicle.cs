@@ -6,7 +6,36 @@ using System.Text.Json;
 using Godot;
 
 internal sealed record VehicleSpec(string Id, string Kind, float Length, float Width, float Height, float Wheelbase,
-    float Track, float WheelRadius, float RideHeight, bool Aged, int[] Weights);
+    float Track, float WheelRadius, float RideHeight, bool Aged, int[] Weights)
+{
+    internal float Mass => Id switch
+    {
+        "trail-suv" => 1600,
+        "angular-suv" => 1650,
+        "square-suv" => 1600,
+        "compact-suv" => 1450,
+        "utility-suv" => 1400,
+        "touring-suv" => 1550,
+        "short-suv" => 1380,
+        "metro-suv" => 1500,
+        "coupe-suv" => 1430,
+        "delivery-van" => 2150,
+        "small-truck" => 2420,
+        "box-truck" => 4280,
+        _ => 1200,
+    };
+
+    internal Vector3 Inertia(float height)
+    {
+        var lengthSquared = Length * Length;
+        var widthSquared = Width * Width;
+        var heightSquared = height * height;
+        return Mass / 1200 * new Vector3(
+            1700 * (lengthSquared + heightSquared) / (4.22f * 4.22f + .60f * .60f),
+            2100 * (lengthSquared + widthSquared) / (4.22f * 4.22f + 1.76f * 1.76f),
+            760 * (heightSquared + widthSquared) / (.60f * .60f + 1.76f * 1.76f));
+    }
+}
 
 internal sealed class NativeFleet
 {
@@ -43,7 +72,15 @@ internal sealed class NativeFleet
     }
 
     internal TrafficVehicle ForStyle(int style, Color color) => Build(specs[1 + style % (specs.Length - 1)], color, false);
-    internal TrafficVehicle Racer(Color color) => Build(specs.First(p => p.Kind == "sport"), color, false);
+
+    internal TrafficVehicle ForModel(string id, Color color) => Build(specs.First(spec => spec.Id == id), color, false);
+    internal PlayerCar Racer(Color color, Func<Vector3, float?>? waterLevel)
+    {
+        var spec = specs.First(p => p.Kind == "sport");
+        var racer = new PlayerCar { Name = "Rival", StreetMode = true, ComputerControls = default(DriverControls), WaterLevel = waterLevel };
+        racer.AddChild(BuildModel(spec, color, false));
+        return racer;
+    }
 
     internal static double Seed(int id)
     {
@@ -55,14 +92,19 @@ internal sealed class NativeFleet
 
     private TrafficVehicle Build(VehicleSpec spec, Color color, bool aged)
     {
+        var body = new TrafficVehicle { Spec = spec, Name = "Traffic_" + spec.Id };
+        body.AddChild(BuildModel(spec, color, aged));
+        return body;
+    }
+
+    private Node3D BuildModel(VehicleSpec spec, Color color, bool aged)
+    {
         if (!scenes.TryGetValue(spec.Id, out var scene))
             scenes[spec.Id] = scene = GD.Load<PackedScene>(Folder + spec.Id + ".glb") ??
                 throw new InvalidDataException("Отсутствует модель " + spec.Id);
         var model = scene.Instantiate<Node3D>();
         VehicleMaterials.Apply(model, color, aged);
-        var body = new TrafficVehicle { Spec = spec, Name = "Traffic_" + spec.Id };
-        body.AddChild(model);
-        return body;
+        return model;
     }
 }
 
@@ -70,35 +112,40 @@ internal partial class TrafficVehicle : RigidBody3D
 {
     internal VehicleSpec Spec { get; init; } = null!;
     private readonly Node3D?[] wheels = new Node3D?[4];
+    private readonly bool[] frontWheels = new bool[4];
     private Node3D? brakes, left, right;
-    private float rotation;
+    private float rotation, wheelTurn;
     private float impact;
     private bool placed;
     private Vector3 previousVelocity;
 
     public override void _Ready()
     {
-        Mass = 1200;
+        Mass = Spec.Mass;
         CollisionLayer = 4;
         CollisionMask = 7;
         ContinuousCd = true;
         FreezeMode = FreezeModeEnum.Kinematic;
         CenterOfMassMode = CenterOfMassModeEnum.Custom;
         CenterOfMass = new Vector3(0, -.38f, 0);
-        Inertia = new Vector3(1700, 2100, 760);
         LinearDamp = .12f;
         AngularDamp = 1;
         PhysicsMaterialOverride = new PhysicsMaterial { Friction = .25f, Bounce = .04f };
         MaxContactsReported = 12;
         bool sport = Spec.Kind == "sport";
         var height = sport ? .55f : Spec.Height - .28f;
+        Inertia = Spec.Inertia(height);
         using var shape = new BoxShape3D { Size = new Vector3(Spec.Width, height, Spec.Length) };
         AddChild(new CollisionShape3D
         {
             Shape = shape,
             Position = sport ? Vector3.Zero : Vector3.Up * (height * .5f + .18f - Spec.RideHeight)
         });
-        for (int i = 0; i < wheels.Length; i++) wheels[i] = FindChild("Wheel" + i, true, false) as Node3D;
+        for (int i = 0; i < wheels.Length; i++)
+        {
+            wheels[i] = FindChild("Wheel" + i, true, false) as Node3D;
+            if (wheels[i] is { } wheel) frontWheels[i] = ToLocal(wheel.GlobalPosition).Z < 0;
+        }
         brakes = FindChild("BrakeLights", true, false) as Node3D;
         left = FindChild("LeftIndicator", true, false) as Node3D;
         right = FindChild("RightIndicator", true, false) as Node3D;
@@ -118,7 +165,8 @@ internal partial class TrafficVehicle : RigidBody3D
     }
 
     internal void Follow(Vector3 point, Vector3 forward, float speed, bool active, Vector3 observer,
-        float dt, bool braking = false, int turn = 0, float clock = 0, bool held = false, bool yielding = false)
+        float dt, bool braking = false, int turn = 0, float clock = 0, bool held = false, bool yielding = false,
+        float steer = 0)
     {
         Visible = active;
         if (!active)
@@ -155,9 +203,17 @@ internal partial class TrafficVehicle : RigidBody3D
             ApplyGuidance(roadPose, forward, speed, yielding);
         }
         Lights(braking, turn, clock);
-        rotation -= speed / Spec.WheelRadius * dt;
-        foreach (var wheel in wheels)
-            if (wheel != null) wheel.Rotation = new Vector3(rotation, 0, 0);
+        if (!held)
+        {
+            rotation = Mathf.Wrap(rotation - speed / Spec.WheelRadius * dt, -Mathf.Pi, Mathf.Pi);
+            wheelTurn = Mathf.Lerp(wheelTurn, steer, 1 - Mathf.Exp(-10 * dt));
+        }
+        for (int i = 0; i < wheels.Length; i++)
+        {
+            if (wheels[i] is not { } wheel) continue;
+            wheel.Rotation = new Vector3(0, frontWheels[i] ? wheelTurn : 0, 0);
+            wheel.RotateObjectLocal(Vector3.Right, rotation);
+        }
         previousVelocity = LinearVelocity;
     }
 
@@ -203,10 +259,11 @@ internal partial class TrafficVehicle : RigidBody3D
         if (supports >= 2)
         {
             var compression = surface.Origin.Y - Position.Y;
-            var lift = Mathf.Clamp(Mass * 9.8f + compression * 48000 - velocity.Y * 11000, 0, 36000);
+            var lift = SupportForce(Mass, compression, velocity.Y);
             ApplyCentralForce(Vector3.Up * lift);
             var upright = Basis.Y.Cross(surface.Basis.Y) * (impact > 0 ? 1200 : 68000);
-            ApplyTorque(new Vector3(upright.X - angular.X * 2600, 0, upright.Z - angular.Z * 2600));
+            ApplyTorque(new Vector3((upright.X - angular.X * 2600) * (Inertia.X / 1700), 0,
+                (upright.Z - angular.Z * 2600) * (Inertia.Z / 760)));
         }
         if (impact > 0)
         {
@@ -225,17 +282,20 @@ internal partial class TrafficVehicle : RigidBody3D
             var lateral = (velocity with { Y = 0 }) - heading * along;
             var acceleration = Mathf.Clamp((speed - along) * 2.8f, -8.5f, 2.7f);
             ApplyCentralForce(Mass * (heading * acceleration - (lateral * 3).LimitLength(4)));
-            ApplyTorque(Vector3.Up * Mathf.Clamp(-angular.Y * 2700, -8000, 8000));
+            ApplyTorque(Vector3.Up * (Mathf.Clamp(-angular.Y * 2700, -8000, 8000) * (Inertia.Y / 2100)));
             return;
         }
         var force = (forward * speed - velocity) * 2200 + error * 900;
         force.Y = 0;
-        ApplyCentralForce(force.LimitLength(14000));
+        ApplyCentralForce(force.LimitLength(14000) * (Mass / 1200));
         var from = -Basis.Z;
         from.Y = 0;
         var delta = from.Normalized().SignedAngleTo(forward, Vector3.Up);
-        ApplyTorque(Vector3.Up * Mathf.Clamp(delta * 6000 - angular.Y * 2500, -8000, 8000));
+        ApplyTorque(Vector3.Up * (Mathf.Clamp(delta * 6000 - angular.Y * 2500, -8000, 8000) * (Inertia.Y / 2100)));
     }
+
+    internal static float SupportForce(float mass, float compression, float verticalSpeed) =>
+        mass * Mathf.Clamp(9.8f + compression * 40 - verticalSpeed * (11000f / 1200), 0, 30);
 
     private void Lights(bool braking, int turn, float time)
     {

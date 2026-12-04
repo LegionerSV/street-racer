@@ -2,10 +2,13 @@ using System;
 using System.Linq;
 using Godot;
 
+internal readonly record struct DriverControls(float Steering, float Throttle, float Brake);
+
 public partial class PlayerCar : RigidBody3D
 {
     private const float FrontTyreStiffness = 2100;
     private const float RearTyreStiffness = 2200;
+    private readonly record struct TyreContact(Vector3 Point, Vector3 Normal, float Load, float Grip, bool Front);
     private readonly Node3D[] wheels = new Node3D[4];
     private readonly Vector3[] mounts = new Vector3[4];
     internal readonly WheelSpray[] WaterSpray = new WheelSpray[4];
@@ -18,6 +21,9 @@ public partial class PlayerCar : RigidBody3D
     private Node3D? nitroJets;
     private CpuParticles3D? nitroPurge;
     internal bool StreetMode { get; init; }
+    internal DriverControls? ComputerControls { get; set; }
+    internal CarHandling Handling { get; set; } = CarHandling.Road;
+    internal bool DrivingInputEnabled { get; set; } = true;
     internal float Wetness { get; set; }
     internal float RainIntensity { get; set; }
     internal Func<Vector3, float?>? WaterLevel { get; init; }
@@ -47,8 +53,8 @@ public partial class PlayerCar : RigidBody3D
         if (StreetMode) LinearDampMode = DampMode.Replace;
         CanSleep = false;
         ContinuousCd = true;
-        CollisionLayer = 2;
-        CollisionMask = StreetMode ? 5u : 1u;
+        CollisionLayer = ComputerControls.HasValue ? 4u : 2u;
+        CollisionMask = ComputerControls.HasValue ? 7u : StreetMode ? 5u : 1u;
         MaxContactsReported = 12;
         PhysicsMaterialOverride = new PhysicsMaterial { Friction = .22f, Bounce = .02f };
         using var chassis = new BoxShape3D { Size = new Vector3(1.76f, .60f, 4.22f) };
@@ -68,7 +74,7 @@ public partial class PlayerCar : RigidBody3D
         brakeLamps?.Hide();
         (FindChild("LeftIndicator", true, false) as Node3D)?.Hide();
         (FindChild("RightIndicator", true, false) as Node3D)?.Hide();
-        if (StreetMode)
+        if (StreetMode && !ComputerControls.HasValue)
         {
             beam = new SpotLight3D
             {
@@ -175,35 +181,49 @@ public partial class PlayerCar : RigidBody3D
         HideNitro();
     }
 
+    internal void StartExercise(Vector3 point, float yaw, float speed)
+    {
+        ResetPose(point, yaw);
+        LinearVelocity = -GlobalBasis.Z * speed;
+        driven = speed > 0;
+        Nitro = 1;
+        Boosting = exhausted = false;
+    }
+
     public override void _PhysicsProcess(double delta)
     {
         if (Freeze) return;
         var dt = (float)delta;
+        var combined = StreetMode ? Handling.CombinedGrip : 0;
         var forward = -GlobalBasis.Z;
         var right = GlobalBasis.X;
         var velocity = LinearVelocity;
         beforeStep = velocity;
         float speed = velocity.Dot(forward);
-        bool keyboardBoost = StreetMode && Input.IsActionPressed("boost");
-        bool touchBoost = StreetMode && Input.IsActionPressed("touch_boost");
-        bool throttle = Input.IsActionPressed("accelerate") || touchBoost, brake = Input.IsActionPressed("brake");
+        var playerInput = DrivingInputEnabled && !ComputerControls.HasValue;
+        bool keyboardBoost = StreetMode && playerInput && Input.IsActionPressed("boost");
+        bool touchBoost = StreetMode && playerInput && Input.IsActionPressed("touch_boost");
+        float throttleAmount = ComputerControls?.Throttle ?? (playerInput && (Input.IsActionPressed("accelerate") || touchBoost) ? 1 : 0);
+        float brakeAmount = ComputerControls?.Brake ?? (playerInput && Input.IsActionPressed("brake") ? 1 : 0);
+        bool throttle = throttleAmount > 0, brake = brakeAmount > 0;
         driven |= throttle || brake;
         var grip = 1 - .4f * Wetness;
         if (StreetMode && OffRoad) grip *= .58f;
         Slip = Mathf.Atan2(velocity.Dot(right), Mathf.Abs(speed) + .1f);
-        bool handbrake = Input.IsActionPressed("handbrake");
+        bool handbrake = playerInput && Input.IsActionPressed("handbrake");
         ShowBrake(brake || handbrake);
         Impact = Mathf.MoveToward(Impact, 0, (float)delta * 3);
-        float input = Input.GetAxis("left", "right");
-        steering = Mathf.Lerp(steering, input, 1 - Mathf.Exp(-dt * (input == 0 ? 12 : 5.5f)));
+        float input = ComputerControls?.Steering ?? (playerInput ? Input.GetAxis("left", "right") : 0);
+        var smoothing = StreetMode ? Handling.SteeringSmoothing : 1;
+        steering = smoothing <= 0 ? input :
+            Mathf.Lerp(steering, input, 1 - Mathf.Exp(-dt * (input == 0 ? 12 : 5.5f) / smoothing));
         float angle = steering * .54f / (1 + Math.Abs(speed) * .045f);
         float desiredYaw = -Mathf.Tan(angle) * speed / 2.75f;
         if (StreetMode)
         {
             var forwardTurn = speed > 0 && !handbrake;
             var maxAngle = forwardTurn ? .61f : .58f;
-            var safeAngle = Mathf.Atan((forwardTurn ? 14.6f : 8.5f) * grip * 2.75f / Mathf.Max(16, speed * speed));
-            angle = steering * Mathf.Min(maxAngle, handbrake ? Mathf.Max(safeAngle, .22f) : safeAngle);
+            angle = steering * Handling.SteeringLimit(speed, grip, handbrake);
             desiredYaw = -Mathf.Tan(angle) * speed / 2.75f;
             if (handbrake) desiredYaw = -steering * speed / (11 + Math.Abs(speed) * .4f) * 1.5f;
             else if (speed > 3)
@@ -215,6 +235,7 @@ public partial class PlayerCar : RigidBody3D
             if (AngularVelocity.LengthSquared() > 20.25f) AngularVelocity = AngularVelocity.Normalized() * 4.5f;
         }
         int contacts = 0;
+        Span<TyreContact> tyres = stackalloc TyreContact[4];
         int dirt = 0;
         var totalWater = 0f;
         var totalPuddles = 0f;
@@ -256,7 +277,6 @@ public partial class PlayerCar : RigidBody3D
             var wp = wheels[i].Position;
             wheels[i].Position = new Vector3(wp.X, Mathf.Lerp(wp.Y, Mathf.Clamp(mounts[i].Y + wheelRadius - distance, -.72f, -.12f), Math.Min(1, 24 * dt)), wp.Z);
             if (distance >= 1.02f) continue;
-            contacts++;
             if (hit["collider"].AsGodotObject() is Node body &&
                 (body.GetParent()?.Name.ToString().StartsWith("terrain", StringComparison.Ordinal) == true ||
                  body.GetParent()?.Name.ToString().StartsWith("shoulders", StringComparison.Ordinal) == true)) dirt++;
@@ -266,16 +286,17 @@ public partial class PlayerCar : RigidBody3D
             ApplyForce(normal * spring, offset);
             var wheelRight = front ? right.Rotated(GlobalBasis.Y, -angle) : right;
             var wheelGrip = grip * StreetWater.Grip(depth + puddle);
+            tyres[contacts++] = new TyreContact((Vector3)hit["position"], normal, spring, wheelGrip, front);
             float capacity = Math.Max(1600, spring) * wheelGrip * (front ? 1.25f : 1.4f) * (handbrake && !front ? .15f : 1);
             var stiffness = StreetMode ? (front ? FrontTyreStiffness : RearTyreStiffness) : (front ? 3500 : 4400);
             float side = Mathf.Clamp(-wheelVelocity.Dot(wheelRight) * stiffness, -capacity, capacity);
-            ApplyForce(wheelRight * side, offset);
-            if (StreetMode && handbrake && !front)
+            if (combined < 1) ApplyForce(wheelRight * (side * (1 - combined)), offset);
+            if (StreetMode && handbrake && !front && combined < 1)
             {
                 var tangent = (forward - normal * forward.Dot(normal)).Normalized();
                 var gripLimit = spring * wheelGrip * .95f;
                 var hold = Mass * 9.81f * .5f * tangent.Dot(Vector3.Down);
-                var brakeForce = Mathf.Clamp(-wheelVelocity.Dot(tangent) * 3600 - hold, -gripLimit, gripLimit);
+                var brakeForce = Mathf.Clamp(-wheelVelocity.Dot(tangent) * 3600 - hold, -gripLimit, gripLimit) * (1 - combined);
                 ApplyForce(tangent * brakeForce, offset);
                 RearBrakeForce += Mathf.Abs(brakeForce);
             }
@@ -292,26 +313,68 @@ public partial class PlayerCar : RigidBody3D
         Boosting = !purging && nitroFlow > 0;
         if (nitroJets != null) nitroJets.Visible = Boosting;
         if (nitroPurge != null) nitroPurge.Emitting = purging && nitroFlow > 0;
-        if (!Grounded) return;
-        float drive = throttle ? 9500 * (1 - Mathf.Clamp(speed, 0, StreetMode ? 90 : 65) / (StreetMode ? 90 : 65)) : 0;
-        if (brake) drive = speed > 1 ? -16000 : speed > -12 ? -4500 : 0;
+        if (!Grounded)
+        {
+            if (combined > 0 && contacts > 0)
+                ApplyTyreForces(tyres[..contacts], velocity, forward, angle, 0, 0, false, handbrake, combined);
+            return;
+        }
+        float drive = throttleAmount * 9500 * (1 - Mathf.Clamp(speed, 0, StreetMode ? 90 : 65) / (StreetMode ? 90 : 65));
+        if (brake) drive = (speed > 1 ? -16000 : !ComputerControls.HasValue && speed > -12 ? -4500 : 0) * brakeAmount;
         if (handbrake && !StreetMode) drive -= Mathf.Clamp(speed * 3000, -11000, 11000);
-        if (!throttle && !brake) drive -= speed * (StreetMode && OffRoad ? 175 : 65);
-        else if (StreetMode && OffRoad) drive -= speed * 175;
+        var rolling = !throttle && !brake ? -speed * (StreetMode && OffRoad ? 175 : 65) :
+            StreetMode && OffRoad ? -speed * 175 : 0;
+        var centralDrive = drive + rolling;
         if (StreetMode)
         {
-            if (!driven) drive = -speed * 9000 + Mass * 9.81f * forward.Y;
-            if (handbrake && !brake) drive = 0;
-            drive = Mathf.Clamp(drive, -16500 * grip, 12500 * grip);
-            if (Boosting) drive += nitroFlow * 10000 * grip * (1 - Mathf.Clamp(speed, 0, 110) / 110);
+            var hold = -speed * 9000 + Mass * 9.81f * forward.Y;
+            centralDrive = !driven ? hold : centralDrive;
+            if (handbrake && !brake) centralDrive = 0;
+            var boost = Boosting ? nitroFlow * 10000 * grip * (1 - Mathf.Clamp(speed, 0, 110) / 110) : 0;
+            centralDrive = Mathf.Clamp(centralDrive, -16500 * grip, 12500 * grip) + boost;
+            var sideAssist = handbrake ? 0 :
+                Mathf.Clamp(-velocity.Dot(right) * 1300, -3200 * grip, 3200 * grip) * Handling.SideAssist;
+            ApplyCentralForce(right * (sideAssist * (1 - combined)));
+            if (combined > 0)
+            {
+                var wheelDrive = !driven || handbrake && !brake ? 0 : drive + boost;
+                var roadResistance = handbrake && !brake ? 0 : driven ? rolling : Mathf.Clamp(hold, -16500 * grip, 12500 * grip);
+                centralDrive = Mathf.Lerp(centralDrive, roadResistance, combined);
+                ApplyTyreForces(tyres[..contacts], velocity, forward, angle, wheelDrive, sideAssist,
+                    brake && speed > 1, handbrake, combined);
+            }
             ApplyCentralForce(Vector3.Down * Mathf.Min(3800, speed * speed * .8f));
-            if (!handbrake) ApplyCentralForce(right * Mathf.Clamp(-velocity.Dot(right) * 1300, -3200 * grip, 3200 * grip));
         }
-        ApplyCentralForce(forward * (drive - speed * Math.Abs(speed) * .8f));
+        ApplyCentralForce(forward * (centralDrive - speed * Math.Abs(speed) * .8f));
         var force = (desiredYaw - AngularVelocity.Y) * (StreetMode ? (handbrake ? 1800 : 3500) : 3100);
-        ApplyTorque(Vector3.Up * Mathf.Clamp(force, -5000, 5000));
+        ApplyTorque(Vector3.Up * (Mathf.Clamp(force, -5000, 5000) * (StreetMode ? Handling.YawAssist : 1)));
         var stable = GlobalBasis.Y.Cross(Vector3.Up) * 2600;
         ApplyTorque(new Vector3(stable.X - AngularVelocity.X * 900, 0, stable.Z - AngularVelocity.Z * 900));
+    }
+
+    private void ApplyTyreForces(ReadOnlySpan<TyreContact> tyres, Vector3 velocity, Vector3 forward, float angle,
+        float drive, float sideAssist, bool serviceBrake, bool handbrake, float blend)
+    {
+        var center = GlobalBasis * CenterOfMass;
+        foreach (var tyre in tyres)
+        {
+            var offset = tyre.Point - GlobalPosition;
+            var direction = tyre.Front ? forward.Rotated(GlobalBasis.Y, -angle) : forward;
+            var tangent = (direction - tyre.Normal * direction.Dot(tyre.Normal)).Normalized();
+            var across = tangent.Cross(tyre.Normal);
+            var velocityAtWheel = velocity + AngularVelocity.Cross(offset - center);
+            var locked = handbrake && !tyre.Front;
+            var driveShare = serviceBrake ? (tyre.Front ? .34f : .16f) : (tyre.Front ? 0 : .5f);
+            var longitudinal = drive * driveShare;
+            if (locked)
+                longitudinal -= velocityAtWheel.Dot(tangent) * 3600 + Mass * 9.81f * .5f * tangent.Dot(Vector3.Down);
+            var lateral = -velocityAtWheel.Dot(across) * (tyre.Front ? FrontTyreStiffness : RearTyreStiffness) + sideAssist * .25f;
+            var limit = new Vector2(locked ? .95f : 1.25f, tyre.Front ? 1.25f : locked ? 1.4f * .15f : 1.4f) *
+                (tyre.Load * tyre.Grip);
+            var force = CarHandling.LimitTyre(new Vector2(longitudinal, lateral), limit) * blend;
+            ApplyForce(tangent * force.X + across * force.Y, offset);
+            if (locked) RearBrakeForce += Mathf.Abs(force.X);
+        }
     }
 
     private float StepNitro(float dt, bool requested, bool eligible)

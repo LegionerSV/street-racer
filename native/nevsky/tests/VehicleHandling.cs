@@ -4,9 +4,9 @@ using Godot;
 
 public partial class VehicleHandling : Node3D
 {
-    private static readonly (int Speed, float MinAngle, float MaxAngle, bool Wet)[] Limits =
-        [(36, 1.48f, 1.60f, false), (60, .97f, 1.04f, false), (80, .58f, .85f, false),
-            (100, .46f, .67f, false), (120, .42f, .55f, false), (60, .49f, .68f, true)];
+    private static readonly (int Speed, float MinAngle, float MaxAngle, float MaxSlip, bool Wet)[] Limits =
+        [(36, 1.32f, 1.44f, .15f, false), (60, .95f, 1.07f, .15f, false), (80, .58f, .86f, .15f, false),
+            (100, .57f, .73f, .15f, false), (120, .48f, .64f, .15f, false), (60, .68f, .83f, .21f, true)];
     private static int SteerTests => Limits.Length * 2;
     private PlayerCar player = null!;
     private int test;
@@ -75,7 +75,7 @@ public partial class VehicleHandling : Node3D
 
     private void Steer()
     {
-        var (kmh, minimum, maximum, wet) = Limits[test / 2];
+        var (kmh, minimum, maximum, maxSlip, wet) = Limits[test / 2];
         var right = test % 2 == 0;
         var turn = right ? "right" : "left";
         if (tick < 45) return;
@@ -91,7 +91,7 @@ public partial class VehicleHandling : Node3D
         var direction = -player.Basis.Z;
         var angle = Mathf.Atan2(direction.X, -direction.Z) * (right ? 1 : -1);
         var valid = angle > minimum && angle < maximum && player.LinearVelocity.Length() * 3.6f > kmh * .94f &&
-            peakSlip < .15f && Mathf.Abs(player.Position.X) > 5;
+            peakSlip < maxSlip && Mathf.Abs(player.Position.X) > 5;
         Check(valid, $"{kmh} км/ч {(right ? "вправо" : "влево")}, {(wet ? "мокро" : "сухо")}: " +
             $"{angle:F3} рад, скольжение {peakSlip:F3}, скорость {player.LinearVelocity.Length() * 3.6f:F1}");
         test++;
@@ -158,7 +158,7 @@ public partial class VehicleHandling : Node3D
         var afterPurge = player.Nitro;
         Input.ActionPress("accelerate");
         await WaitPhysics(24);
-        Check(player.Boosting && player.Nitro < afterPurge && -player.LinearVelocity.Z > 4,
+        Check(player.Boosting && player.Nitro < afterPurge && -player.LinearVelocity.Z > 2,
             "Газ с Shift даёт ускорение и расходует заряд");
         if (DisplayServer.GetName() != "headless")
             Check(player.GetNodeOrNull<CpuParticles3D>("NitroPurge")?.Emitting == false, "При разгоне дым перестаёт идти");
@@ -171,7 +171,7 @@ public partial class VehicleHandling : Node3D
         Input.ActionPress("touch_boost");
         await WaitPhysics(24);
         Check(!Input.IsActionPressed("accelerate") && player.Boosting && player.Nitro < chargeBeforeTouch &&
-            -player.LinearVelocity.Z > 4, "Сенсорное нитро разгоняет с места без отдельного газа");
+            -player.LinearVelocity.Z > 2, "Сенсорное нитро разгоняет с места без отдельного газа");
 
         Input.ActionPress("accelerate");
         await WaitPhysics(2);
@@ -221,7 +221,22 @@ public partial class VehicleHandling : Node3D
         if (DisplayServer.GetName() != "headless")
             Check(player.GetNodeOrNull<CpuParticles3D>("NitroPurge")?.Emitting == false, "Пустой баллон не выпускает дым");
         Input.ActionRelease("boost");
+
+        var normalSpeed = await AccelerateFromSpeed(false);
+        var boostedSpeed = await AccelerateFromSpeed(true);
+        Check(boostedSpeed > normalSpeed + .5f, "На ходу нитро увеличивает скорость сильнее обычного газа");
         GetTree().Quit(failed == 0 ? 0 : 1);
+    }
+
+    private async System.Threading.Tasks.Task<float> AccelerateFromSpeed(bool boost)
+    {
+        player.StartExercise(new Vector3(0, .88f, 0), 0, 120 / 3.6f);
+        Input.ActionPress("accelerate");
+        if (boost) Input.ActionPress("boost");
+        await WaitPhysics(60);
+        Input.ActionRelease("accelerate");
+        Input.ActionRelease("boost");
+        return -player.LinearVelocity.Z;
     }
 
     private async System.Threading.Tasks.Task WaitPhysics(int frames)

@@ -7,13 +7,17 @@ public partial class StreetGame
 {
     private sealed class Racer
     {
-        internal required TrafficVehicle Vehicle;
+        internal required PlayerCar Vehicle;
+        internal required RivalDriver Driver;
         internal int Number;
-        internal float Distance;
-        internal float Speed;
-        internal RacerTraits Traits;
+        internal float Distance => Driver.Distance;
+        internal float Speed => Driver.Speed;
+        internal RacerTraits Traits => Driver.Traits;
         internal Color Color;
         internal float Lane;
+        internal float SurfaceAt;
+        internal bool Physical;
+        internal (Vector3 Linear, Vector3 Angular)? HeldMotion;
     }
 
     private RaceRun? race;
@@ -22,7 +26,6 @@ public partial class StreetGame
     public string VerificationRaceState() => TestRun ? $"{stage}, отсчёт {race?.Countdown:F2}, ожидание дороги {streamHolding}" : "";
     private RaceInfo? nearby;
     private TravelPath? racePath;
-    private StationPath? raceLine;
     private Node3D? raceMarkers;
     private Node3D? raceGate;
     private readonly List<Racer> racers = [];
@@ -83,7 +86,7 @@ public partial class StreetGame
         ReleaseDrivingInput();
         race = new RaceRun(route);
         racePath = new TravelPath(route.Points);
-        raceLine = new StationPath(route.Points.Select(CityData.Point), 7f);
+        var line = new StationPath(route.Points.Select(CityData.Point), 7f);
         racePrevious = pose;
         racePosition = 4;
         rosterAt = 0;
@@ -91,15 +94,18 @@ public partial class StreetGame
         var colors = new[] { Colors.OrangeRed, Colors.Goldenrod, Colors.Violet };
         for (int i = 0; i < 3; i++)
         {
-            var vehicle = NativeFleet.Instance.Racer(colors[i]);
+            var vehicle = NativeFleet.Instance.Racer(colors[i], stream.WaterLevel);
             AddChild(vehicle);
             var racer = new Racer
             {
-                Vehicle = vehicle, Number = i + 1, Distance = 18 + i * 13,
-                Color = colors[i], Traits = RacerTraits.Create(random)
+                Vehicle = vehicle, Number = i + 1, Color = colors[i],
+                Driver = new RivalDriver(line, route.Laps, RacerTraits.Create(random), 18 + i * 13),
             };
             racers.Add(racer);
-            PlaceRacer(racer, 0, true);
+            racer.Driver.Place(vehicle, racer.Lane);
+            vehicle.Freeze = true;
+            vehicle.Visible = stream.IsReady(vehicle.Position);
+            vehicle.CollisionLayer = vehicle.Visible ? 4u : 0u;
         }
         mini.Route = route;
         raceGate!.Show();
@@ -131,13 +137,13 @@ public partial class StreetGame
         for (int i = 0; i < racers.Count; i++)
         {
             var racer = racers[i];
-            if (racer.Distance >= path.Length * race.Route.Laps) continue;
-            var at = racer.Distance % path.Length;
-            var current = raceLine!.Sample(at);
+            if (racer.Driver.Finished) continue;
+            var at = racer.Distance;
             var traits = racer.Traits;
             var look = 14 + traits.Reaction * 18;
-            var before = raceLine.Sample(at - look).Forward;
-            var after = raceLine.Sample(at + look).Forward;
+            var current = racer.Driver.Sample(at);
+            var before = racer.Driver.Sample(at - look).Forward;
+            var after = racer.Driver.Sample(at + look).Forward;
             var pastTurn = before.SignedAngleTo(current.Forward, Vector3.Up);
             var nextTurn = current.Forward.SignedAngleTo(after, Vector3.Up);
             var threshold = .035f + (1 - traits.Reaction) * .035f;
@@ -147,39 +153,73 @@ public partial class StreetGame
             var lane = side * (1.4f + .8f * traits.Accuracy) +
                 Mathf.Sin(at * .035f + i * 2.17f) * (1 - traits.Accuracy) * .8f;
             racer.Lane = Mathf.MoveToward(racer.Lane, lane, dt * 1.5f);
-            var target = Mathf.Lerp(44, 9, Mathf.Clamp(Mathf.Abs(nextTurn) / 1.4f, 0, 1)) *
-                (.84f + traits.Accuracy * .20f);
-            var lead = traffic.Select(t => t.Vehicle).Concat(racers.Where(r => r != racer).Select(r => r.Vehicle))
+            var lead = traffic.Select(t => (Node3D)t.Vehicle).Concat(racers.Where(r => r != racer).Select(r => r.Vehicle))
                 .Where(t => t.Visible).Select(t => t.Position - racer.Vehicle.Position)
                 .Where(rel => Mathf.Abs(rel.Y) < 2 && rel.Dot(current.Forward) > 0 &&
                     Mathf.Abs(rel.Dot(current.Forward.Cross(Vector3.Up))) < 2.1f)
                 .Select(rel => rel.Dot(current.Forward)).DefaultIfEmpty(100).Min();
-            target = Mathf.Min(target, Mathf.Max(0, (lead - 4) / (1.1f - traits.Aggression * .45f)));
-            racer.Speed = Mathf.MoveToward(racer.Speed, target, (racer.Speed > target ? 11 : 7.92f * (1 - racer.Speed / 90)) * dt);
-            racer.Distance = Mathf.Min(path.Length * race.Route.Laps, racer.Distance + racer.Speed * dt);
-            PlaceRacer(racer, dt);
+            DriveRival(racer, lead, dt);
         }
         var from = CityData.Point(race.Route.Points[Mathf.Max(0, race.Next - 1)]);
         var gate = CityData.Point(race.Route.Points[Mathf.Min(race.Next, race.Route.Points.Length - 1)]);
         var course = gate - from;
         var progress = (race.Lap - 1) * path.Length + path.DistanceAt(race.Next - 1) +
             Mathf.Clamp((car.Position - from).Dot(course) / Mathf.Max(.001f, course.LengthSquared()), 0, 1) * course.Length();
-        racePosition = 1 + racers.Count(r => r.Distance > progress ||
-            (race.Finished && r.Distance >= path.Length * race.Route.Laps));
+        racePosition = 1 + racers.Count(r => r.Distance > progress || race.Finished && r.Driver.Finished);
         raceGate!.Position = gate;
         raceGate.Rotation = new Vector3(0, Mathf.Atan2(-course.X, -course.Z), 0);
         if (race.Finished) ShowResult();
     }
 
-    private void PlaceRacer(Racer racer, float dt, bool held = false)
+    private static void HoldRival(Racer racer)
     {
-        var path = racePath!;
-        var routeEnd = path.Length * race!.Route.Laps;
-        var distance = racer.Distance >= routeEnd ? path.Length : racer.Distance % path.Length;
-        var p = raceLine!.Sample(distance);
-        var lane = p.Forward.Cross(Vector3.Up) * racer.Lane;
-        racer.Vehicle.Follow(p.Point + lane, p.Forward, racer.Speed,
-            racer.Distance < routeEnd && stream!.IsReady(p.Point), car!.Position, dt, held: held);
+        if (racer.Physical && !racer.Vehicle.Freeze)
+            racer.HeldMotion = (racer.Vehicle.LinearVelocity, racer.Vehicle.AngularVelocity);
+        racer.Vehicle.Freeze = true;
+    }
+
+    private void DriveRival(Racer racer, float lead, float dt)
+    {
+        var vehicle = racer.Vehicle;
+        var driver = racer.Driver;
+        var position = driver.Sample(racer.Distance).Point;
+        vehicle.Visible = stream!.IsReady(position);
+        var look = driver.Sample(racer.Distance + Mathf.Max(8, racer.Speed * .65f)).Point;
+        var physical = vehicle.Visible && position.DistanceSquaredTo(car!.Position) < 140 * 140 &&
+            stream.IsReady(look) && (!racer.Physical || stream.IsReady(vehicle.Position));
+        vehicle.CollisionLayer = physical ? 4u : 0u;
+        vehicle.Freeze = !physical;
+        vehicle.Wetness = car!.Wetness;
+        vehicle.RainIntensity = car.RainIntensity;
+        if (physical)
+        {
+            if (!racer.Physical) driver.Place(vehicle, racer.Lane);
+            else if (racer.HeldMotion is { } motion)
+            {
+                vehicle.LinearVelocity = motion.Linear;
+                vehicle.AngularVelocity = motion.Angular;
+            }
+            if (seconds >= racer.SurfaceAt)
+            {
+                racer.SurfaceAt = seconds + .2f;
+                vehicle.InTunnel = city!.TryRoadPose(vehicle.Position, vehicle.Rotation.Y, out var pose, out var road) &&
+                    road!.Tunnel && Mathf.Abs(vehicle.Position.Y - pose[1]) < 1.6f;
+            }
+            driver.Step(vehicle, racer.Lane, lead, dt);
+        }
+        else
+        {
+            driver.StepVirtual(lead, vehicle.Wetness, dt);
+            if (vehicle.Visible) driver.Place(vehicle, racer.Lane);
+        }
+        racer.Physical = physical;
+        racer.HeldMotion = null;
+        if (driver.Finished)
+        {
+            vehicle.Freeze = true;
+            vehicle.Hide();
+            vehicle.CollisionLayer = 0;
+        }
     }
 
     private void UpdateRaceHud()
@@ -261,6 +301,5 @@ public partial class StreetGame
         race = null;
         nearby = null;
         racePath = null;
-        raceLine = null;
     }
 }

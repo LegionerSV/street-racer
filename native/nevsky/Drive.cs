@@ -37,6 +37,16 @@ public partial class Drive : Node3D
         speed = GetNode<Label>("HUD/Speed");
         status = GetNode<Label>("HUD/Status");
         var args = OS.GetCmdlineUserArgs();
+        if (OS.HasFeature("vehicle_tuning_lab") || args.Contains("--tuning-lab"))
+        {
+            speed.Hide();
+            status.Hide();
+            GetNode<WorldEnvironment>("Day").Environment = null;
+            GetNode<DirectionalLight3D>("Sun").Hide();
+            SetPhysicsProcess(false);
+            AddChild(new VehicleTuningLab { Name = "VehicleTuningLab", View = this });
+            return;
+        }
         if (args.Any(arg => arg.StartsWith("--palace-drive-check=", StringComparison.Ordinal)))
         {
             speed.Hide();
@@ -161,7 +171,13 @@ public partial class Drive : Node3D
         forward.Y = 0;
         if (forward.LengthSquared() < 0.001f) forward = followDirection;
         forward = forward.Normalized();
-        followDirection = snap ? forward : followDirection.Slerp(forward, 1 - Mathf.Exp(-8 * dt)).Normalized();
+        if (snap) followDirection = forward;
+        else
+        {
+            var yaw = Mathf.LerpAngle(Mathf.Atan2(followDirection.X, followDirection.Z), Mathf.Atan2(forward.X, forward.Z),
+                1 - Mathf.Exp(-8 * dt));
+            followDirection = new Vector3(Mathf.Sin(yaw), 0, Mathf.Cos(yaw));
+        }
         var p = car.Position;
         var target = p + Vector3.Up * .55f;
         var desired = p - followDirection * (6.6f + Math.Min(.7f, car.LinearVelocity.Length() * .012f)) + Vector3.Up * 1.85f;
