@@ -17,6 +17,7 @@ internal sealed class RailTraffic
     private float nextAt = 480;
     private float traveled;
     private int direction;
+    internal Node3D? AudibleTrain => cars.FirstOrDefault(car => car.Visible);
 
     internal RailTraffic(Node3D owner, CityStream stream, RailTrack[] tracks, System.Func<IEnumerable<RailTrack>>? streamedTracks = null)
     {

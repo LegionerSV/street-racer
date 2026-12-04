@@ -63,6 +63,13 @@ public partial class StreetGame : Node3D
             map.City = city;
             selectedPoint = null;
             LoadProfile();
+            if (OS.GetCmdlineUserArgs().Contains("--sound-drive"))
+            {
+                var start = city.ToLocal(59.93898065, 30.311587);
+                if (TestRun) weather = OS.GetCmdlineUserArgs().Contains("--sound-rain") ? 3 : 1;
+                BeginAt([start.X, start.Y, start.Z, .63f], findRoad: true, alignSpawn: true);
+                return;
+            }
             if (wetSunsetRequested)
             {
                 var start = city.ToLocal(WetSunset.Latitude, WetSunset.Longitude);
@@ -185,6 +192,7 @@ public partial class StreetGame : Node3D
     {
         var point = CityData.Point(pose);
         car!.ResetPose(point, pose[3]);
+        driveAudio?.ResetDrive();
         lastPose = pose;
         lastPosition = point;
         streamHolding = false;
@@ -199,7 +207,7 @@ public partial class StreetGame : Node3D
         stream?.Frame(stage == Stage.Driving);
         if (stage == Stage.Driving)
         {
-            UpdateEngine();
+            driveAudio?.Pump();
             weatherEffects?.Follow(View.GetNode<Camera3D>("Chase"), stream);
         }
         if (stage != Stage.Loading || stream == null || lastPose == null) return;
@@ -272,7 +280,12 @@ public partial class StreetGame : Node3D
             streamHolding = false;
         }
         roadWait.Visible = wait;
-        if (wait) { stream.Held(); return; }
+        if (wait)
+        {
+            UpdateDrivingAudio(dt, held: true);
+            stream.Held();
+            return;
+        }
         var distance = p.DistanceTo(lastPosition);
         if (distance < 4) odometer += distance;
         lastPosition = car.Position;
@@ -287,6 +300,7 @@ public partial class StreetGame : Node3D
                 lastPose = pose;
         }
         TickCity(dt);
+        if (stage == Stage.Driving) UpdateDrivingAudio(dt, car.Freeze);
         View.FollowPlayer(car, dt, false);
         UpdateDrivingHud();
     }
@@ -366,6 +380,9 @@ public partial class StreetGame : Node3D
     }
     public bool IsGeneratedRoadReady(Vector3 point) => stream?.IsGeneratedAt(point) == true;
     public string VerificationFocus() => TestRun ? $"фокус {focus}, окно {GetWindow().HasFocus()}, этап {stage}, ожидание дороги {streamHolding}" : "";
+    public Vector4 VerificationAudio() => TestRun && driveAudio != null ? driveAudio.Measure() : Vector4.Zero;
+    public float VerificationRainAudio() => TestRun && driveAudio != null ? driveAudio.Rain : 0;
+    public bool VerificationSupraAudio() => TestRun && driveAudio?.UsesRecordedEngine == true;
     private static bool TestRun => OS.GetCmdlineUserArgs().Any(arg => arg.StartsWith("--port-check") ||
         arg == "--delay-collisions");
 }

@@ -1,0 +1,35 @@
+Дорожные звуки Street Racer
+
+asphalt.pcm
+«clip_12.wav», obin, CC BY 3.0
+https://freesound.org/people/obin/sounds/60042/
+https://creativecommons.org/licenses/by/3.0/
+
+wet-asphalt.pcm
+«Car Interior, Driving on Highway, Wet Pavement, with Slow Acceleration at Beginning and Abrupt Stop at End», bmacphail, CC0 1.0
+https://freesound.org/people/bmacphail/sounds/795866/
+
+gravel.pcm
+«Car driving on a gravel dirt road, close recording of front wheel from outside», Felix Blume, CC0 1.0
+https://freesound.org/people/felix.blume/sounds/685231/
+
+skid.pcm
+«Car tire squeal skid loop», audible-edge (Tom Haigh), зацикливание qubodup, CC BY 3.0
+https://opengameart.org/content/car-tire-squeal-skid-loop
+https://creativecommons.org/licenses/by/3.0/
+
+passing-air.pcm
+«Car Driving (Wind).mp3», Yin_Yang_Jake007, CC0 1.0
+https://freesound.org/people/Yin_Yang_Jake007/sounds/411882/
+
+Фрагменты переведены в моно 32 кГц, PCM 16 бит little-endian, отфильтрованы и зациклены.
+https://creativecommons.org/publicdomain/zero/1.0/
+
+prototype-engine-on.pcm, prototype-engine-off.pcm
+«Import car revs on Chassis Dyno with Turbo.wav», editboy23, CC0 1.0
+https://freesound.org/people/editboy23/sounds/496171/
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Обе дорожки из одного стендового дубля Toyota Supra. Разгон взят из участков около
+3–10 и 20–25 с, сброс — около 26–29 с. Обороты оценены по периодам импульсов.
+Фрагменты переведены в моно и разложены на фазово выровненные гранулы.

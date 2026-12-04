@@ -7,7 +7,6 @@ public partial class StreetGame
 {
     private sealed record SignalPost(Node3D Node, StandardMaterial3D[] Lamps);
     private readonly Dictionary<string, SignalPost> signalPosts = new();
-    private readonly Random noiseRandom = new(2631);
     private sealed class Driver
     {
         internal required TrafficVehicle Vehicle;
@@ -37,13 +36,10 @@ public partial class StreetGame
     private TrafficTurns trafficTurns = null!;
     private int trafficNetworkVersion;
     private readonly Dictionary<long, (int Occupant, float Until)> junctions = new();
-    private AudioStreamPlayer? engine;
+    private StreetDriveAudio? driveAudio;
     private RailTraffic? trains;
-    private AudioStreamGeneratorPlayback? sound;
     private readonly bool visualDisplay = DisplayServer.GetName() != "headless";
     private readonly bool forwardPlus = RenderingServer.GetCurrentRenderingMethod() == "forward_plus";
-    private double audioPhase;
-    private float rollingNoise, rollingBass;
     private float lastSystems;
     private float nextSpawn;
     private StreetWeatherEffects? weatherEffects;
@@ -57,7 +53,6 @@ public partial class StreetGame
         trafficTurns = new TrafficTurns(city!.ActiveWayRestrictions.ToArray());
         trafficNetworkVersion = city.NetworkVersion;
         lastSystems = nextSpawn = saveAt = 0;
-        rollingNoise = rollingBass = 0;
         trafficSequence = 10;
         AddRaceMarkers();
         trains = new RailTraffic(this, stream!, [], () => city.GeneratedRailTracks);
@@ -69,12 +64,7 @@ public partial class StreetGame
         ApplyQuality();
         Sky.TonemapMode = Godot.Environment.ToneMapper.Agx;
         AdjustWeather();
-        if (!visualDisplay) return;
-        var generator = new AudioStreamGenerator { MixRate = 22050, BufferLength = .22f };
-        engine = new AudioStreamPlayer { Stream = generator };
-        AddChild(engine);
-        engine.Play();
-        sound = engine.GetStreamPlayback() as AudioStreamGeneratorPlayback;
+        if (visualDisplay) driveAudio = new StreetDriveAudio(this, city);
     }
 
     private void EndCitySystems()
@@ -91,9 +81,8 @@ public partial class StreetGame
         trains = null;
         foreach (var signal in signalPosts.Values) signal.Node.QueueFree();
         signalPosts.Clear();
-        engine?.QueueFree();
-        engine = null;
-        sound = null;
+        driveAudio?.Dispose();
+        driveAudio = null;
         if (weatherEffects != null)
         {
             RemoveChild(weatherEffects);
@@ -552,31 +541,19 @@ public partial class StreetGame
         PalaceSite.Light(Sun, Sky, stream?.PalaceLook?.Influence(car!.Position) ?? 0, daylight, clouds, strength, quality);
     }
 
-    private void MuteAudio(bool mute)
-    {
-        if (engine != null) engine.StreamPaused = mute;
-    }
+    private void MuteAudio(bool mute) => driveAudio?.Pause(mute);
 
-    private void UpdateEngine()
+    private void UpdateDrivingAudio(float dt, bool held)
     {
-        if (sound == null || car == null) return;
-        var speed = car.LinearVelocity.Length();
-        var load = Input.IsActionPressed("accelerate") || car.Boosting;
-        var gear = Mathf.Clamp((int)(speed / 10) + 1, 1, 6);
-        var rpm = 33 + speed / gear * 7 + (load ? 15 : 0);
-        var gain = (load ? .19f : .095f) * volume;
-        var impact = car.Impact;
-        var count = sound.GetFramesAvailable();
-        for (int i = 0; i < count; i++)
+        if (driveAudio == null || car == null || city == null) return;
+        driveAudio.BeginFrame(car, held);
+        if (!held)
         {
-            audioPhase = (audioPhase + rpm * Math.Tau / 22050) % Math.Tau;
-            var signal = Math.Sin(audioPhase) * .46 + Math.Sin(audioPhase * 2) * .32 + Math.Sin(audioPhase * 4) * .12;
-            var noise = (noiseRandom.NextSingle() - .5f) * Mathf.Clamp(speed / 160 + Math.Abs(car.Slip) * .12f, 0, .3f);
-            rollingNoise = Mathf.Lerp(rollingNoise, noise, .075f);
-            rollingBass = Mathf.Lerp(rollingBass, rollingNoise, .05f);
-            var value = (float)signal * gain + rollingBass * volume * .13f + (float)Math.Sin(audioPhase * .4) * impact * .20f * volume;
-            sound.PushFrame(new Vector2(value, value));
+            foreach (var driver in traffic) driveAudio.AddVehicle(driver.Vehicle, driver.Speed, rival: false);
+            foreach (var racer in racers) driveAudio.AddRival(racer.Vehicle);
+            if (trains?.AudibleTrain is { } train) driveAudio.AddTrain(train);
         }
+        driveAudio.Step(car, city, road, CityWeather.At(seconds, hour, weather), volume, held, dt);
     }
 
 }

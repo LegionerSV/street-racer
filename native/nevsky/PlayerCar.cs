@@ -36,6 +36,7 @@ public partial class PlayerCar : RigidBody3D
     internal bool OffRoad { get; private set; }
     internal bool BodyContact { get; private set; }
     internal float Impact { get; private set; }
+    internal float AudioThrottle { get; private set; }
     internal float RearBrakeForce { get; private set; }
     private bool exhausted;
     private bool driven;
@@ -178,6 +179,7 @@ public partial class PlayerCar : RigidBody3D
         Array.Clear(WaterSpray);
         driven = false;
         Impact = 0;
+        AudioThrottle = 0;
         HideNitro();
     }
 
@@ -211,6 +213,8 @@ public partial class PlayerCar : RigidBody3D
         if (StreetMode && OffRoad) grip *= .58f;
         Slip = Mathf.Atan2(velocity.Dot(right), Mathf.Abs(speed) + .1f);
         bool handbrake = playerInput && Input.IsActionPressed("handbrake");
+        AudioThrottle = ComputerControls?.Throttle ?? (brake ? speed <= 1 && speed > -12 ? .62f : 0 :
+            !DrivingInputEnabled || handbrake && Grounded ? 0 : touchBoost ? 1 : Input.GetActionStrength("accelerate"));
         ShowBrake(brake || handbrake);
         Impact = Mathf.MoveToward(Impact, 0, (float)delta * 3);
         float input = ComputerControls?.Steering ?? (playerInput ? Input.GetAxis("left", "right") : 0);
