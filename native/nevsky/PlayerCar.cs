@@ -3,15 +3,39 @@ using System.Linq;
 using Godot;
 
 internal readonly record struct DriverControls(float Steering, float Throttle, float Brake);
+internal enum TyreSurface { Dry, Wet, Dirt }
+internal readonly record struct TyreSlip(Vector3 Position, float Strength, TyreSurface Surface, Vector3 Normal, float Skid);
 
 public partial class PlayerCar : RigidBody3D
 {
     private const float FrontTyreStiffness = 2100;
     private const float RearTyreStiffness = 2200;
-    private readonly record struct TyreContact(Vector3 Point, Vector3 Normal, float Load, float Grip, bool Front);
+    private static readonly Vector3 ExhaustExit = new(.55f, -.485f, 2.16f);
+    private const string NitroFlameShader = """
+        shader_type spatial;
+        render_mode unshaded, cull_disabled, shadows_disabled;
+
+        void fragment() {
+            float t = 1.0 - UV.y;
+            float phase = TIME * 26.0;
+            float wobble = (sin(14.0 * t - phase) * 0.13 + sin(31.0 * t + phase * 0.6) * 0.065) * t;
+            float width = (0.53 + 0.49 * sin(t * PI)) * pow(1.0 - t, 0.70);
+            float edge = abs(UV.x * 2.0 - 1.0 - wobble);
+            float end = 0.81 + sin(phase * 0.77) * 0.085 + sin(phase * 1.57) * 0.06;
+            float body = 1.0 - smoothstep(width * 0.30, max(width, 0.015), edge);
+            float core = (1.0 - smoothstep(0.0, max(width * 0.58, 0.015), edge)) * (1.0 - t * 0.85);
+            vec3 outside = mix(vec3(0.10, 0.43, 0.97), vec3(1.0, 0.36, 0.10), smoothstep(0.45, 0.97, t));
+            vec3 color = mix(outside, vec3(0.84, 0.97, 1.0), core);
+            ALBEDO = color;
+            EMISSION = color * (0.13 + core * 0.50);
+            ALPHA = body * smoothstep(0.0, 0.075, t) * (1.0 - smoothstep(end - 0.17, end, t));
+        }
+        """;
+    private readonly record struct TyreContact(Vector3 Point, Vector3 Normal, float Load, float Grip, bool Front, int Wheel);
     private readonly Node3D[] wheels = new Node3D[4];
     private readonly Vector3[] mounts = new Vector3[4];
     internal readonly WheelSpray[] WaterSpray = new WheelSpray[4];
+    internal readonly TyreSlip[] TyreSlips = new TyreSlip[4];
     private PhysicsRayQueryParameters3D query = null!;
     private float steering;
     private float wheelRadius;
@@ -27,6 +51,7 @@ public partial class PlayerCar : RigidBody3D
     internal float Wetness { get; set; }
     internal float RainIntensity { get; set; }
     internal Func<Vector3, float?>? WaterLevel { get; init; }
+    internal Func<Vector3, bool>? IsLabAsphalt { get; init; }
     internal bool InTunnel { get; set; }
     internal float WaterDepth { get; private set; }
     internal bool TouchingWater { get; private set; }
@@ -34,6 +59,7 @@ public partial class PlayerCar : RigidBody3D
     internal bool Boosting { get; private set; }
     internal float Slip { get; private set; }
     internal bool OffRoad { get; private set; }
+    internal float Grip => (1 - .4f * Wetness) * (StreetMode && OffRoad ? .58f : 1);
     internal bool BodyContact { get; private set; }
     internal float Impact { get; private set; }
     internal float AudioThrottle { get; private set; }
@@ -72,6 +98,8 @@ public partial class PlayerCar : RigidBody3D
         query = PhysicsRayQueryParameters3D.Create(Vector3.Zero, Vector3.Down, 1);
         query.HitBackFaces = true;
         brakeLamps = FindChild("BrakeLights", true, false) as Node3D;
+        if (brakeLamps != null && FindChild("sport-coupe-taillight-lens-*", true, false) != null)
+            brakeLamps.Position += Vector3.Back * .028f;
         brakeLamps?.Hide();
         (FindChild("LeftIndicator", true, false) as Node3D)?.Hide();
         (FindChild("RightIndicator", true, false) as Node3D)?.Hide();
@@ -86,22 +114,7 @@ public partial class PlayerCar : RigidBody3D
             AddChild(beam);
             if (DisplayServer.GetName() != "headless")
             {
-                nitroJets = new Node3D { Name = "NitroJets", Visible = false };
-                var glow = new StandardMaterial3D
-                {
-                    ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded, AlbedoColor = new Color("#6eefff")
-                };
-                var cone = new CylinderMesh
-                {
-                    Height = .9f, TopRadius = 0, BottomRadius = .105f, RadialSegments = 8, Rings = 1, Material = glow
-                };
-                foreach (float x in new[] { -.57f, .57f })
-                    nitroJets.AddChild(new MeshInstance3D
-                    {
-                        Mesh = cone, Position = new Vector3(x, -.23f, 2.6f), RotationDegrees = new Vector3(90, 0, 0),
-                        CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
-                    });
-                AddChild(nitroJets);
+                AddNitroFlame();
                 AddNitroPurge();
             }
         }
@@ -117,6 +130,46 @@ public partial class PlayerCar : RigidBody3D
     internal void ShowBrake(bool braking)
     {
         if (brakeLamps != null) brakeLamps.Visible = braking;
+    }
+
+    private void AddNitroFlame()
+    {
+        var outlet = new Node3D { Name = "ExhaustOutlet", Position = ExhaustExit };
+        AddChild(outlet);
+        AddPipePart("ExhaustPipe", .061f, .21f, -.105f, new Color("#7d8286"), .65f);
+        AddPipePart("ExhaustOpening", .048f, .006f, .003f, new Color("#16171a"), 0);
+
+        nitroJets = new Node3D { Name = "NitroJets", Visible = false };
+        outlet.AddChild(nitroJets);
+        const float length = .85f;
+        var flame = new QuadMesh
+        {
+            Size = new Vector2(.27f, length),
+            Material = new ShaderMaterial { Shader = new Shader { Code = NitroFlameShader }, RenderPriority = 1 }
+        };
+        foreach (var roll in new[] { -Mathf.Pi / 4, Mathf.Pi / 4 })
+        {
+            var basis = new Basis(Vector3.Back, roll) * new Basis(Vector3.Right, Mathf.Pi / 2);
+            nitroJets.AddChild(new MeshInstance3D
+            {
+                Mesh = flame, Transform = new Transform3D(basis, Vector3.Back * (length / 2 + .002f)),
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
+            });
+        }
+
+        void AddPipePart(string name, float radius, float height, float z, Color color, float metal)
+        {
+            outlet.AddChild(new MeshInstance3D
+            {
+                Name = name, Position = new Vector3(0, 0, z), RotationDegrees = new Vector3(90, 0, 0),
+                Scale = new Vector3(1, 1, .77f), CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+                Mesh = new CylinderMesh
+                {
+                    TopRadius = radius, BottomRadius = radius, Height = height, RadialSegments = 18, Rings = 1,
+                    Material = new StandardMaterial3D { AlbedoColor = color, Roughness = .39f, Metallic = metal }
+                }
+            });
+        }
     }
 
     private void AddNitroPurge()
@@ -145,7 +198,7 @@ public partial class PlayerCar : RigidBody3D
             Mesh = new QuadMesh { Size = new Vector2(.85f, .85f), Material = material },
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
             EmissionShape = CpuParticles3D.EmissionShapeEnum.Points,
-            EmissionPoints = [new Vector3(-.57f, -.23f, 2.26f), new Vector3(.57f, -.23f, 2.26f)],
+            EmissionPoints = [ExhaustExit],
             Direction = new Vector3(0, .22f, 1), Spread = 14, Gravity = Vector3.Up * .9f,
             InitialVelocityMin = 1.65f, InitialVelocityMax = 2.6f,
             ScaleAmountMin = .68f, ScaleAmountMax = 1, ScaleAmountCurve = growth,
@@ -177,6 +230,7 @@ public partial class PlayerCar : RigidBody3D
         WaterDepth = 0;
         TouchingWater = InTunnel = false;
         Array.Clear(WaterSpray);
+        Array.Clear(TyreSlips);
         driven = false;
         Impact = 0;
         AudioThrottle = 0;
@@ -206,6 +260,29 @@ public partial class PlayerCar : RigidBody3D
         wheels[index].RotateObjectLocal(Vector3.Right, roll[index]);
     }
 
+    internal (float Angle, float DesiredYaw) SteeringFor(float input, float speed, float grip, bool handbrake, CarHandling? basis = null)
+    {
+        var handling = basis ?? Handling;
+        var angle = input * handling.SteeringLimit(speed, grip, handbrake);
+        var desiredYaw = -Mathf.Tan(angle) * speed / 2.75f;
+        if (handbrake) return (angle, -input * speed / (11 + Mathf.Abs(speed) * .4f) * 1.5f);
+
+        var wheelAngle = angle;
+        if (speed > 3)
+        {
+            var tyreCompensation = -desiredYaw * Mass / 2.75f *
+                (1.4f / (2 * FrontTyreStiffness) - 1.35f / (2 * RearTyreStiffness));
+            wheelAngle = Mathf.Clamp(angle + tyreCompensation, -.61f, .61f);
+        }
+        if (speed > 0 && handling.Curve is { } curve)
+        {
+            var reduction = Mathf.Abs(input) * curve.Reduction(speed);
+            wheelAngle = Mathf.MoveToward(wheelAngle, 0, reduction);
+            desiredYaw = -Mathf.Tan(Mathf.MoveToward(angle, 0, reduction)) * speed / 2.75f;
+        }
+        return (wheelAngle, desiredYaw);
+    }
+
     public override void _PhysicsProcess(double delta)
     {
         if (Freeze) return;
@@ -223,8 +300,7 @@ public partial class PlayerCar : RigidBody3D
         float brakeAmount = ComputerControls?.Brake ?? (playerInput && Input.IsActionPressed("brake") ? 1 : 0);
         bool throttle = throttleAmount > 0, brake = brakeAmount > 0;
         driven |= throttle || brake;
-        var grip = 1 - .4f * Wetness;
-        if (StreetMode && OffRoad) grip *= .58f;
+        var grip = Grip;
         Slip = Mathf.Atan2(velocity.Dot(right), Mathf.Abs(speed) + .1f);
         bool handbrake = playerInput && Input.IsActionPressed("handbrake");
         AudioThrottle = ComputerControls?.Throttle ?? (brake ? speed <= 1 && speed > -12 ? .62f : 0 :
@@ -239,17 +315,7 @@ public partial class PlayerCar : RigidBody3D
         float desiredYaw = -Mathf.Tan(angle) * speed / 2.75f;
         if (StreetMode)
         {
-            var forwardTurn = speed > 0 && !handbrake;
-            var maxAngle = forwardTurn ? .61f : .58f;
-            angle = steering * Handling.SteeringLimit(speed, grip, handbrake);
-            desiredYaw = -Mathf.Tan(angle) * speed / 2.75f;
-            if (handbrake) desiredYaw = -steering * speed / (11 + Math.Abs(speed) * .4f) * 1.5f;
-            else if (speed > 3)
-            {
-                var tyreCompensation = -desiredYaw * Mass / 2.75f *
-                    (1.4f / (2 * FrontTyreStiffness) - 1.35f / (2 * RearTyreStiffness));
-                angle = Mathf.Clamp(angle + tyreCompensation, -maxAngle, maxAngle);
-            }
+            (angle, desiredYaw) = SteeringFor(steering, speed, grip, handbrake);
             if (AngularVelocity.LengthSquared() > 20.25f) AngularVelocity = AngularVelocity.Normalized() * 4.5f;
         }
         int contacts = 0;
@@ -262,17 +328,18 @@ public partial class PlayerCar : RigidBody3D
         var space = GetWorld3D().DirectSpaceState;
         for (int i = 0; i < mounts.Length; i++)
         {
+            TyreSlips[i] = default;
             var mount = GlobalTransform * mounts[i];
             query.From = mount;
             query.To = mount + Vector3.Down * 1.2f;
             var hit = space.IntersectRay(query);
             var contact = hit.Count != 0 && ((Vector3)hit["normal"]).Y >= .4f &&
                 mount.DistanceSquaredTo((Vector3)hit["position"]) < 1.02f * 1.02f;
+            var surface = contact && hit["collider"].AsGodotObject() is Node body ? body.GetParent()?.Name.ToString() : null;
             var ground = contact ? (Vector3)hit["position"] : mount - Vector3.Up * .96f;
             var depth = StreetWater.InWater(WaterLevel?.Invoke(ground), ground.Y, InTunnel);
             var puddle = 0f;
-            if (depth <= .018f && contact && RainIntensity > StreetWater.RainThreshold &&
-                hit["collider"].AsGodotObject() is Node asphalt && asphalt.GetParent()?.Name.ToString() is "road" or "junction")
+            if (depth <= .018f && RainIntensity > StreetWater.RainThreshold && surface is "road" or "junction")
                 puddle = StreetWater.PuddleDepth(ground, RainIntensity);
             totalWater += depth;
             totalPuddles += puddle;
@@ -293,20 +360,23 @@ public partial class PlayerCar : RigidBody3D
             var wp = wheels[i].Position;
             wheels[i].Position = new Vector3(wp.X, Mathf.Lerp(wp.Y, Mathf.Clamp(mounts[i].Y + wheelRadius - distance, -.72f, -.12f), Math.Min(1, 24 * dt)), wp.Z);
             if (distance >= 1.02f) continue;
-            if (hit["collider"].AsGodotObject() is Node body &&
-                (body.GetParent()?.Name.ToString().StartsWith("terrain", StringComparison.Ordinal) == true ||
-                 body.GetParent()?.Name.ToString().StartsWith("shoulders", StringComparison.Ordinal) == true)) dirt++;
+            var loose = surface?.StartsWith("terrain", StringComparison.Ordinal) == true ||
+                surface?.StartsWith("shoulders", StringComparison.Ordinal) == true;
+            if (loose) dirt++;
             var offset = mount - GlobalPosition;
             var wheelVelocity = velocity + AngularVelocity.Cross(offset - GlobalBasis * CenterOfMass);
             float spring = Mathf.Clamp((.96f - distance) * 40000 - wheelVelocity.Dot(normal) * 3400, 0, 18000);
             ApplyForce(normal * spring, offset);
             var wheelRight = front ? right.Rotated(GlobalBasis.Y, -angle) : right;
             var wheelGrip = grip * StreetWater.Grip(depth + puddle);
-            tyres[contacts++] = new TyreContact((Vector3)hit["position"], normal, spring, wheelGrip, front);
+            tyres[contacts++] = new TyreContact((Vector3)hit["position"], normal, spring, wheelGrip, front, i);
             float capacity = Math.Max(1600, spring) * wheelGrip * (front ? 1.25f : 1.4f) * (handbrake && !front ? .15f : 1);
             var stiffness = StreetMode ? (front ? FrontTyreStiffness : RearTyreStiffness) : (front ? 3500 : 4400);
-            float side = Mathf.Clamp(-wheelVelocity.Dot(wheelRight) * stiffness, -capacity, capacity);
+            var sideways = wheelVelocity.Dot(wheelRight);
+            float sideDemand = -sideways * stiffness;
+            float side = Mathf.Clamp(sideDemand, -capacity, capacity);
             if (combined < 1) ApplyForce(wheelRight * (side * (1 - combined)), offset);
+            var slip = spring > 200 ? SlipFromForce(Mathf.Abs(sideDemand - side)) * (1 - combined) : 0;
             if (StreetMode && handbrake && !front && combined < 1)
             {
                 var tangent = (forward - normal * forward.Dot(normal)).Normalized();
@@ -315,6 +385,19 @@ public partial class PlayerCar : RigidBody3D
                 var brakeForce = Mathf.Clamp(-wheelVelocity.Dot(tangent) * 3600 - hold, -gripLimit, gripLimit) * (1 - combined);
                 ApplyForce(tangent * brakeForce, offset);
                 RearBrakeForce += Mathf.Abs(brakeForce);
+                if (spring > 200)
+                    slip = Mathf.Max(slip, LockedSlip(wheelVelocity.Dot(tangent)) * (1 - combined));
+            }
+            if (StreetMode)
+            {
+                var labAsphalt = IsLabAsphalt?.Invoke(ground);
+                var kind = loose || labAsphalt == false ? TyreSurface.Dirt :
+                    Wetness >= .2f || depth + puddle > .004f ? TyreSurface.Wet : TyreSurface.Dry;
+                var skid = kind == TyreSurface.Dry && RainIntensity <= StreetWater.RainThreshold &&
+                    spring > 200 && Mathf.Abs(Slip) > .085f &&
+                    (surface is "road" or "junction" || labAsphalt == true)
+                    ? Mathf.SmoothStep(1.7f, 7, Mathf.Abs(sideways)) : 0;
+                TyreSlips[i] = new TyreSlip(ground, slip, kind, normal, skid);
             }
         }
         Grounded = contacts >= 2;
@@ -387,11 +470,23 @@ public partial class PlayerCar : RigidBody3D
             var lateral = -velocityAtWheel.Dot(across) * (tyre.Front ? FrontTyreStiffness : RearTyreStiffness) + sideAssist * .25f;
             var limit = new Vector2(locked ? .95f : 1.25f, tyre.Front ? 1.25f : locked ? 1.4f * .15f : 1.4f) *
                 (tyre.Load * tyre.Grip);
-            var force = CarHandling.LimitTyre(new Vector2(longitudinal, lateral), limit) * blend;
+            var demand = new Vector2(longitudinal, lateral);
+            var available = CarHandling.LimitTyre(demand, limit);
+            if (tyre.Load > 200)
+            {
+                var slip = SlipFromForce((demand - available).Length());
+                if (locked) slip = Mathf.Max(slip, LockedSlip(velocityAtWheel.Dot(tangent)));
+                var wheel = TyreSlips[tyre.Wheel];
+                TyreSlips[tyre.Wheel] = wheel with { Strength = Mathf.Max(wheel.Strength, slip * blend) };
+            }
+            var force = available * blend;
             ApplyForce(tangent * force.X + across * force.Y, offset);
             if (locked) RearBrakeForce += Mathf.Abs(force.X);
         }
     }
+
+    private static float SlipFromForce(float excess) => Mathf.Clamp((excess - 280) / 3000, 0, 1);
+    private static float LockedSlip(float speed) => Mathf.SmoothStep(0, 1, Mathf.Clamp((Mathf.Abs(speed) - 1) / 7, 0, 1));
 
     private float StepNitro(float dt, bool requested, bool eligible)
     {

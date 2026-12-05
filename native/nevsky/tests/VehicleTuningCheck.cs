@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using Godot;
 
 public partial class VehicleTuningCheck : Node3D
@@ -9,10 +10,12 @@ public partial class VehicleTuningCheck : Node3D
         {
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             CheckTyreForces();
+            CheckSteeringCurve();
             CheckLaneChange();
             CheckTrafficWeights();
+            CheckSkidBuffer();
             await CheckLab();
-            GD.Print("PASS: сцепление шин, перестроение, массы трафика, управление и пресеты полигона");
+            GD.Print("PASS: шины, следы заноса, эффекты пробуксовки, трафик, парабола руля, погода, покрытия, разгон и пресеты полигона");
             GetTree().Quit();
         }
         catch (Exception error)
@@ -28,13 +31,49 @@ public partial class VehicleTuningCheck : Node3D
         AddChild(drive);
         var lab = drive.GetNode<Node3D>("VehicleTuningLab");
         var car = lab.GetNode<PlayerCar>("Car");
-        Check(car.Handling == new CarHandling(.55f, .4f, .2f, .15f, .85f), "Текущая игра запускается с пресетом «вар1»");
+        var camera = drive.GetNode<Camera3D>("Chase");
+        var panel = (Control)lab.FindChild("TuningPanel", true, false);
+        await WaitPhysics(4);
+        await Capture("slalom");
+        CheckLabCamera(car, camera, panel);
+        var brakeLamps = (Node3D)car.FindChild("BrakeLights", true, false);
+        Check(!brakeLamps.Visible, "Без торможения стоп-сигналы выключены");
+        Input.ActionPress("brake");
+        await WaitPhysics(3);
+        Check(brakeLamps.Visible, "Нажатие тормоза включает стоп-сигналы");
+        await Capture("rear-brake");
+        VehicleTuningLab.ReleaseInputs();
+        await WaitPhysics(3);
+        Check(!brakeLamps.Visible, "После отпускания тормоза стоп-сигналы гаснут");
+        Input.ActionPress("accelerate");
+        Input.ActionPress("boost");
+        await WaitPhysics(8);
+        Check(car.Boosting, "Газ с нитро включает наддув на ходу");
+        if (DisplayServer.GetName() != "headless")
+        {
+            var jet = car.GetNode<Node3D>("ExhaustOutlet/NitroJets");
+            Check(jet.Visible && jet.GetParent<Node3D>().Position.Y < -.4f, "Пламя выходит из выхлопа под бампером");
+        }
+        await Capture("rear-nitro");
+        VehicleTuningLab.ReleaseInputs();
+        Check(car.Handling == CarHandling.Parabola, "Полигон запускается с пробной параболой на базе «вар1»");
+        Check(CarHandling.Road == new CarHandling(.55f, .4f, .2f, .15f, .85f) { Curve = new SteeringCurve(59, 13.1f, -.4f, 0) },
+            "Город использует сохранённый пресет «вар2»");
+        var tabs = (TabContainer)lab.FindChild("TuningTabs", true, false);
+        Check(tabs.CurrentTab == 0 && tabs.GetTabTitle(0) == "Кривая руля" && tabs.GetTabTitle(1) == "Помощники",
+            "При старте открыта вкладка кривой");
         var exercise = (OptionButton)lab.FindChild("Exercise", true, false);
         var reset = (Button)lab.FindChild("Repeat", true, false);
         var slider = (HSlider)lab.FindChild("Handling2", true, false);
         var surface = (OptionButton)lab.FindChild("Surface", true, false);
+        var weather = (OptionButton)lab.FindChild("Weather", true, false);
+        var drop = (HSlider)lab.FindChild("Curve1", true, false);
+        var surfaceAssist = (HSlider)lab.FindChild("Curve3", true, false);
         Select(exercise, 1);
         await WaitPhysics(4);
+        drop.Value = 12;
+        Check(car.Handling.Curve?.DropDegrees == 12 && !car.Freeze, "Кривая обновляется на ходу");
+        tabs.CurrentTab = 1;
         slider.Value = 24;
         Check(car.Grounded && car.LinearVelocity.Length() > 22 && !car.Freeze && Mathf.IsEqualApprox(car.Handling.YawAssist, .24f),
             "Ползунок тут же меняет помощь на скорости без паузы");
@@ -45,9 +84,66 @@ public partial class VehicleTuningCheck : Node3D
         await WaitPhysics(2);
         Check(car.Position.X < ahead && Mathf.IsEqualApprox(car.Handling.YawAssist, .24f),
             "Повтор возвращает машину на старт и сохраняет настройки");
+        Check(car.Handling.Curve?.DropDegrees == 12, "Повтор сохраняет кривую");
+        CheckLabCamera(car, camera, panel);
+        tabs.CurrentTab = 0;
+        Select(weather, 1);
+        Select(surface, 1);
+        await WaitPhysics(4);
+        var wetDirt = car.Grip;
+        Check(car.Wetness == 1 && car.OffRoad && Mathf.IsEqualApprox(wetDirt, .348f),
+            "Дождь и грунт независимо уменьшают зацеп, в том числе вместе");
+        await Capture("wet-dirt");
+        Select(weather, 0);
+        await WaitPhysics(4);
+        Check(car.Wetness == 0 && car.OffRoad && Mathf.IsEqualApprox(car.Grip, .58f),
+            "Выключение дождя сохраняет грунт");
+        Select(surface, 0);
+        Select(weather, 1);
+        await WaitPhysics(4);
+        Check(car.Wetness == 1 && !car.OffRoad && Mathf.IsEqualApprox(car.Grip, .60f),
+            "Переключение на асфальт сохраняет дождь");
+        var dryAngle = car.SteeringFor(1, 200 / 3.6f, 1, false).Angle;
+        Check(Mathf.IsEqualApprox(car.SteeringFor(1, 200 / 3.6f, wetDirt, false).Angle, dryAngle),
+            "При 0% угол передних колёс одинаков при любом зацепе");
+        surfaceAssist.Value = 100;
+        Check(car.SteeringFor(1, 200 / 3.6f, wetDirt, false).Angle < dryAngle,
+            "При 100% на скользком покрытии возвращается поправка к углу");
+        Select(weather, 0);
+        Select(exercise, exercise.ItemCount - 1);
+        await WaitPhysics(4);
+        Input.ActionPress("accelerate");
+        var maxSpeed = 0f;
+        for (int i = 0; i < 3200 && maxSpeed < 200; i++)
+        {
+            await WaitPhysics(1);
+            maxSpeed = Mathf.Max(maxSpeed, car.LinearVelocity.Length() * 3.6f);
+        }
+        VehicleTuningLab.ReleaseInputs();
+        Check(maxSpeed >= 200 && car.Grounded && car.Position.X > 500 && car.Position.X < 2200,
+            $"Прямая позволяет разогнаться с места до 200 км/ч с запасом на торможение ({maxSpeed:F1} км/ч, x={car.Position.X:F0} м)");
+        GD.Print($"PASS: на прямой {maxSpeed:F1} км/ч, x={car.Position.X:F0} м");
+        await Capture("runway-200");
+        Input.ActionPress("brake");
+        for (int i = 0; i < 900 && car.LinearVelocity.Length() > 2; i++) await WaitPhysics(1);
+        VehicleTuningLab.ReleaseInputs();
+        Check(car.LinearVelocity.Length() <= 2 && car.Position.X > 500 && car.Position.X < 2460,
+            "После 200 км/ч можно затормозить на прямой до автоматического возврата");
+        Select(exercise, 1);
+        await WaitPhysics(4);
 
-        var dry = await BrakeInTurn(false, CarHandling.Road);
-        var wet = await BrakeInTurn(true, CarHandling.Road);
+        await CheckSkids(false, false);
+        await CheckSkids(true, false);
+        await CheckSkids(false, true);
+        await CheckSkids(false, false, grass: true);
+        await CheckSlipEffect(false, false, TyreSurface.Dry, "tyre-smoke");
+        await CheckSlipEffect(true, false, TyreSurface.Wet, "tyre-water");
+        await CheckSlipEffect(false, true, TyreSurface.Dirt, "tyre-dirt");
+        await CheckSlipEffect(true, true, TyreSurface.Dirt, "tyre-mud");
+        Select(surface, 0);
+
+        var dry = await BrakeInTurn(false, CarHandling.Var1);
+        var wet = await BrakeInTurn(true, CarHandling.Var1);
         var original = await BrakeInTurn(false, CarHandling.Original);
         Check(dry.Speed + 1 < wet.Speed && float.IsFinite(dry.Slip) && float.IsFinite(wet.Slip),
             $"Под тормозом в дуге сухой асфальт замедляет сильнее ({dry.Speed:F1} и {wet.Speed:F1} м/с)");
@@ -84,11 +180,11 @@ public partial class VehicleTuningCheck : Node3D
         {
             var otherWindow = new CarHandlingPresets(file);
             Check(otherWindow.Load() == (Error.Ok, 0), "Второе окно открывает пустой список до первого сохранения");
-            var panel = new VehicleTuningPanel { Car = car, PresetsPath = file };
-            lab.AddChild(panel);
-            var status = (Label)panel.FindChild("PresetStatus", true, false);
-            var save = (Button)panel.FindChild("SavePreset", true, false);
-            var name = (LineEdit)panel.FindChild("PresetName", true, false);
+            var presetPanel = new VehicleTuningPanel { Car = car, PresetsPath = file };
+            lab.AddChild(presetPanel);
+            var status = (Label)presetPanel.FindChild("PresetStatus", true, false);
+            var save = (Button)presetPanel.FindChild("SavePreset", true, false);
+            var name = (LineEdit)presetPanel.FindChild("PresetName", true, false);
             Check(status.Text == "Сохранённых пресетов пока нет.", "Пустое хранилище объясняет состояние");
             save.EmitSignal(Button.SignalName.Pressed);
             Check(status.Text == "Введите имя пресета.", "Пустое имя не создаёт пресет");
@@ -107,11 +203,30 @@ public partial class VehicleTuningCheck : Node3D
                 "Устаревший список другого окна не заменяет пресет с тем же именем");
             Check(otherWindow.Save("Ещё один заезд", CarHandling.Original) == Error.Ok,
                 "Второе окно добавляет свой пресет в актуальный список");
+            Check(otherWindow.Save("Настроенная кривая", CarHandling.Parabola) == Error.Ok,
+                "Новый пресет сохраняет кривую и влияние покрытия рядом со старыми пресетами");
             var store = new CarHandlingPresets(file);
-            Check(store.Load() == (Error.Ok, 0) && store.Items.Count == 3 &&
+            Check(store.Load() == (Error.Ok, 0) && store.Items.Count == 4 &&
                 Mathf.IsEqualApprox(store.Items[0].Handling.YawAssist, .38f) && store.Items[1].Handling == CarHandling.Road &&
-                store.Items[2].Handling == CarHandling.Original, "Новая сессия восстанавливает пресеты из обоих окон");
-            panel.QueueFree();
+                store.Items[2].Handling == CarHandling.Original && store.Items[3].Handling == CarHandling.Parabola,
+                "Новая сессия восстанавливает старые и новые пресеты из обоих окон");
+            Check(otherWindow.Save("Парабола 70", CarHandling.Original) == Error.Ok,
+                "Ранее сохранённый пресет может совпадать по имени с новым встроенным");
+            var legacyPanel = new VehicleTuningPanel { Car = car, PresetsPath = file };
+            lab.AddChild(legacyPanel);
+            var entries = (OptionButton)legacyPanel.FindChild("Presets", true, false);
+            Check(entries.GetItemText(0) == "Парабола 70" && entries.GetItemText(entries.ItemCount - 1) == "Парабола 70 · свой",
+                "Свой пресет различим рядом со встроенным");
+            Select(entries, entries.ItemCount - 1);
+            Check(car.Handling == CarHandling.Original, "Одноимённый свой пресет остаётся доступен");
+            legacyPanel.QueueFree();
+            using var invalid = new ConfigFile();
+            Check(invalid.Load(file) == Error.Ok, "Файл доступен для проверки повреждённой строки");
+            invalid.EraseSectionKey("preset_3", "curve_bend");
+            Check(invalid.Save(file) == Error.Ok && store.Load() == (Error.Ok, 1) && store.Items.Count == 4 &&
+                store.Save("Повтор", CarHandling.Parabola) == Error.FileCorrupt,
+                "Неполная кривая не загружается и не перезаписывает пользовательские данные");
+            presetPanel.QueueFree();
         }
         finally
         {
@@ -120,10 +235,66 @@ public partial class VehicleTuningCheck : Node3D
         }
         return;
 
+        async System.Threading.Tasks.Task CheckSlipEffect(bool wet, bool dirt, TyreSurface expected, string image)
+        {
+            car.Handling = CarHandling.Road;
+            Select(surface, dirt ? 1 : 0);
+            Select(weather, wet ? 1 : 0);
+            reset.EmitSignal(Button.SignalName.Pressed);
+            await WaitPhysics(38);
+            Check(car.Grounded && car.TyreSlips.All(slip => slip.Strength < .08f),
+                "При свободном качении эффекта пробуксовки нет");
+            Input.ActionPress("handbrake");
+            await WaitPhysics(16);
+            Check(car.TyreSlips.Count(slip => slip.Surface == expected && slip.Strength > .4f) >= 2,
+                $"Заблокированные задние колёса создают эффект {image}");
+            Check(car.TyreSlips.All(slip => slip.Skid == 0), "При прямом торможении следы заноса не появляются");
+            await Capture(image);
+            VehicleTuningLab.ReleaseInputs();
+            await WaitPhysics(3);
+            Check(car.TyreSlips.All(slip => slip.Strength < .08f), "После отпускания ручника новая пробуксовка исчезает");
+        }
+
+        async System.Threading.Tasks.Task CheckSkids(bool rain, bool dirt, bool grass = false)
+        {
+            Select(surface, dirt ? 1 : 0);
+            Select(weather, rain ? 1 : 0);
+            reset.EmitSignal(Button.SignalName.Pressed);
+            await WaitPhysics(4);
+            if (grass)
+            {
+                car.StartExercise(new Vector3(0, .88f, 35), -Mathf.Pi / 2, 25);
+                await WaitPhysics(4);
+            }
+            Check(car.Grounded, "Перед проверкой заноса колёса на земле");
+            var marks = new SkidMarks { Visible = false };
+            AddChild(marks);
+            car.LinearVelocity += car.GlobalBasis.X * 8;
+            Input.ActionPress("handbrake");
+            for (int i = 0; i < 17; i++)
+            {
+                await WaitPhysics(1);
+                marks.Record(car.TyreSlips);
+            }
+            VehicleTuningLab.ReleaseInputs();
+            if (!rain && !dirt && !grass)
+            {
+                Check(marks.Count > 10, "В заносе на сухом асфальте за колёсами остаётся непрерывный след");
+                await Capture("dry-skids");
+                marks.Age(12);
+                Check(marks.Count == 0, "Следы старого заноса исчезают");
+            }
+            else Check(marks.Count == 0, "На мокром асфальте, грунте и траве следы резины не создаются");
+            if (grass)
+                Check(car.TyreSlips.Any(slip => slip.Surface == TyreSurface.Dirt && slip.Strength > .4f),
+                    "На траве вместо дыма летит грунт");
+            marks.QueueFree();
+        }
+
         async System.Threading.Tasks.Task<(float Speed, float Slip)> BrakeInTurn(bool wet, CarHandling handling)
         {
             car.Handling = handling;
-            Select(surface, wet ? 1 : 0);
+            Select(weather, wet ? 1 : 0);
             reset.EmitSignal(Button.SignalName.Pressed);
             await WaitPhysics(4);
             Input.ActionPress("right");
@@ -132,6 +303,70 @@ public partial class VehicleTuningCheck : Node3D
             VehicleTuningLab.ReleaseInputs();
             return (car.LinearVelocity.Length(), car.Slip);
         }
+    }
+
+    private void CheckSkidBuffer()
+    {
+        var renderer = new SkidMarks { Visible = false };
+        AddChild(renderer);
+        var wheels = new TyreSlip[4];
+        for (int step = 0; step <= 128; step++)
+        {
+            for (int i = 0; i < wheels.Length; i++)
+                wheels[i] = new TyreSlip(new Vector3(i, 0, step * .45f), 1, TyreSurface.Dry, Vector3.Up, 1);
+            renderer.Record(wheels);
+            renderer.Age(1f / 60);
+        }
+        Check(renderer.Count == 511, "Заполненный пул полностью гасит самый старый участок перед заменой");
+        renderer.QueueFree();
+    }
+
+    private static void CheckLabCamera(PlayerCar car, Camera3D camera, Control panel)
+    {
+        var forward = -car.GlobalBasis.Z;
+        var lateral = forward.Cross(Vector3.Up).Normalized();
+        var offset = (camera.GetCameraTransform().Origin - car.GlobalPosition).Dot(lateral);
+        Check(Mathf.Abs(offset) < .03f, $"Камера следует прямо за машиной. Боковое смещение {offset:F2} м");
+        var width = camera.GetViewport().GetVisibleRect().Size.X;
+        if (width < 860) return;
+        var projected = camera.UnprojectPosition(car.GlobalPosition);
+        var center = panel.GetGlobalRect().Position.X / 2;
+        Check(Mathf.Abs(projected.X - center) < 3,
+            $"Машина по центру свободной части кадра. Фактически {projected.X:F1}, центр {center:F1}");
+    }
+
+    private static void CheckSteeringCurve()
+    {
+        var car = new PlayerCar { Mass = 1200, Handling = CarHandling.Var1 };
+        var speed = 220 / 3.6f;
+        var old = car.SteeringFor(1, speed, 1, false);
+        var oldWet = car.SteeringFor(1, speed, .6f, false);
+        var oldStart = car.SteeringFor(1, 70 / 3.6f, 1, false);
+        car.Handling = CarHandling.Parabola;
+        var trial = car.SteeringFor(1, speed, 1, false);
+        Check(Mathf.IsEqualApprox(Mathf.RadToDeg(old.Angle - trial.Angle), 9.5f),
+            "Поправка ровно на 9,5° уменьшает угол передних колёс на 220 км/ч");
+        Check(trial.Angle > 0 && Mathf.IsEqualApprox(trial.Angle, -car.SteeringFor(-1, speed, 1, false).Angle),
+            "Кривая симметрична влево и вправо");
+        var curve = car.Handling.Curve!.Value;
+        Check(Mathf.IsEqualApprox(oldStart.Angle, car.SteeringFor(1, 70 / 3.6f, 1, false).Angle) &&
+            Mathf.IsEqualApprox(curve.Reduction(270 / 3.6f), curve.Reduction(speed)),
+            "До начала поправка равна нулю, после 220 км/ч перестаёт расти");
+        car.Handling = CarHandling.Var1 with { Curve = new SteeringCurve(70, 0, -.7f, 1) };
+        Check(Mathf.IsEqualApprox(oldWet.Angle, car.SteeringFor(1, speed, .6f, false).Angle),
+            "Нулевая поправка и 100% влияния воспроизводят старое поведение");
+        car.Free();
+    }
+
+    private async System.Threading.Tasks.Task Capture(string name)
+    {
+        const string prefix = "--tuning-capture=";
+        var option = Array.Find(OS.GetCmdlineUserArgs(), arg => arg.StartsWith(prefix, StringComparison.Ordinal));
+        if (option == null || DisplayServer.GetName() == "headless") return;
+        await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
+        var path = System.IO.Path.Combine(option[prefix.Length..], $"tuning-{name}.png");
+        using var image = GetViewport().GetTexture().GetImage();
+        Check(image.SavePng(path) == Error.Ok, $"Сохранение кадра «{name}»");
     }
 
     private static Node3D FrontWheel(TrafficVehicle vehicle)

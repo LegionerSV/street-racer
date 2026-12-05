@@ -10,6 +10,8 @@ internal sealed partial class StreetWeatherEffects : Node3D
     {
         internal Vector3 Position, Velocity;
         internal float Age, Life, Size, Floor;
+        internal TyreSurface Surface;
+        internal Color Color;
     }
 
     private readonly Drop[] drops = new Drop[160];
@@ -22,8 +24,10 @@ internal sealed partial class StreetWeatherEffects : Node3D
     private int rainQuality = -1;
     private float rainIntensity;
     private double rainTail;
-    private MultiMesh? spray;
+    private MultiMesh? spray, smoke;
+    private SkidMarks? skidMarks;
     private int next;
+    internal float SkidMarkLift { get; init; } = .012f;
 
     internal void Follow(Camera3D camera, CityStream? stream = null)
     {
@@ -95,19 +99,26 @@ internal sealed partial class StreetWeatherEffects : Node3D
 
     internal void Spray(float dt, PlayerCar car, int quality)
     {
-        if (car.Freeze) return;
+        if (car.Freeze)
+        {
+            skidMarks?.BreakStrokes();
+            return;
+        }
+        if (skidMarks == null && Array.Exists(car.TyreSlips, static wheel => wheel.Skid >= .05f))
+        {
+            skidMarks = new SkidMarks { Name = "SkidMarks", Lift = SkidMarkLift };
+            AddChild(skidMarks);
+        }
+        skidMarks?.Record(car.TyreSlips);
         var velocity = car.LinearVelocity;
         var planar = velocity with { Y = 0 };
         var speed = planar.Length();
-        if (speed < 1.3f && velocity.Y > -1.6f)
-        {
-            Array.Clear(sprayIntervals);
-            return;
-        }
         for (var index = 0; index < car.WaterSpray.Length; index++)
         {
             var wheel = car.WaterSpray[index];
-            if (wheel.Depth <= .004f || wheel.Puddle && speed < 1.3f)
+            var slip = car.TyreSlips[index];
+            var splashing = wheel.Depth > .004f && (speed >= 1.3f || !wheel.Puddle && velocity.Y <= -1.6f);
+            if (!splashing && slip.Strength < .08f)
             {
                 sprayIntervals[index] = 0;
                 continue;
@@ -115,10 +126,16 @@ internal sealed partial class StreetWeatherEffects : Node3D
             sprayIntervals[index] -= dt;
             if (sprayIntervals[index] > 0) continue;
             sprayIntervals[index] = quality >= 2 ? .060f : .040f;
-            spray ??= CreateSpray();
-            var offset = (wheel.Position - car.GlobalPosition) with { Y = 0 };
+            var contactPoint = splashing ? wheel.Position : slip.Position;
+            var offset = (contactPoint - car.GlobalPosition) with { Y = 0 };
             var outward = car.GlobalBasis.X;
             if (offset.Dot(outward) < 0) outward = -outward;
+            if (!splashing)
+            {
+                EmitTyreSlip(slip, car, outward, planar, sprayIntervals[index], quality);
+                continue;
+            }
+            spray ??= CreateParticles(TyreSurface.Wet);
             var power = wheel.Puddle ? Mathf.Clamp(speed * .15f, .45f, 3.2f)
                 : Mathf.Clamp(speed * .18f - velocity.Y * .62f + wheel.Depth * 2.7f, .8f, 6);
             var count = wheel.Puddle ? (quality >= 2 ? 3 : 6) : (quality >= 2 ? 5 : 8);
@@ -126,30 +143,80 @@ internal sealed partial class StreetWeatherEffects : Node3D
             {
                 var age = .24f + random.NextSingle() * (wheel.Puddle ? .15f : .34f);
                 var point = wheel.Position + outward * .11f + planar * .012f;
-                drops[next] = new Drop
+                AddDrop(new Drop
                 {
                     Position = point, Life = age, Floor = point.Y,
                     Velocity = planar * (wheel.Puddle ? .45f : .16f) + outward * power * (.45f + random.NextSingle() * .75f) +
                         Vector3.Up * power * (.24f + random.NextSingle() * .54f),
-                    Size = (wheel.Puddle ? .039f : .046f) * (.65f + random.NextSingle() * .95f)
-                };
-                next = (next + 1) % drops.Length;
+                    Size = (wheel.Puddle ? .039f : .046f) * (.65f + random.NextSingle() * .95f),
+                    Surface = TyreSurface.Wet, Color = new Color(.75f, .86f, .89f, .8f)
+                });
             }
         }
     }
 
-    private MultiMesh CreateSpray()
+    private void EmitTyreSlip(TyreSlip slip, PlayerCar car, Vector3 outward, Vector3 velocity, float interval, int quality)
     {
-        var mesh = new SphereMesh
+        var loose = slip.Surface == TyreSurface.Dirt;
+        var smoking = slip.Surface == TyreSurface.Dry;
+        if (smoking) smoke ??= CreateParticles(TyreSurface.Dry);
+        else spray ??= CreateParticles(slip.Surface);
+        var count = 1 + Mathf.RoundToInt(slip.Strength * (quality >= 2 ? 3 : 6));
+        if (smoking) count = Math.Min(4, count);
+        var tint = slip.Surface switch
         {
-            Radius = .5f, Height = 1, RadialSegments = 8, Rings = 3,
-            Material = new StandardMaterial3D
-            {
-                VertexColorUseAsAlbedo = true, VertexColorIsSrgb = true,
-                Transparency = BaseMaterial3D.TransparencyEnum.Alpha, Roughness = .28f,
-                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded, RenderPriority = 2
-            }
+            TyreSurface.Dirt => car.Wetness >= .2f ? new Color("#73543c") : new Color("#987553"),
+            TyreSurface.Wet => new Color(.74f, .86f, .94f, .7f),
+            _ => new Color(.76f, .79f, .82f, .48f)
         };
+        var rollingBack = velocity.LengthSquared() > 1 ? -velocity.Normalized() : car.GlobalBasis.Z;
+        for (var i = 0; i < count; i++)
+        {
+            var variation = random.NextSingle();
+            var spread = random.NextSingle();
+            var size = smoking ? .44f + variation * .46f : loose ? .024f + variation * .064f : .014f + variation * .030f;
+            var lift = smoking ? size * .45f : .035f + spread * .045f;
+            var start = slip.Position - velocity * (interval * i / count) +
+                outward * (.06f + spread * .25f) + Vector3.Up * lift;
+            var power = .45f + slip.Strength * 2.4f;
+            var shade = Mathf.Lerp(.83f, 1.16f, random.NextSingle());
+            AddDrop(new Drop
+            {
+                Position = start, Floor = slip.Position.Y, Life = smoking ? .7f + spread * .5f : .26f + spread * .38f,
+                Velocity = velocity * (smoking ? .08f : .15f) + rollingBack * (power * variation) +
+                    outward * (power * spread) + Vector3.Up * (smoking ? .48f + variation * .55f : power * (.40f + .68f * variation)),
+                Size = size, Surface = slip.Surface, Color = new Color(tint.R * shade, tint.G * shade, tint.B * shade, tint.A)
+            });
+        }
+    }
+
+    private void AddDrop(Drop drop)
+    {
+        drops[next] = drop;
+        next = (next + 1) % drops.Length;
+    }
+
+    private MultiMesh CreateParticles(TyreSurface surface)
+    {
+        var smoking = surface == TyreSurface.Dry;
+        var material = new StandardMaterial3D
+        {
+            VertexColorUseAsAlbedo = true, VertexColorIsSrgb = true,
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha, Roughness = .28f,
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded, RenderPriority = 2
+        };
+        PrimitiveMesh mesh;
+        if (smoking)
+        {
+            material.BillboardMode = BaseMaterial3D.BillboardModeEnum.Enabled;
+            material.BillboardKeepScale = true;
+            material.ProximityFadeEnabled = true;
+            material.ProximityFadeDistance = .28f;
+            material.AlbedoTexture = CreateSmokeTexture();
+            mesh = new QuadMesh { Size = Vector2.One };
+        }
+        else mesh = new SphereMesh { Radius = .5f, Height = 1, RadialSegments = 8, Rings = 3 };
+        mesh.Material = material;
         var instances = new MultiMesh
         {
             TransformFormat = MultiMesh.TransformFormatEnum.Transform3D, UseColors = true, Mesh = mesh,
@@ -157,9 +224,26 @@ internal sealed partial class StreetWeatherEffects : Node3D
         };
         AddChild(new MultiMeshInstance3D
         {
-            Name = "WheelSplash", Multimesh = instances, CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
+            Name = smoking ? "WheelSmoke" : "WheelSplash", Multimesh = instances, CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
         });
         return instances;
+    }
+
+    private static ImageTexture CreateSmokeTexture()
+    {
+        const int size = 64;
+        using var field = new FastNoiseLite { Seed = 941, Frequency = .096f, FractalOctaves = 3 };
+        using var image = Image.CreateEmpty(size, size, false, Image.Format.Rgba8);
+        for (int y = 0; y < size; y++)
+        for (int x = 0; x < size; x++)
+        {
+            var local = new Vector2(x, y) * (2f / (size - 1)) - Vector2.One;
+            var radius = new Vector2(local.X * .96f, local.Y * 1.12f).Length();
+            var detail = field.GetNoise2D(x, y);
+            var opacity = (1 - Mathf.SmoothStep(.13f, .77f + detail * .20f, radius)) * (.68f + detail * .24f);
+            image.SetPixel(x, y, new Color(1, 1, 1, opacity));
+        }
+        return ImageTexture.CreateFromImage(image);
     }
 
     public override void _Process(double delta)
@@ -169,26 +253,33 @@ internal sealed partial class StreetWeatherEffects : Node3D
             rainTail = Math.Max(0, rainTail - delta);
             if (rainTail <= 0 && rain?.Emitting == false) rainCover?.Hide();
         }
-        if (spray == null || spray.VisibleInstanceCount == 0 && !Array.Exists(drops, drop => drop.Life > 0)) return;
-        var count = 0;
+        if (spray == null && smoke == null) return;
+        var droplets = 0;
+        var puffs = 0;
         var dt = (float)delta;
         for (var i = 0; i < drops.Length; i++)
         {
             ref var drop = ref drops[i];
             if (drop.Life <= 0) continue;
             drop.Age += dt;
+            var smoking = drop.Surface == TyreSurface.Dry;
             drop.Position += drop.Velocity * dt;
-            drop.Velocity += Vector3.Down * 10 * dt;
-            if (drop.Age >= drop.Life || drop.Position.Y < drop.Floor - .015f)
+            if (!smoking) drop.Velocity += Vector3.Down * 10 * dt;
+            if (drop.Age >= drop.Life || !smoking && drop.Position.Y < drop.Floor - .015f)
             {
                 drop.Life = 0;
                 continue;
             }
 
-            var scale = new Vector3(drop.Size, drop.Size * 1.75f, drop.Size);
-            spray.SetInstanceTransform(count, new Transform3D(Basis.FromScale(scale), drop.Position));
-            spray.SetInstanceColor(count++, new Color(.75f, .86f, .89f, .8f * (1 - drop.Age / drop.Life)));
+            var fraction = drop.Age / drop.Life;
+            var size = smoking ? drop.Size * (1 + fraction * 2.4f) : drop.Size;
+            var scale = new Vector3(size, drop.Surface == TyreSurface.Wet ? size * 1.75f : size, size);
+            var instances = (smoking ? smoke : spray)!;
+            var index = smoking ? puffs++ : droplets++;
+            instances.SetInstanceTransform(index, new Transform3D(Basis.FromScale(scale), drop.Position));
+            instances.SetInstanceColor(index, drop.Color with { A = drop.Color.A * (1 - fraction) });
         }
-        spray.VisibleInstanceCount = count;
+        if (spray != null) spray.VisibleInstanceCount = droplets;
+        if (smoke != null) smoke.VisibleInstanceCount = puffs;
     }
 }

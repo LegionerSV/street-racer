@@ -8,6 +8,7 @@ internal sealed class CarHandlingPresets(string path)
     internal readonly record struct Preset(string Name, CarHandling Handling);
     private readonly List<Preset> items = [];
     private static readonly string[] Fields = ["speed_steering", "smoothing", "yaw_assist", "side_assist", "combined_grip"];
+    private static readonly string[] CurveFields = ["curve_start_kmh", "curve_drop_degrees", "curve_bend", "surface_steering"];
     internal IReadOnlyList<Preset> Items => items;
 
     internal (Error Error, int Skipped) Load()
@@ -24,9 +25,17 @@ internal sealed class CarHandlingPresets(string path)
             var name = nameValue.VariantType == Variant.Type.String ? nameValue.AsString().Trim() : "";
             var values = Fields.Select(field => config.GetValue(section, field, -1.0f)).Select(value =>
                 value.VariantType is Variant.Type.Float or Variant.Type.Int ? value.AsSingle() : float.NaN).ToArray();
-            if (name.Length is 0 or > 36 || Contains(name) || values.Any(value => !float.IsFinite(value) || value is < 0 or > 1))
+            SteeringCurve? curve = null;
+            if (CurveFields.Any(field => config.HasSectionKey(section, field)))
+            {
+                var tuning = CurveFields.Select(field => config.GetValue(section, field, "")).Select(value =>
+                    value.VariantType is Variant.Type.Float or Variant.Type.Int ? value.AsSingle() : float.NaN).ToArray();
+                curve = new SteeringCurve(tuning[0], tuning[1], tuning[2], tuning[3]);
+            }
+            if (name.Length is 0 or > 36 || Contains(name) || values.Any(value => !float.IsFinite(value) || value is < 0 or > 1) ||
+                curve is { IsValid: false })
                 skipped++;
-            else items.Add(new Preset(name, CarHandling.FromValues(values)));
+            else items.Add(new Preset(name, CarHandling.FromValues(values) with { Curve = curve }));
         }
         return (Error.Ok, skipped);
     }
@@ -35,7 +44,7 @@ internal sealed class CarHandlingPresets(string path)
 
     internal Error Save(string name, CarHandling handling)
     {
-        if (name.Length is 0 or > 36) return Error.InvalidParameter;
+        if (name.Length is 0 or > 36 || handling.Curve is { IsValid: false }) return Error.InvalidParameter;
         try
         {
             using var guard = new System.IO.FileStream(ProjectSettings.GlobalizePath(path + ".lock"),
@@ -62,6 +71,13 @@ internal sealed class CarHandlingPresets(string path)
             config.SetValue(section, "name", preset.Name);
             var values = preset.Handling.Values();
             for (int j = 0; j < Fields.Length; j++) config.SetValue(section, Fields[j], values[j]);
+            if (preset.Handling.Curve is { } curve)
+            {
+                config.SetValue(section, CurveFields[0], curve.StartKmh);
+                config.SetValue(section, CurveFields[1], curve.DropDegrees);
+                config.SetValue(section, CurveFields[2], curve.Bend);
+                config.SetValue(section, CurveFields[3], curve.SurfaceInfluence);
+            }
         }
         string temporary = path + ".tmp";
         var error = config.Save(temporary);

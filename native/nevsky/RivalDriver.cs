@@ -73,8 +73,8 @@ internal sealed class RivalDriver(StationPath route, int laps, RacerTraits trait
         var fromRear = relative + forward * 1.35f;
         var angle = Mathf.Atan(5.5f * fromRear.Dot(right) / Mathf.Max(1, fromRear.LengthSquared()));
         if (fromRear.Dot(forward) < 0) angle = Mathf.Sign(relative.Dot(right)) * .61f;
-        var grip = (1 - .4f * car.Wetness) * (car.OffRoad ? .58f : 1);
-        var steering = Mathf.Clamp(angle / car.Handling.SteeringLimit(headingSpeed, grip, false), -1, 1);
+        var steeringLimit = car.SteeringFor(1, headingSpeed, car.Grip, false).Angle;
+        var steering = Mathf.Clamp(angle / Mathf.Max(.01f, steeringLimit), -1, 1);
         var speedError = target - Mathf.Max(0, headingSpeed);
         car.ComputerControls = new DriverControls(steering, Mathf.Clamp(speedError * .29f, 0, 1),
             Mathf.Clamp((-speedError - .3f) * .24f, 0, 1));
