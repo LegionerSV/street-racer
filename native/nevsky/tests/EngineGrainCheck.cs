@@ -15,6 +15,7 @@ public partial class EngineGrainCheck : Node
             CheckVoice(bank);
             CheckSteadyLoad(bank);
             CheckBassShelf();
+            CheckUpperRegister(bank);
             var output = OS.GetCmdlineUserArgs().FirstOrDefault(arg => arg.StartsWith("--engine-grain-ab=", StringComparison.Ordinal));
             if (output != null) WriteComparison(bank, output[18..]);
             GD.Print($"PASS: гранулярный мотор, нагрузка и сброс, общий диапазон {bank.MinimumRpm}–{bank.MaximumRpm} об/мин");
@@ -128,6 +129,30 @@ public partial class EngineGrainCheck : Node
         }
     }
 
+    private static void CheckUpperRegister(EngineGrainBank bank)
+    {
+        foreach (var rpm in new[] { 6380, 6500, 6800, 7300, 7500, 7810 })
+        {
+            var player = new EngineGrainPlayer(bank);
+            var previous = 0f;
+            var body = 0d;
+            var edge = 0d;
+            const int count = 8192;
+            for (int i = 0; i < count; i++)
+            {
+                var sample = player.Sample(rpm, 1);
+                body += sample * sample;
+                if (i > 0) edge += (sample - previous) * (sample - previous);
+                previous = sample;
+            }
+            var rms = Math.Sqrt(body / count);
+            var detail = Math.Sqrt(edge / (count - 1));
+            GD.Print($"{rpm} об/мин · RMS {rms:F3} · быстрые составляющие {detail:F3}");
+            Require(player.Coverage(rpm) > .99f && rms is > .13 and < .36 && detail > .036,
+                $"Запись должна сохранять плотность и обертоны под нагрузкой при {rpm} об/мин");
+        }
+    }
+
     private static Vector2[] Render(EngineGrainBank? bank)
     {
         var synth = new StreetAudioSynth(bank);
@@ -145,7 +170,7 @@ public partial class EngineGrainCheck : Node
                 _ => (Math.Max(13, 26.67f - 3.45f * (time - 5.2f)), 0f)
             };
             synth.SetFrame(new DriveAudioInput(speed, throttle, true, 0, 0, false, false, 0),
-                default, 0, 0, [], 0, .6f, dt);
+                default, 0, 0, [], 0, new(.6f), dt);
             synth.Fill(clip.AsSpan(from, StreetAudioSynth.BufferSize));
         }
         return clip;

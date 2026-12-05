@@ -30,10 +30,12 @@ public partial class StreetGame
     private Label startPointLabel = null!;
     private Button startButton = null!;
     private Vector3? selectedPoint;
-    private bool menuOnMap, settingsOpen;
+    private enum SettingsPage { None, General, Sound }
+    private bool menuOnMap;
+    private SettingsPage settingsPage;
     private static bool AndroidMenu => OS.HasFeature("android");
     private int quality, density = 1, weather, touch;
-    private float volume = .45f;
+    private DriveAudioMix audioMix = new(.45f);
     private int hour = 17;
     private bool navigator = true;
     private float saveAt;
@@ -382,7 +384,7 @@ public partial class StreetGame
 
     private void ShowPauseMenu()
     {
-        settingsOpen = false;
+        settingsPage = SettingsPage.None;
         Menu("Пауза");
         MenuButton("Продолжить", Resume, true);
         MenuButton("Настройки", ShowSettings);
@@ -401,7 +403,7 @@ public partial class StreetGame
 
     private void ShowSettings()
     {
-        settingsOpen = true;
+        settingsPage = SettingsPage.General;
         Menu("Настройки");
         Setting("Качество", ["Высокое", "Среднее", "Низкое", "Для телефона"], quality, v =>
         {
@@ -416,12 +418,45 @@ public partial class StreetGame
         var clock = new SpinBox { MinValue = 0, MaxValue = 23, Value = hour, Suffix = ":00" };
         clock.ValueChanged += h => hour = (int)h;
         SettingRow("Начало суток", clock);
-        var slider = new HSlider { MinValue = 0, MaxValue = 1, Step = .01, Value = volume, CustomMinimumSize = new Vector2(130, 26) };
-        slider.ValueChanged += value => volume = (float)value;
-        SettingRow("Громкость", slider);
+        MenuButton("Звук", ShowSoundSettings);
         if (!AndroidMenu)
             menu.AddChild(LabelFor("WASD / стрелки · движение   Пробел · ручник\nГаз + Shift · нитро   R · восстановить машину   E · начать заезд", 14));
         MenuButton("Назад к паузе", ShowPauseMenu, true);
+    }
+
+    private void ShowSoundSettings()
+    {
+        settingsPage = SettingsPage.Sound;
+        Menu("Звук");
+        SoundSlider("Общая громкость", "MasterVolume", audioMix.Master, value => audioMix = audioMix with { Master = value });
+        SoundSlider("Двигатель", "EngineVolume", audioMix.Engine, value => audioMix = audioMix with { Engine = value });
+        SoundSlider("Эффекты", "EffectsVolume", audioMix.Effects, value => audioMix = audioMix with { Effects = value });
+        MenuButton("Назад к настройкам", CloseSoundSettings, true);
+    }
+
+    private void CloseSoundSettings()
+    {
+        SaveProfile();
+        ShowSettings();
+    }
+
+    private void SoundSlider(string title, string name, float level, Action<float> change)
+    {
+        var slider = new HSlider { Name = name, MinValue = 0, MaxValue = 1, Step = .01, Value = level,
+            CustomMinimumSize = new Vector2(108, AndroidMenu ? 43 : 30) };
+        var percent = LabelFor($"{level:P0}", 14);
+        percent.CustomMinimumSize = new Vector2(43, 0);
+        percent.HorizontalAlignment = HorizontalAlignment.Right;
+        percent.VerticalAlignment = VerticalAlignment.Center;
+        slider.ValueChanged += value =>
+        {
+            percent.Text = $"{value:P0}";
+            change((float)value);
+        };
+        var row = new HBoxContainer();
+        row.AddChild(slider);
+        row.AddChild(percent);
+        SettingRow(title, row);
     }
 
     private void Setting(string title, string[] items, int selectedIndex, Action<int> change)
@@ -455,7 +490,7 @@ public partial class StreetGame
             car.AngularVelocity = motion.Angular;
         }
         pauseMotion = null;
-        settingsOpen = false;
+        settingsPage = SettingsPage.None;
         ShowDriving();
         MuteAudio(false);
         SaveProfile();
@@ -500,7 +535,20 @@ public partial class StreetGame
         touch = Mathf.Clamp(profile.GetValue("settings", "touch", 0).AsInt32(), 0, 2);
         navigator = profile.GetValue("settings", "navigator", true).AsBool();
         hour = Mathf.Clamp(profile.GetValue("settings", "hour", 17).AsInt32(), 0, 23);
-        volume = Mathf.Clamp(profile.GetValue("settings", "volume", .45).AsSingle(), 0, 1);
+        audioMix = ReadAudioMix(profile);
+    }
+
+    internal static DriveAudioMix ReadAudioMix(ConfigFile configuration)
+    {
+        return new DriveAudioMix(Level("volume", .45f), Level("engine_volume", 1), Level("effects_volume", 1));
+
+        float Level(string key, float fallback)
+        {
+            var value = configuration.GetValue("settings", key, fallback);
+            if (value.VariantType is not (Variant.Type.Float or Variant.Type.Int)) return fallback;
+            var level = value.AsSingle();
+            return float.IsFinite(level) ? Mathf.Clamp(level, 0, 1) : fallback;
+        }
     }
 
     private void SaveProfile()
@@ -519,7 +567,9 @@ public partial class StreetGame
         profile.SetValue("settings", "touch", touch);
         profile.SetValue("settings", "navigator", navigator);
         profile.SetValue("settings", "hour", hour);
-        profile.SetValue("settings", "volume", volume);
+        profile.SetValue("settings", "volume", audioMix.Master);
+        profile.SetValue("settings", "engine_volume", audioMix.Engine);
+        profile.SetValue("settings", "effects_volume", audioMix.Effects);
         var temp = ProfilePath + ".tmp";
         if (profile.Save(temp) != Error.Ok) return;
         try { File.Move(ProjectSettings.GlobalizePath(temp), ProjectSettings.GlobalizePath(ProfilePath), true); }

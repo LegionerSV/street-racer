@@ -4,22 +4,30 @@ using Godot;
 
 internal readonly record struct CitySound(float City, float Gulf, float River, float Canal, float Pan, float Park, float Station);
 
-internal sealed class StreetSoundMap(CityHydrography water)
+internal sealed class StreetSoundMap(CityHydrography water, Vector3? centre = null)
 {
+    private const float GulfReach = 270;
+    private const float RiverReach = 43;
+    internal const float CanalReach = 22;
+
     internal CitySound At(Vector3 point, Vector3 right, Vector3? localWater, float park, float station, bool underCover)
     {
-        var (seaDistance, seaPoint) = Shore(water.Sea, point, 270);
-        var (riverDistance, riverPoint) = Shore(water.Rivers, point, 110);
-        var gulf = DriveAudioState.Ease(1 - seaDistance / 270);
-        var river = DriveAudioState.Ease(1 - riverDistance / 110) * (1 - gulf * .8f);
+        var (seaDistance, seaPoint) = Shore(water.Sea, point, GulfReach);
+        var (riverDistance, riverPoint) = Shore(water.Rivers, point, RiverReach);
+        var gulf = DriveAudioState.Ease(1 - seaDistance / GulfReach);
+        var river = .68f * DriveAudioState.Ease((RiverReach - riverDistance) / 35) * (1 - gulf * .8f);
         var local = localWater ?? point;
-        var canal = localWater.HasValue ? DriveAudioState.Ease(1 - PlanarDistance(local, point) / 43) *
+        var sameShore = seaDistance < GulfReach && PlanarDistance(local, seaPoint) < 14 ||
+            riverDistance < RiverReach && PlanarDistance(local, riverPoint) < 14;
+        var canal = localWater.HasValue && !sameShore ? .55f * DriveAudioState.Ease((CanalReach - PlanarDistance(local, point)) / 18) *
             (1 - Math.Max(gulf, river)) : 0;
         var acousticDirection = Direction(seaPoint) * gulf + Direction(riverPoint) * river + Direction(local) * canal;
         var waterWeight = gulf + river + canal;
         var pan = waterWeight > .0001f ? right.Dot(acousticDirection) / waterWeight : 0;
         var open = underCover ? .15f : 1;
-        var city = (.74f - .51f * gulf) * (1 - .63f * park) * (1 - .26f * river);
+        var central = centre is { } location ? .17f * DriveAudioState.Ease(1 - PlanarDistance(location, point) / 1450) : 0;
+        var city = (.74f - .51f * gulf) * (1 - .63f * park) * (1 - .26f * river) +
+            central * (1 - park) * (1 - Math.Max(gulf, Math.Max(river, canal)));
         return new CitySound(city * (underCover ? .55f : 1), gulf * open, river * open, canal * open, pan, park * open, station * open);
 
         Vector3 Direction(Vector3 from) => new Vector3(from.X - point.X, 0, from.Z - point.Z).Normalized();

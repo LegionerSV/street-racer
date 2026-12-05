@@ -323,7 +323,8 @@ public partial class StreetGame : Node3D
         {
             if (stage == Stage.Pause)
             {
-                if (settingsOpen) ShowPauseMenu();
+                if (settingsPage == SettingsPage.Sound) CloseSoundSettings();
+                else if (settingsPage == SettingsPage.General) ShowPauseMenu();
                 else Resume();
             }
             else if (stage == Stage.Driving) OpenPause();
@@ -336,7 +337,7 @@ public partial class StreetGame : Node3D
             else if (stage == Stage.Result) CloseResult();
             GetViewport().SetInputAsHandled();
         }
-        if (stage == Stage.Pause && !settingsOpen && input.IsActionPressed("recover", false))
+        if (stage == Stage.Pause && settingsPage == SettingsPage.None && input.IsActionPressed("recover", false))
         {
             RecoverFromMenu();
             GetViewport().SetInputAsHandled();

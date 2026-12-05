@@ -1,6 +1,7 @@
 using System;
 using System.Buffers.Binary;
 using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 using Godot;
 
@@ -18,6 +19,7 @@ public partial class StreetAudioCheck : Node
             CheckShore();
             CheckPetersburgShore();
             CheckMix();
+            CheckAudioSettings();
             CheckRain();
             foreach (var argument in OS.GetCmdlineUserArgs())
                 if (argument.StartsWith("--road-audio-preview=", StringComparison.Ordinal))
@@ -78,6 +80,13 @@ public partial class StreetAudioCheck : Node
             "Ручник на остановке и в воздухе не даёт визга резины");
         Require(DriveAudioState.Road(dry with { Slip = .055f }).Slip == 0,
             "При лёгком уводе в обычном повороте слышно только качение");
+        var cityGain = DriveAudioState.FastRoadGain(18);
+        var roadGain = DriveAudioState.FastRoadGain(38);
+        var highwayGain = DriveAudioState.FastRoadGain(58);
+        var maximumGain = DriveAudioState.FastRoadGain(120);
+        Require(DriveAudioState.FastRoadGain(0) == 1 && cityGain == 1 && roadGain > cityGain && highwayGain > roadGain &&
+            highwayGain < maximumGain && maximumGain == 1.30f && DriveAudioState.FastRoadGain(-120) == maximumGain,
+            "Шины и пролёты усиливаются плавно и максимум на 30 процентов");
     }
 
     private static void CheckPass()
@@ -197,12 +206,25 @@ public partial class StreetAudioCheck : Node
     private static void CheckPetersburgShore()
     {
         var city = CityData.Read();
-        var map = new StreetSoundMap(CityHydrography.Read(city.ToLocal));
+        var centre = city.ToLocal(59.9368, 30.3190);
+        var map = new StreetSoundMap(CityHydrography.Read(city.ToLocal), centre);
         var gulf = map.At(city.ToLocal(59.98162, 30.19213), Vector3.Right, null, 0, 0, false);
         var quay = map.At(city.ToLocal(59.94150, 30.31345), Vector3.Right, null, 0, 0, false);
         var inland = map.At(city.ToLocal(59.931, 30.365), Vector3.Right, null, 0, 0, false);
-        Require(gulf.Gulf > .85f && gulf.River == 0 && quay.River > .85f && quay.Gulf == 0,
+        var approach = map.At(city.ToLocal(59.940014, 30.310113), Vector3.Right, null, 0, 0, false);
+        var square = map.At(city.ToLocal(59.93889, 30.31600), Vector3.Right, null, 0, 0, false);
+        GD.Print($"Нева · набережная {quay.River:F2} · подъезд {approach.River:F2} · площадь {square.River:F2}");
+        Require(gulf.Gulf > .85f && gulf.River == 0 && quay.River is > .4f and < .70f && quay.Gulf == 0,
             "Берега Финского залива и Дворцовой набережной используют разные профили");
+        Require(approach.River < .03f && square.River == 0 && square.Canal == 0,
+            "Плеск ограничен набережной, на подъезде с Дворцового проезда почти тишина");
+        Require(square.City > inland.City + .09f, "На площади заметнее фоновый шум центра");
+        var riverBank = new StreetSoundMap(new CityHydrography([], [new MapArea("test", 1, [],
+            [new(0, 0, -50), new(30, 0, -50), new(30, 0, 50), new(0, 0, 50)], [])]));
+        var renderedRiver = riverBank.At(new Vector3(-12, 0, 0), Vector3.Right, Vector3.Zero, 0, 0, false);
+        var distantCanal = map.At(centre, Vector3.Right, centre + Vector3.Right * 24, 0, 0, false);
+        Require(renderedRiver.River > .5f && renderedRiver.Canal == 0 && distantCanal.Canal == 0,
+            "Локальная геометрия не дублирует Неву, и слышны только близкие каналы");
         Require(inland.Gulf == 0 && inland.River == 0 && inland.City > gulf.City,
             "Вдали от воды остаётся городской фон");
     }
@@ -211,11 +233,11 @@ public partial class StreetAudioCheck : Node
     {
         var synth = new StreetAudioSynth();
         var stopped = new DriveAudioInput(0, 0, true, 0, 0, false, false, 0);
-        synth.SetFrame(stopped, default, 0, 0, [], 0, 1, .1f);
+        synth.SetFrame(stopped, default, 0, 0, [], 0, new(1), .1f);
         var buffer = new Vector2[StreetAudioSynth.BufferSize];
         synth.Fill(buffer);
         Require(Array.Exists(buffer, sample => sample.X != 0 && sample.X == sample.Y), "Звук холостого хода по центру");
-        synth.SetFrame(stopped, default, 0, 0, [new NearbyVehicleAudio(10, TrafficSound.Heavy, 1, .7f, .8f, 1)], 0, 1, .1f);
+        synth.SetFrame(stopped, default, 0, 0, [new NearbyVehicleAudio(10, TrafficSound.Heavy, 1, .7f, .8f, 1)], 0, new(1), .1f);
         float left = 0, right = 0;
         for (int i = 0; i < 25; i++)
         {
@@ -228,9 +250,43 @@ public partial class StreetAudioCheck : Node
             }
         }
         Require(right > left * 1.08f, "Тяжёлый автомобиль справа звучит справа");
-        synth.SetFrame(stopped, default, 0, 0, [], 0, 0, .1f);
+        synth.SetFrame(stopped, default, 0, 0, [], 0, new(0), .1f);
         for (int i = 0; i < 100; i++) synth.Fill(buffer);
         Require(Array.TrueForAll(buffer, sample => sample.Length() < .0001f), "Настройка нулевой громкости глушит весь микс");
+    }
+
+    private static void CheckAudioSettings()
+    {
+        using var configuration = new ConfigFile();
+        Require(StreetGame.ReadAudioMix(configuration) == new DriveAudioMix(.45f), "В новом профиле стандартная громкость");
+        configuration.SetValue("settings", "volume", .38f);
+        Require(StreetGame.ReadAudioMix(configuration) == new DriveAudioMix(.38f), "Старый профиль сохраняет общую громкость");
+        configuration.SetValue("settings", "engine_volume", 0);
+        Require(StreetGame.ReadAudioMix(configuration) == new DriveAudioMix(.38f, 0), "Частичный профиль сохраняет явный ноль");
+        configuration.SetValue("settings", "effects_volume", .27f);
+        Require(StreetGame.ReadAudioMix(configuration) == new DriveAudioMix(.38f, 0, .27f), "Обе настройки загружаются отдельно");
+        configuration.SetValue("settings", "engine_volume", float.NaN);
+        configuration.SetValue("settings", "effects_volume", "неизвестно");
+        Require(StreetGame.ReadAudioMix(configuration) == new DriveAudioMix(.38f), "Ошибочные и неизвестные значения используют стандартную громкость");
+        configuration.SetValue("settings", "engine_volume", 2f);
+        Require(StreetGame.ReadAudioMix(configuration) == new DriveAudioMix(.38f), "Громкость ограничена диапазоном ползунка");
+
+        var (_, motorStereo, motorEnergy) = Render(new(.6f, 1, 0));
+        var (_, effectsStereo, effectsEnergy) = Render(new(.6f, 0, 1));
+        var (peak, _, _) = Render(new(0));
+        Require(motorStereo == 0 && effectsStereo > .01 && motorEnergy > .01 && effectsEnergy > .01 && peak == 0,
+            "Двигатель и эффекты глушатся независимо, общая громкость глушит весь микс");
+
+        static (float Peak, double Stereo, double Energy) Render(DriveAudioMix mix)
+        {
+            var synth = new StreetAudioSynth(EngineGrainBank.Load());
+            synth.SetFrame(new DriveAudioInput(35, 1, true, 0, 0, false, false, .6f),
+                new CitySound(.6f, 0, 0, 0, 0, 0, 0), .7f, 0, [], 0, mix, .1f, 1);
+            var frames = new Vector2[8192];
+            synth.Fill(frames);
+            return (frames.Max(sample => Math.Max(Math.Abs(sample.X), Math.Abs(sample.Y))),
+                frames.Sum(sample => Math.Abs(sample.X - sample.Y)), frames.Sum(sample => sample.LengthSquared()));
+        }
     }
 
     private static void CheckRain()
@@ -248,7 +304,7 @@ public partial class StreetAudioCheck : Node
 
         (float Energy, float Detail) Difference(float rain)
         {
-            synth.SetFrame(stopped, default, 0, 0, [], 0, 1, .1f, rain);
+            synth.SetFrame(stopped, default, 0, 0, [], 0, new(1), .1f, rain);
             for (int i = 0; i < 160; i++) synth.Fill(buffer);
             float energy = 0, detail = 0, previous = 0;
             for (int i = 0; i < 24; i++)
@@ -317,7 +373,7 @@ public partial class StreetAudioCheck : Node
             {
                 var rpm = Mathf.Lerp(4050, 5650, DriveAudioState.Ease(time / 2.6f));
                 engine.SetFrame(new DriveAudioInput(0, (rpm - 920) / (6650 - 920), false, 0, 0, false, false, 0),
-                    default, 0, 0, [], 0, .63f, block.Length / (float)StreetAudioSynth.SampleRate);
+                    default, 0, 0, [], 0, new(.63f), block.Length / (float)StreetAudioSynth.SampleRate);
                 engine.Fill(block);
                 engineIndex = 0;
             }

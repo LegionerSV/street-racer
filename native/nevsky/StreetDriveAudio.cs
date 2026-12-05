@@ -25,7 +25,7 @@ internal sealed class StreetDriveAudio : IDisposable
         if (bank == null) GD.PushWarning("Записи двигателя Supra недоступны. Работает резервный синтез.");
         else GD.Print($"Двигатель Toyota Supra · {bank.MinimumRpm}–{bank.MaximumRpm} об/мин");
         synth = new StreetAudioSynth(bank);
-        soundMap = new StreetSoundMap(city.TileCache!.Hydrography);
+        soundMap = new StreetSoundMap(city.TileCache!.Hydrography, city.ToLocal(59.9368, 30.3190));
         station = city.ToLocal(59.91973, 30.32948);
         var generator = new AudioStreamGenerator { MixRate = StreetAudioSynth.SampleRate, BufferLength = .16f };
         player = new AudioStreamPlayer { Name = "DrivingAudio", Stream = generator };
@@ -89,7 +89,7 @@ internal sealed class StreetDriveAudio : IDisposable
         count = Math.Min(nearby.Length, count + 1);
     }
 
-    internal void Step(PlayerCar car, CityData city, RoadInfo? road, CityWeather weather, float volume, bool held, float dt)
+    internal void Step(PlayerCar car, CityData city, RoadInfo? road, CityWeather weather, DriveAudioMix mix, bool held, float dt)
     {
         var speed = velocity.Length();
         var forward = -car.GlobalBasis.Z;
@@ -129,7 +129,7 @@ internal sealed class StreetDriveAudio : IDisposable
         ambientTime -= dt;
         if (ambientTime <= 0)
         {
-            var water = StreetSoundMap.NearLocal(origin, city.NearbyGeneratedWater(origin), 43).Point;
+            var water = StreetSoundMap.NearLocal(origin, city.NearbyGeneratedWater(origin), StreetSoundMap.CanalReach).Point;
             var parkDistance = StreetSoundMap.NearLocal(origin, city.NearbyGeneratedParks(origin), 78, includeInterior: true).Distance;
             var park = DriveAudioState.Ease(1 - parkDistance / 78);
             var rail = DriveAudioState.Ease(1 - (origin with { Y = 0 }).DistanceTo(station) / 195);
@@ -142,7 +142,7 @@ internal sealed class StreetDriveAudio : IDisposable
         var input = new DriveAudioInput(signedSpeed, throttle, held || car.Grounded, held ? 0 : car.Slip,
             car.Wetness, car.OffRoad, !held && car.Boosting, held ? 0 : car.Impact, held ? 0 : car.RearBrakeForce);
         audibleRain = weather.Rain * (underCover ? .15f : 1);
-        synth.SetFrame(input, ambient, left, rightEdge, nearby.AsSpan(0, count), 1 - weather.Daylight, volume, dt, audibleRain);
+        synth.SetFrame(input, ambient, left, rightEdge, nearby.AsSpan(0, count), 1 - weather.Daylight, mix, dt, audibleRain);
     }
 
     private SideClearance Clearance(PhysicsDirectSpaceState3D space, Vector3 centre, Vector3 sight, Vector3 swept, Vector3 side)
@@ -180,7 +180,7 @@ internal sealed class StreetDriveAudio : IDisposable
 
     internal void Pause(bool pause) => player.StreamPaused = pause;
 
-    internal Vector4 Measure() => new(synth.Gear, Math.Max(ambient.River, ambient.Gulf), Math.Max(left, rightEdge),
+    internal Vector4 Measure() => new(synth.Gear, Math.Max(ambient.Canal, Math.Max(ambient.River, ambient.Gulf)), Math.Max(left, rightEdge),
         count > 0 ? nearby[0].Level : 0);
 
     internal float Rain => audibleRain;

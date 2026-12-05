@@ -96,8 +96,10 @@ internal sealed class EngineGrainBank
 
 internal sealed class EngineGrainPlayer(EngineGrainBank bank)
 {
+    private static readonly float PresenceBlend = 1 - MathF.Exp(-MathF.Tau * 950 / StreetAudioSynth.SampleRate);
     private EngineGrainBank.GrainPair outgoing, incoming;
     private float phase;
+    private float presenceLow;
     private uint variation = 92743;
     private bool ready;
     private EngineBassShelf bass;
@@ -125,12 +127,18 @@ internal sealed class EngineGrainPlayer(EngineGrainBank bank)
             variation = unchecked(1664525u * variation + 1013904223u);
             incoming = bank.Select(rpm, (int)(variation >> 31));
         }
-        return bass.Apply(value);
+        value = bass.Apply(value);
+        presenceLow += (value - presenceLow) * PresenceBlend;
+        var upper = UpperRegister(rpm) * DriveAudioState.Ease(load / .75f);
+        return value * (1 + .26f * upper) + (value - presenceLow) * (.44f * upper);
     }
+
+    internal static float UpperRegister(float rpm) => DriveAudioState.Ease((rpm - 6000) / 500);
 
     internal void Reset()
     {
         phase = 0;
+        presenceLow = 0;
         ready = false;
         variation = 92743;
         bass.Reset();

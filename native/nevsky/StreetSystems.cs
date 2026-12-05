@@ -525,7 +525,7 @@ public partial class StreetGame
             foreach (var racer in racers) driveAudio.AddRival(racer.Vehicle);
             if (trains?.AudibleTrain is { } train) driveAudio.AddTrain(train);
         }
-        driveAudio.Step(car, city, road, CityWeather.At(seconds, hour, weather), volume, held, dt);
+        driveAudio.Step(car, city, road, CityWeather.At(seconds, hour, weather), audioMix, held, dt);
     }
 
 }

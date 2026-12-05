@@ -5,6 +5,7 @@ internal readonly record struct DriveAudioInput(float Speed, float Throttle, boo
     float Wetness, bool OffRoad, bool Boost, float Impact, float RearBrakeForce = 0);
 
 internal readonly record struct RoadAudio(float Roll, float Wet, float Gravel, float Slip, float Wind, float Speed);
+internal readonly record struct DriveAudioMix(float Master, float Engine = 1, float Effects = 1);
 
 internal sealed class DriveAudioState
 {
@@ -65,6 +66,8 @@ internal sealed class DriveAudioState
         var skid = Math.Max(lateral, locked) * Ease((speed - 1.8f) / 13.2f);
         return new RoadAudio(roll, input.Wetness * roll, input.OffRoad ? roll : 0, skid, wind, speed);
     }
+
+    internal static float FastRoadGain(float speed) => 1 + .30f * Ease((Math.Abs(speed) - 18) / 54);
 
     internal static float Ease(float value)
     {

@@ -18,7 +18,8 @@ internal sealed class StreetAudioSynth
     private Noise noiseLeft = new(147881), noiseRight = new(991791);
     private CitySound city, cityTarget;
     private RoadAudio road, roadTarget;
-    private float rpm = 920, load, volume, volumeTarget, boost, boostTarget;
+    private float rpm = 920, load, volume, engineVolume, effectsVolume, boost, boostTarget;
+    private DriveAudioMix targetMix;
     private float passLeft, passRight, leftTarget, rightTarget;
     private float crank, exhaust, lastImpact, impact, strikePhase, transmission;
     private float daylight = 1, splash, birdPhase, birdPan, stationPhase;
@@ -36,7 +37,7 @@ internal sealed class StreetAudioSynth
     }
 
     internal void SetFrame(DriveAudioInput input, CitySound ambient, float left, float right,
-        ReadOnlySpan<NearbyVehicleAudio> nearby, float night, float master, float dt, float rainfall = 0)
+        ReadOnlySpan<NearbyVehicleAudio> nearby, float night, DriveAudioMix mix, float dt, float rainfall = 0)
     {
         engine.Step(input, dt);
         roadTarget = DriveAudioState.Road(input);
@@ -44,7 +45,7 @@ internal sealed class StreetAudioSynth
         leftTarget = left;
         rightTarget = right;
         daylight = Mathf.Lerp(.64f, 1, 1 - night);
-        volumeTarget = master;
+        targetMix = mix;
         boostTarget = input.Boost ? 1 : 0;
         rainTarget = rainfall;
         if (input.Impact > .2f && input.Impact > lastImpact + .13f)
@@ -99,7 +100,9 @@ internal sealed class StreetAudioSynth
             noiseRight.Step();
             rpm = Approach(rpm, engine.Rpm, .0026f);
             load = Approach(load, engine.Load, .0017f);
-            volume = Approach(volume, volumeTarget, .0026f);
+            volume = Approach(volume, targetMix.Master, .0026f);
+            engineVolume = Approach(engineVolume, targetMix.Engine, .0026f);
+            effectsVolume = Approach(effectsVolume, targetMix.Effects, .0026f);
             boost = Approach(boost, boostTarget, .0011f);
             passLeft = Approach(passLeft, leftTarget, .0028f);
             passRight = Approach(passRight, rightTarget, .0028f);
@@ -111,19 +114,20 @@ internal sealed class StreetAudioSynth
                 Approach(city.River, cityTarget.River), Approach(city.Canal, cityTarget.Canal), Approach(city.Pan, cityTarget.Pan, .00055f),
                 Approach(city.Park, cityTarget.Park), Approach(city.Station, cityTarget.Station));
 
-            var motor = Motor();
+            var motor = Motor(out var carEffects) * engineVolume;
             var tyres = roadPlayer.Tyres(road);
             var pass = roadPlayer.Pass(passLeft, passRight, tyres);
-            var left = motor + tyres + OpenAir(noiseLeft) + pass.X;
-            var right = motor + tyres + OpenAir(noiseRight) + pass.Y;
+            var roadGain = DriveAudioState.FastRoadGain(road.Speed);
+            var left = carEffects + (tyres + pass.X) * roadGain + OpenAir(noiseLeft);
+            var right = carEffects + (tyres + pass.Y) * roadGain + OpenAir(noiseRight);
             AddCity(ref left, ref right);
             AddRain(ref left, ref right);
             AddTraffic(ref left, ref right);
-            sample = new Vector2(Limit(left * volume), Limit(right * volume));
+            sample = new Vector2(Limit((motor + left * effectsVolume) * volume), Limit((motor + right * effectsVolume) * volume));
         }
     }
 
-    private float Motor()
+    private float Motor(out float effects)
     {
         // Два выхлопных импульса на оборот, с чередованием амплитуды между парами цилиндров.
         var uneven = .009f * Wave((float)(time % 20) * 7.3f) * (1 - DriveAudioState.Ease((rpm - 960) / 1700));
@@ -136,14 +140,15 @@ internal sealed class StreetAudioSynth
         var breathing = (.5f + .5f * Wave(fire - .12f)) * (noiseLeft.Middle + noiseRight.Middle);
         var intake = Wave(crank * 6 + .3f) * .011f + breathing * .048f;
         Advance(ref transmission, 80 + rpm * .051f);
-        var whine = Wave(transmission) * .016f * road.Roll + (noiseLeft.Middle + noiseRight.Middle) * .085f * boost;
         Advance(ref strikePhase, 42 + 80 * impact);
-        var hit = impact * (.22f * Wave(strikePhase) + .21f * (noiseLeft.Middle + noiseRight.Middle));
+        var noise = noiseLeft.Middle + noiseRight.Middle;
+        effects = impact * (.22f * Wave(strikePhase) + .21f * noise) + noise * .085f * boost;
         impact *= .99946f;
         var combustion = exhaust * (.122f + load * .205f) + edge * (.02f + load * .128f) + intake * load;
-        if (recordedEngine != null)
-            combustion = Mathf.Lerp(combustion, recordedEngine.Sample(rpm, load), recordedEngine.Coverage(rpm));
-        return combustion + whine + hit;
+        var coverage = recordedEngine?.Coverage(rpm) ?? 0;
+        if (recordedEngine != null) combustion = Mathf.Lerp(combustion, recordedEngine.Sample(rpm, load), coverage);
+        var whine = Wave(transmission) * .016f * road.Roll * (1 - .65f * coverage * EngineGrainPlayer.UpperRegister(rpm));
+        return combustion + whine;
     }
 
     private float OpenAir(Noise noise) =>
