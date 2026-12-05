@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -12,12 +13,17 @@ public partial class RoadStreamingRegressions : Node3D
     private const float SeamZ = 2590;
     private const long MarataNode = 9712335444;
     private const long MarataPortal = 7984385355;
+    private static readonly Vector3 RaisedCrossing = new(55125, 0, -55125);
+    private static readonly Vector3 LoweredCrossing = RaisedCrossing + Vector3.Right * 750;
+    private static readonly Vector3 LinkedPortal = RaisedCrossing + Vector3.Left * 57;
+    private static readonly Vector3 ClearanceSeam = new(55000, 0, -56125);
     private MapTileCache cache = null!;
     private CityStream marataStream = null!, bridgeStream = null!;
     private Vector3 marata, bridge;
     private RoadInfo mainStreet = null!, ramp = null!;
     private RoadInfo tunnelApproach = null!, tunnel = null!;
     private (Vector3 West, Vector3 Mid, Vector3 East)[] bridgeSamples = [];
+    private (Vector3 Point, float Split, float Clearance, uint RoadMask)[] linkedCrossings = [];
     private int failures, settled;
     private ulong deadline;
 
@@ -81,6 +87,7 @@ public partial class RoadStreamingRegressions : Node3D
             AddRoadCollision(tunnel.Build(new Vector2I(cellX, cellZ), CancellationToken.None), 4);
         }
         finally { File.Delete(fixturePath); }
+        CheckLinkedStructures(city);
         deadline = Time.GetTicksMsec() + 30000;
     }
 
@@ -130,6 +137,29 @@ public partial class RoadStreamingRegressions : Node3D
         var step = Math.Abs(left.Height - right.Height);
         Check(float.IsFinite(step) && step < .025f,
             $"Тоннель из трёх OSM-путей: физические высоты на шве {left.Height:F3} и {right.Height:F3} м, перепад {step:F3} м");
+        foreach (var (point, split, clearance, mask) in linkedCrossings)
+        {
+            var centerGap = ClearanceAt(point);
+            var minGap = new[] { -2.4f, 0, 2.4f }.SelectMany(x => new[] { -2.4f, 0, 2.4f }
+                .Select(z => ClearanceAt(point + new Vector3(x, 0, z)))).Min();
+            Check(minGap >= clearance - .03f,
+                $"Короткий съезд, требуемый просвет {clearance:F1} м: центр {centerGap:F3} м, минимум в девяти точках {minGap:F3} м");
+
+            float ClearanceAt(Vector3 sample)
+            {
+                var floor = Ray(sample, split, split - 20, mask);
+                var ceiling = Ray(sample, split, split + 20, mask * 2);
+                return ceiling.Height - floor.Height;
+            }
+        }
+        var before = Ray(LinkedPortal + Vector3.Right * .05f, 50, -100, 8);
+        var after = Ray(LinkedPortal + Vector3.Left * .05f, 50, -100, 8);
+        var linkedStep = Math.Abs(before.Height - after.Height);
+        Check(linkedStep < .05f, $"Тоннель за двумя короткими участками съезда: физическая ступенька на портале {linkedStep:F3} м");
+        var seamLeft = Ray(ClearanceSeam + Vector3.Left * .05f, 50, -100, 128);
+        var seamRight = Ray(ClearanceSeam + Vector3.Right * .05f, 50, -100, 256);
+        var clearanceStep = Math.Abs(seamLeft.Height - seamRight.Height);
+        Check(clearanceStep < .03f, $"Дальний путепровод за швом кварталов: перепад покрытия {clearanceStep:F3} м");
         GetTree().Quit(failures == 0 ? 0 : 1);
     }
 
@@ -239,10 +269,126 @@ public partial class RoadStreamingRegressions : Node3D
         }
     }
 
-    private void AddRoadCollision(StreamGeometry geometry, uint layer)
+    private void CheckLinkedStructures(CityData city)
+    {
+        var path = ProjectSettings.GlobalizePath("user://linked-structures-" + Guid.NewGuid().ToString("N") + ".srtmap");
+        try
+        {
+            WriteLinkedStructuresFixture(path, city);
+            using var fixture = new MapTileCache(path, city.Center);
+            var builder = new StreetMapBuilder(fixture, city);
+            linkedCrossings = [Crossing(RaisedCrossing, 1, 3.5f, 8), Crossing(LoweredCrossing, 101, 5, 32)];
+            var seamCell = new Vector2I(Mathf.FloorToInt(ClearanceSeam.X / city.Size), Mathf.FloorToInt(-ClearanceSeam.Z / city.Size));
+            AddRoadCollision(builder.Build(seamCell + Vector2I.Left, CancellationToken.None), 128);
+            AddRoadCollision(builder.Build(seamCell, CancellationToken.None), 256);
+            var network = builder.RoadNetwork(RaisedCrossing, 120, CancellationToken.None).Roads;
+            var approach = network.Single(road => road.Way == 7 && road.To == 10);
+            var tunnel = network.Single(road => road.Way == 8 && road.From == 10);
+            var step = Math.Abs(approach.Points[^1][1] - tunnel.Points[0][1]);
+            Check(step < .02f && approach.Next.Contains(tunnel.Id),
+                $"Тоннель за двумя короткими участками съезда: перепад {step:F3} м, переход в графе {approach.Next.Contains(tunnel.Id)}");
+
+            (Vector3, float, float, uint) Crossing(Vector3 center, long firstWay, float clearance, uint mask)
+            {
+                var target = center + new Vector3(.12f, 0, .15f);
+                var cell = new Vector2I(Mathf.FloorToInt(center.X / city.Size), Mathf.FloorToInt(-center.Z / city.Size));
+                var network = builder.RoadNetwork(center, 120, CancellationToken.None).Roads;
+                var upper = Closest(network, target, firstWay).Point.Y;
+                var lower = Closest(network, target, firstWay + 1).Point.Y;
+                var block = builder.Build(cell, CancellationToken.None);
+                AddRoadCollision(block, mask);
+                AddRoadCollision(block, mask * 2, MapSurface.Structures);
+                CheckJoin(firstWay, firstWay + 2, firstWay + 3);
+                CheckJoin(firstWay + 3, firstWay + 1, firstWay + 5);
+                return (target, (upper + lower) / 2, clearance, mask);
+
+                void CheckJoin(long fromWay, long toWay, long node)
+                {
+                    var from = network.Single(road => road.Way == fromWay && road.To == node);
+                    var targets = network.Where(road => road.Way == toWay && road.From == node).ToArray();
+                    var connected = targets.Length > 0 && targets.All(to =>
+                        Math.Abs(from.Points[^1][1] - to.Points[0][1]) < .02f && from.Next.Contains(to.Id));
+                    Check(connected, $"Короткий съезд, габарит {clearance:F1} м: стык в узле {node} общий для обеих дорог");
+                }
+            }
+        }
+        finally { File.Delete(path); }
+    }
+
+    private void WriteLinkedStructuresFixture(string path, CityData city)
+    {
+        var positions = new (float X, float Z)[]
+        {
+            (-35, 0), (20, 0), (0, -35), (0, 8), (0, 32), (12, 8), (-45, 0), (-57, 0), (-96, 0),
+        };
+        var longitudeScale = 111320 * Math.Cos(city.Center.Lat * Math.PI / 180);
+        using var archive = ZipFile.Open(path, ZipArchiveMode.Create);
+        using (var version = new StreamWriter(archive.CreateEntry("version").Open()))
+            version.Write("street-racer-source-1");
+        var elements = new List<object>();
+        var tiles = new HashSet<TileId>();
+        AddInterchange(RaisedCrossing, 1, "");
+        AddInterchange(LoweredCrossing, 101, "5");
+        var acrossSeam = new (float X, float Z)[]
+        {
+            (-55, 0), (0, 0), (600, 0), (-20, -35), (-20, 35), (500, -40), (500, 40),
+        };
+        for (var i = 0; i < acrossSeam.Length; i++)
+        {
+            var (x, z) = acrossSeam[i];
+            AddNode(201 + i, ClearanceSeam + new Vector3(x, 0, z));
+        }
+        AddWay(210, [201, 202], "bridge");
+        AddWay(211, [202, 203], "");
+        AddWay(212, [204, 205], "");
+        AddWay(213, [206, 207], "bridge");
+        foreach (var (x, y) in tiles)
+        {
+            using var target = archive.CreateEntry($"15/{x}/{y}.tile.json.br").Open();
+            using var compressed = new BrotliStream(target, CompressionLevel.Fastest);
+            JsonSerializer.Serialize(compressed, new
+            {
+                schemaVersion = 1, z = 15, x, y, elements,
+                elevation = new { width = 2, size = 625, values = new { encoding = "float32-le", data = new byte[16] } }
+            });
+        }
+
+        void AddInterchange(Vector3 center, long first, string maxHeight)
+        {
+            foreach (var ((x, z), index) in positions.Select((position, index) => (position, index)))
+                AddNode(first + index + 2, center + new Vector3(x, 0, z));
+            AddWay(first, [first + 2, first + 3], "bridge");
+            AddWay(first + 1, [first + 4, first + 5, first + 6], "", maxHeight);
+            AddWay(first + 2, [first + 3, first + 7], "");
+            AddWay(first + 3, [first + 7, first + 5], "");
+            if (maxHeight.Length != 0) return;
+            AddWay(first + 5, [first + 2, first + 8], "");
+            AddWay(first + 6, [first + 8, first + 9], "");
+            AddWay(first + 7, [first + 9, first + 10], "tunnel");
+        }
+
+        void AddNode(long id, Vector3 p)
+        {
+            elements.Add(new { type = "node", id, lat = city.Center.Lat - p.Z / 111320d, lon = city.Center.Lon + p.X / longitudeScale });
+            var source = cache.Source(p);
+            for (var tx = source.X - 1; tx <= source.X + 1; tx++)
+            for (var ty = source.Y - 1; ty <= source.Y + 1; ty++)
+                tiles.Add(new TileId(tx, ty));
+        }
+
+        void AddWay(long id, long[] nodes, string structure, string maxHeight = "")
+        {
+            var tags = new Dictionary<string, string> { ["highway"] = "secondary", ["lanes"] = "2" };
+            if (structure.Length != 0) tags[structure] = "yes";
+            if (maxHeight.Length != 0) tags["maxheight"] = maxHeight;
+            elements.Add(new { type = "way", id, nodes, tags });
+        }
+    }
+
+    private void AddRoadCollision(StreamGeometry geometry, uint layer, MapSurface surface = MapSurface.Road)
     {
         using var shape = new ConcavePolygonShape3D { BackfaceCollision = true };
-        shape.SetFaces(geometry.Surfaces[MapSurface.Road].Vertices);
+        shape.SetFaces(geometry.Surfaces[surface].Vertices);
         var body = new StaticBody3D { CollisionLayer = layer, CollisionMask = 0 };
         body.AddChild(new CollisionShape3D { Shape = shape });
         AddChild(body);

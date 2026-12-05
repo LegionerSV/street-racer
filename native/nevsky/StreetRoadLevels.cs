@@ -28,6 +28,11 @@ internal sealed partial class StreetMapBuilder
         private readonly record struct Link(long To, float Length, RoadPlan Plan, int From, int End);
         private readonly record struct Approach(float Depth, float Reach, float Start, float End);
         private readonly record struct StructureSpan(float Start, float End, float Length, float Offset, bool Reverse);
+        private readonly record struct CrossingSample(float UpperStation, float LowerStation, float Gap);
+        private readonly record struct Crossing(RoadPlan Upper, RoadPlan Lower, float Clearance, bool PreferCut,
+            CrossingSample[] Samples);
+        private readonly record struct Correction(RoadPlan Road, float Station, float HalfWidth, float Lift);
+        private readonly record struct FixedSpan(RoadPlan Road, float From, float To);
 
         internal float StructureHeight(RoadPlan road, float station)
         {
@@ -43,7 +48,17 @@ internal sealed partial class StreetMapBuilder
         internal float Lift(RoadPlan road, int segment, float fraction)
         {
             var station = Mathf.Lerp(road.Station[segment - 1], road.Station[segment], fraction);
-            return raised.Along(road, segment, station) - Drop(road, segment, fraction, station);
+            return LiftAt(road, segment, fraction, station);
+        }
+
+        private float LiftAt(RoadPlan road, int segment, float fraction, float station) =>
+            raised.At(road, segment, station) - Drop(road, segment, fraction, station);
+
+        private float LiftAt(RoadPlan road, float station)
+        {
+            var segment = SegmentAt(road, station);
+            var fraction = (station - road.Station[segment - 1]) / Math.Max(.05f, road.Station[segment] - road.Station[segment - 1]);
+            return LiftAt(road, segment, fraction, station);
         }
 
         internal bool OpenCut(RoadPlan road, int segment, float fraction)
@@ -53,7 +68,7 @@ internal sealed partial class StreetMapBuilder
             return Drop(road, segment, fraction, station) - BridgeApproachOffset(road, station) > .10f;
         }
 
-        internal bool NeedsDenseProfile(RoadPlan road, int segment) => lowered.Covers(road, segment) ||
+        internal bool NeedsDenseProfile(RoadPlan road, int segment) => raised.Covers(road, segment) || lowered.Covers(road, segment) ||
             bridgeApproaches.ContainsKey(road.Way.Id) ||
             approaches.ContainsKey((road.Way.Id, segment));
 
@@ -86,50 +101,25 @@ internal sealed partial class StreetMapBuilder
                     var distance = Math.Min(start + length * fraction, end + length * (1 - fraction));
                     depth = Math.Max(depth, drop * (1 - Smoother(distance / reach)));
                 }
-            return Math.Max(depth, lowered.Along(road, segment, station));
+            return Math.Max(depth, lowered.At(road, segment, station));
         }
 
         private static float Ramp(float depth) => Math.Clamp(depth * ApproachMetersPerDrop, 100, ApproachReach);
 
         private sealed class Slopes
         {
-            internal Dictionary<long, List<(float Station, float HalfWidth, float Lift)>> Corrections { get; } = new();
-            private readonly Dictionary<long, float> ends = new();
-            private readonly Dictionary<long, List<(float Distance, float Lift)>> connected = new();
+            private readonly Dictionary<long, List<(float Station, float HalfWidth, float Lift, float Reach)>> local = new();
+            private readonly Dictionary<long, List<(float Distance, float Lift, float Reach)>> connected = new();
 
-            internal void Add(RoadPlan road, float station, float halfWidth, float lift)
-            {
-                if (!Corrections.TryGetValue(road.Way.Id, out var values)) Corrections[road.Way.Id] = values = [];
-                values.Add((station, halfWidth, lift));
-                AddEnd(road.Way.Nodes[0], Fade(lift, station - halfWidth));
-                AddEnd(road.Way.Nodes[^1], Fade(lift, road.Station[^1] - station - halfWidth));
-            }
-
-            private void AddEnd(long node, float lift) => ends[node] = Math.Max(lift, ends.GetValueOrDefault(node));
-
-            internal float At(RoadPlan road, float station)
-            {
-                var result = Math.Max(Fade(ends.GetValueOrDefault(road.Way.Nodes[0]), station),
-                    Fade(ends.GetValueOrDefault(road.Way.Nodes[^1]), road.Station[^1] - station));
-                return Math.Max(result, Direct(road, station));
-            }
-
-            private float Direct(RoadPlan road, float station)
-            {
-                var result = 0f;
-                if (Corrections.TryGetValue(road.Way.Id, out var values))
-                    foreach (var cut in values)
-                        result = Math.Max(result, Fade(cut.Lift, Math.Abs(station - cut.Station) - cut.HalfWidth));
-                return result;
-            }
-
-            internal bool Covers(RoadPlan road, int segment) => Corrections.ContainsKey(road.Way.Id) ||
+            internal bool Covers(RoadPlan road, int segment) => local.ContainsKey(road.Way.Id) ||
                 connected.ContainsKey(road.Way.Nodes[segment - 1]) || connected.ContainsKey(road.Way.Nodes[segment]);
 
-            internal float Along(RoadPlan road, int segment, float station)
+            internal float At(RoadPlan road, int segment, float station)
             {
-                if (road.Tunnel) return At(road, station);
-                var result = Direct(road, station);
+                var result = 0f;
+                if (local.TryGetValue(road.Way.Id, out var values))
+                    foreach (var (center, halfWidth, lift, reach) in values)
+                        result = Math.Max(result, Fade(lift, reach, Math.Abs(station - center) - halfWidth));
                 Add(road.Way.Nodes[segment - 1], station - road.Station[segment - 1]);
                 Add(road.Way.Nodes[segment], road.Station[segment] - station);
                 return result;
@@ -137,43 +127,87 @@ internal sealed partial class StreetMapBuilder
                 void Add(long id, float offset)
                 {
                     if (!connected.TryGetValue(id, out var sources)) return;
-                    foreach (var (distance, lift) in sources)
-                        result = Math.Max(result, Fade(lift, distance + offset));
+                    foreach (var (distance, lift, reach) in sources)
+                        result = Math.Max(result, Fade(lift, reach, distance + offset));
                 }
             }
 
-            internal void Connect(Dictionary<long, RoadPlan> plans, Dictionary<long, List<Link>> links)
+            internal void Apply(IReadOnlyList<Correction> corrections, Dictionary<long, List<Link>> links,
+                IReadOnlySet<long> fixedNodes, IEnumerable<FixedSpan> fixedSpans)
             {
-                foreach (var (way, corrections) in Corrections)
+                if (corrections.Count == 0) return;
+                var fixedDistances = DistanceToFixedGeometry(links, fixedNodes, fixedSpans,
+                    corrections.Max(item => Reach(item.Lift) + item.HalfWidth));
+                foreach (var (road, station, originalHalfWidth, lift) in corrections)
                 {
-                    var road = plans[way];
-                    foreach (var (station, halfWidth, lift) in corrections)
-                    {
-                        var end = Array.BinarySearch(road.Station, station);
-                        if (end < 0) end = Math.Min(~end, road.Station.Length - 1);
-                        var reach = Math.Max(35, lift * 25);
-                        var queue = new PriorityQueue<long, float>();
-                        Seed(end);
-                        if (end > 0) Seed(end - 1);
-                        while (queue.TryDequeue(out var node, out var distance))
-                        {
-                            if (!connected.TryGetValue(node, out var sources)) connected[node] = sources = [];
-                            if (sources.Any(source => source.Distance <= distance && source.Lift >= lift)) continue;
-                            sources.RemoveAll(source => source.Distance >= distance && source.Lift <= lift);
-                            sources.Add((distance, lift));
-                            foreach (var link in links[node])
-                            {
-                                var next = distance + link.Length;
-                                if (next < reach && !link.Plan.Tunnel) queue.Enqueue(link.To, next);
-                            }
-                        }
+                    var end = SegmentAt(road, station);
+                    var limit = Math.Min(DistanceToFixed(end - 1), DistanceToFixed(end));
+                    var halfWidth = Math.Min(originalHalfWidth, limit * .5f);
+                    var reach = Math.Min(Reach(lift), limit - halfWidth);
+                    if (reach < .001f) continue;
+                    if (!local.TryGetValue(road.Way.Id, out var values)) local[road.Way.Id] = values = [];
+                    values.Add((station, halfWidth, lift, reach));
 
-                        void Seed(int index) => queue.Enqueue(road.Way.Nodes[index], Math.Abs(station - road.Station[index]) - halfWidth);
+                    var queue = new PriorityQueue<long, float>();
+                    Seed(end - 1);
+                    Seed(end);
+                    while (queue.TryDequeue(out var node, out var distance))
+                    {
+                        if (!connected.TryGetValue(node, out var sources)) connected[node] = sources = [];
+                        if (sources.Any(source => source.Distance <= distance && source.Lift >= lift && source.Reach >= reach)) continue;
+                        sources.RemoveAll(source => source.Distance >= distance && source.Lift <= lift && source.Reach <= reach);
+                        sources.Add((distance, lift, reach));
+                        foreach (var link in links[node])
+                        {
+                            var next = distance + link.Length;
+                            if (next < reach && !fixedNodes.Contains(link.To)) queue.Enqueue(link.To, next);
+                        }
+                    }
+
+                    float DistanceToFixed(int i) => Math.Abs(station - road.Station[i]) +
+                        fixedDistances.GetValueOrDefault(road.Way.Nodes[i], float.PositiveInfinity);
+
+                    void Seed(int i)
+                    {
+                        var distance = Math.Abs(station - road.Station[i]) - halfWidth;
+                        if (distance < reach && !fixedNodes.Contains(road.Way.Nodes[i])) queue.Enqueue(road.Way.Nodes[i], distance);
                     }
                 }
             }
 
-            private static float Fade(float lift, float distance) => lift * (1 - Smoother(distance / Math.Max(35, lift * 25)));
+            private static Dictionary<long, float> DistanceToFixedGeometry(Dictionary<long, List<Link>> links,
+                IReadOnlySet<long> fixedNodes, IEnumerable<FixedSpan> fixedSpans, float reach)
+            {
+                var distances = new Dictionary<long, float>();
+                var queue = new PriorityQueue<long, float>();
+                foreach (var node in fixedNodes) Seed(node, 0);
+                foreach (var (road, from, to) in fixedSpans)
+                {
+                    var end = SegmentAt(road, to);
+                    for (var i = SegmentAt(road, from) - 1; i <= end; i++)
+                    {
+                        var station = road.Station[i];
+                        Seed(road.Way.Nodes[i], Math.Max(0, Math.Max(from - station, station - to)));
+                    }
+                }
+                while (queue.TryDequeue(out var node, out var distance))
+                {
+                    if (distance > distances[node]) continue;
+                    foreach (var link in links[node])
+                        Seed(link.To, distance + link.Length);
+                }
+                return distances;
+
+                void Seed(long node, float distance)
+                {
+                    if (distance >= reach || distance >= distances.GetValueOrDefault(node, float.PositiveInfinity)) return;
+                    distances[node] = distance;
+                    queue.Enqueue(node, distance);
+                }
+            }
+
+            private static float Reach(float lift) => Math.Max(35, lift * 25);
+            private static float Fade(float lift, float reach, float distance) => lift * (1 - Smoother(distance / reach));
         }
 
         internal static RoadLevels Find(IEnumerable<RoadPlan> roads, Func<float, float, float> terrain)
@@ -238,12 +272,13 @@ internal sealed partial class StreetMapBuilder
                     var bounds = new Rect2(Flat(road.Points[segment - 1]), Vector2.Zero)
                         .Expand(Flat(road.Points[segment])).Grow(road.Lanes.Width / 2);
                     if (!bridgeBounds.Any(candidate => bounds.Intersects(candidate))) continue;
-                    var mesh = Profile(road, segment, terrain, result, corrected: road.Tunnel);
+                    var mesh = Profile(road, segment, terrain, result, corrected: false);
                     for (var i = 1; i < mesh.Length; i++)
                         index.Add(new StreamRoadside.Road(mesh[i - 1], mesh[i], road.Lanes.Width / 2, road.Way.Id,
                             road.Bridge, road.Tunnel, false, false));
                 }
             }
+            var clearances = new List<Crossing>();
             foreach (var bridge in bridges)
             for (var segment = 1; segment < bridge.Points.Length; segment++)
             {
@@ -262,11 +297,9 @@ internal sealed partial class StreetMapBuilder
                         var joinRadius = Math.Min(40, bridge.Lanes.Width + lowerPlan.Lanes.Width + 4.4f);
                         var nearbyJoins = Connections(bridge, lowerPlan, joinRadius);
                         var line = Flat(b - a);
-                        var minStation = float.PositiveInfinity;
-                        var maxStation = float.NegativeInfinity;
-                        var deficit = 0f;
                         var maxHeight = Number(lowerPlan.Way.Tag("maxheight"), 0);
                         var lowerHere = !lower.Bridge && !lower.Tunnel && maxHeight >= 2;
+                        var samples = new List<CrossingSample>(overlap.Count);
                         foreach (var point in overlap)
                         {
                             var t = Math.Clamp(Flat(point - a).Dot(line) / line.LengthSquared(), 0, 1);
@@ -279,22 +312,59 @@ internal sealed partial class StreetMapBuilder
                             var atLowerEnd = Math.Min(Flat(q - lowerPlan.Points[0]).LengthSquared(),
                                 Flat(q - lowerPlan.Points[^1]).LengthSquared()) < 16 * 16;
                             if (!lowerHere && !lower.Bridge && !lower.Tunnel && atBridgeEnd && atLowerEnd) continue;
-                            if (lowerHere) station = StationAt(lowerPlan, q);
-                            minStation = Math.Min(minStation, station);
-                            maxStation = Math.Max(maxStation, station);
-                            if (lower.Bridge) q.Y += result.raised.At(lowerPlan, StationAt(lowerPlan, q));
-                            var clearance = lowerHere ? Math.Clamp(maxHeight, RoadClearance, 6.5f) : RoadClearance;
-                            deficit = Math.Max(deficit, q.Y - p.Y + DeckDepth + clearance + .18f);
+                            samples.Add(new CrossingSample(station, StationAt(lowerPlan, q), p.Y - q.Y));
                         }
-                        if (deficit > .04f)
-                            (lowerHere ? result.lowered : result.raised).Add(lowerHere ? lowerPlan : bridge,
-                                (minStation + maxStation) / 2, (maxStation - minStation) / 2 + 1, deficit);
+                        if (samples.Count == 0) continue;
+                        var clearance = lowerHere ? Math.Clamp(maxHeight, RoadClearance, 6.5f) : RoadClearance;
+                        clearances.Add(new Crossing(bridge, lowerPlan, DeckDepth + clearance + .18f, lowerHere, samples.ToArray()));
                     }
                 }
             }
-            result.raised.Connect(plans, links);
-            result.lowered.Connect(plans, links);
+            result.FitClearances(clearances, bridges, plans.Values, links);
             return result;
+        }
+
+        private void FitClearances(List<Crossing> crossings, RoadPlan[] bridges, IEnumerable<RoadPlan> plans,
+            Dictionary<long, List<Link>> links)
+        {
+            var tunnelNodes = plans.Where(road => road.Tunnel).SelectMany(road => road.Way.Nodes).ToHashSet();
+            var fixedForCuts = tunnelNodes.Concat(bridges.SelectMany(road => road.Way.Nodes)).ToHashSet();
+            var cuts = new List<Correction>();
+            foreach (var crossing in crossings.Where(crossing => crossing.PreferCut && NeedsCorrection(crossing)))
+            {
+                var drop = crossing.Samples.Max(sample => crossing.Clearance - sample.Gap);
+                cuts.Add(Adjustment(crossing.Lower, crossing.Samples.Select(sample => sample.LowerStation), drop));
+            }
+            lowered.Apply(cuts, links, fixedForCuts, []);
+
+            foreach (var level in crossings.GroupBy(crossing => Layer(crossing.Upper)).OrderBy(group => group.Key))
+            {
+                var lifts = new List<Correction>();
+                foreach (var crossing in level.Where(NeedsCorrection))
+                {
+                    var lift = crossing.Samples.Max(sample =>
+                        crossing.Clearance - sample.Gap + LiftAt(crossing.Lower, sample.LowerStation));
+                    lifts.Add(Adjustment(crossing.Upper, crossing.Samples.Select(sample => sample.UpperStation), lift));
+                }
+                if (lifts.Count == 0) continue;
+                var fixedUnderpasses = crossings.Where(crossing => Layer(crossing.Upper) <= level.Key)
+                    .Select(crossing => new FixedSpan(crossing.Lower, crossing.Samples.Min(sample => sample.LowerStation),
+                        crossing.Samples.Max(sample => sample.LowerStation)));
+                var fixedForLifts = tunnelNodes.Concat(bridges.Where(road => Layer(road) < level.Key)
+                    .SelectMany(road => road.Way.Nodes)).ToHashSet();
+                raised.Apply(lifts, links, fixedForLifts, fixedUnderpasses);
+            }
+
+            bool NeedsCorrection(Crossing crossing) => crossing.Samples.Any(sample => sample.Gap +
+                LiftAt(crossing.Upper, sample.UpperStation) - LiftAt(crossing.Lower, sample.LowerStation) < crossing.Clearance - .04f);
+
+            static Correction Adjustment(RoadPlan road, IEnumerable<float> stations, float lift)
+            {
+                var extent = stations.ToArray();
+                var start = extent.Min();
+                var end = extent.Max();
+                return new Correction(road, (start + end) / 2, (end - start) / 2 + 1, lift);
+            }
         }
 
         private void FitBridgeApproaches(IEnumerable<RoadPlan> plans, Dictionary<long, List<Link>> links, Func<float, float, float> terrain)
@@ -502,6 +572,12 @@ internal sealed partial class StreetMapBuilder
 
         private static float Layer(RoadPlan plan) => float.TryParse(plan.Way.Tag("layer"), NumberStyles.Float,
             CultureInfo.InvariantCulture, out var value) && float.IsFinite(value) ? value : plan.Bridge ? 1 : plan.Tunnel ? -1 : 0;
+
+        private static int SegmentAt(RoadPlan road, float station)
+        {
+            var end = Array.BinarySearch(road.Station, station);
+            return Math.Clamp(end < 0 ? ~end : end, 1, road.Station.Length - 1);
+        }
 
         private static float StationAt(RoadPlan plan, Vector3 point)
         {
