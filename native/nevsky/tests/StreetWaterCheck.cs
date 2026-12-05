@@ -21,16 +21,18 @@ public partial class StreetWaterCheck : Node
 
         var area = new MapArea("river", 1, new() { ["water"] = "river" },
             [new(-30, 0, 0), new(30, 0, 0), new(30, 0, 30), new(-30, 0, 30)], []);
-        var west = new StreamShoreTerrain(new Rect2(-20, -5, 20, 20), 5);
-        var east = new StreamShoreTerrain(new Rect2(0, -5, 20, 20), 5);
+        var west = new StreamShoreTerrain(new Rect2(-20, -5, 20, 20), 5, [area]);
+        var east = new StreamShoreTerrain(new Rect2(0, -5, 20, 20), 5, [area]);
         west.Add(area, _ => 1, []);
         east.Add(area, _ => 1, []);
         var seam = new Vector3(0, 0, 2);
-        var shelf = east.BedHeight(area, seam, 4, 1);
-        Check(Mathf.IsEqualApprox(west.BedHeight(area, seam, 4, 1), shelf) && shelf > -.1f && shelf < .25f,
+        var shelf = east.BedHeight(seam, 4, 1);
+        Check(Mathf.IsEqualApprox(west.BedHeight(seam, 4, 1), shelf) && shelf > -.1f && shelf < .25f,
             "Глубина у берега увеличивается и совпадает на шве кварталов");
-        Check(east.BedHeight(area, new Vector3(4, 0, 10), 4, 1) < -1.4f && east.BedHeight(area, seam, -4, 1) == -4,
+        Check(east.BedHeight(new Vector3(4, 0, 10), 4, 1) < -1.4f && east.BedHeight(seam, -4, 1) == -4,
             "Вдали от берега дно уходит глубже, исходная впадина сохраняется");
+
+        CheckJoinedWater();
 
         var position = new Vector3(-17, 0, 39);
         var wet = new List<Vector3>();
@@ -61,6 +63,39 @@ public partial class StreetWaterCheck : Node
             StreetWater.DeepFor(0, .35f, .1f) == 0,
             "Задержка возврата на дорогу накапливается в глубокой воде и сбрасывается на мелководье");
         GetTree().Quit(failures == 0 ? 0 : 1);
+    }
+
+    private void CheckJoinedWater()
+    {
+        var left = new MapArea("left", 2, new() { ["water"] = "river" },
+            [new(-30, 0, 0), new(0, 0, 0), new(0, 0, 30), new(-30, 0, 30)], []);
+        var right = new MapArea("right", 3, new() { ["water"] = "river" },
+            [new(0, 0, 0), new(30, 0, 0), new(30, 0, 30), new(0, 0, 30)], []);
+        MapArea[] waters = [left, right];
+        var west = new StreamShoreTerrain(new Rect2(-20, -5, 20, 20), 5, waters);
+        var east = new StreamShoreTerrain(new Rect2(0, -5, 20, 20), 5, waters);
+        foreach (var area in waters)
+        {
+            west.Add(area, _ => 1, []);
+            east.Add(area, _ => 1, []);
+        }
+
+        var leftDepth = west.BedHeight(new(-1, 0, 12), 4, 1);
+        var rightDepth = east.BedHeight(new(1, 0, 12), 4, 1);
+        var leftBank = west.BedHeight(new(-1, 0, 2), 4, 1);
+        var rightBank = east.BedHeight(new(1, 0, 2), 4, 1);
+
+        Check(leftDepth < -1.4f && rightDepth < -1.4f, "Стык двух водных контуров остаётся глубоким по обе стороны");
+        Check(Mathf.IsEqualApprox(leftBank, rightBank) && leftBank is > 0 and < .2f,
+            "Настоящий берег сохраняет мелководье через стык водных контуров");
+
+        var overlap = new MapArea("overlap", 4, new() { ["water"] = "river" },
+            [new(-3, 0, 0), new(30, 0, 0), new(30, 0, 30), new(-3, 0, 30)], []);
+        var seam = new StreamShoreTerrain(new Rect2(-10, 0, 20, 20), 5, [left, overlap]);
+        seam.Add(left, _ => 1, []);
+        seam.Add(overlap, _ => 1, []);
+        Check(seam.BedHeight(new(-1, 0, 12), 4, 1) < -1.4f && seam.BedHeight(new(-2, 0, 12), 4, 1) < -1.4f,
+            "При перекрытии водных контуров внутренние границы остаются глубокими");
     }
 
     private void Check(bool state, string description)

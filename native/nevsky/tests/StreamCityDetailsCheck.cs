@@ -463,7 +463,7 @@ public partial class StreamCityDetailsCheck : Node3D
         var seamA = left.Finish().Vertices.Where(p => Mathf.IsZeroApprox(p.X)).Distinct().ToHashSet();
         var seamB = right.Finish().Vertices.Where(p => Mathf.IsZeroApprox(p.X)).Distinct().ToHashSet();
         Check(seamA.Count == 2 && seamA.SetEquals(seamB), "Две секции подпорной стены совпадают по высоте на шве");
-        var terrain = new StreamShoreTerrain(new Rect2(0, 0, 5, 5), 5);
+        var terrain = new StreamShoreTerrain(new Rect2(0, 0, 5, 5), 5, [area]);
         terrain.Add(area, WaterLevel, [new Rect2(0, 1.9f, 5, .2f)]);
         var cell = new MeshTriangles();
         terrain.AddCell(cell, Vector2I.Zero, new Vector3(0, 4, 0), new Vector3(5, 4, 0),

@@ -9,6 +9,8 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
 {
     private readonly PalaceSite palaceSite = new(city);
     private readonly record struct RoadSegment(RoadPlan Plan, int Index, Vector3[] Profile);
+    private readonly record struct AxisLine(Vector3 A, Vector3 B, Vector3 LeftA, Vector3 LeftB, CenterMarking Marking,
+        float Station, long Way, long JoinedWay = 0);
     private sealed record BuildingShape(MapArea Area, MapArea? Parent, Vector3 Owner, float Ground,
         float Floor, float Height, float MinHeight, bool Part)
     {
@@ -63,6 +65,7 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
         var passages = new List<StreamBuildingCuts.Passage>();
         var bridgeEdges = new List<(string Id, long Way, Vector3 A, Vector3 B)>();
         var bridgeSections = new List<(StreamRoadside.Road Road, int Segment, int Sample)>();
+        var centerlines = new List<AxisLine>();
         var palaceBankEdges = new List<(Vector2 A, Vector2 B)>();
         var tunnelPortals = new List<(Vector3 Point, Vector3 Side)>();
         var props = new List<StreetProp>();
@@ -111,6 +114,7 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
         }
         var roadLevels = SolveRoadLevels(roadPlans.Select(road => road.Plan), token);
         var tapers = FindRoadTapers(roadPlans.Select(road => road.Plan), roadLevels);
+        var lanesByWay = roadPlans.ToDictionary(item => item.Plan.Way.Id, item => item.Plan.Lanes);
         foreach (var (plan, nodes, draw) in roadPlans)
             if (draw) AddRoad(plan, nodes);
         var crossings = StreamJunctions.Build(junctionLinks).Where(crossing => crossing.Bounds.Intersects(block)).ToArray();
@@ -130,8 +134,9 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
         {
             if (road.Bridge || roadside.JoinCarriageways(road, ways) is not { } join) continue;
             joins.Add(road, join);
-            if (road.Way < join.Other && join.HasGap)
-                AddJoinedPavement(join.NearA, join.NearB, join.FarB, join.FarA);
+            if (road.Way >= join.Other) continue;
+            if (join.HasGap) AddJoinedPavement(join.NearA, join.NearB, join.FarB, join.FarA);
+            MarkJoinedRoad(road, join.Other, join.NearA, join.NearB, join.FarA, join.FarB);
         }
         var bridgeJoins = new Dictionary<StreamRoadside.Road, List<StreamRoadside.JoinedSpan>>();
         foreach (var (road, _, _) in bridgeSections)
@@ -140,8 +145,11 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
             AddBridgeSpan(join.Near, join.NearSpan);
             AddBridgeSpan(join.Far, join.FarSpan);
             FillBridgeGap(join);
+            MarkJoinedRoad(join.Near, join.Far.Way, join.NearA, join.NearB, join.FarA, join.FarB,
+                join.NearSpan.Start);
         }
         var pavingMasks = crossings.Concat(joinedPavement).ToArray();
+        foreach (var line in centerlines) DrawCenterline(line);
         foreach (var (road, segment, sample) in bridgeSections)
         {
             var bridgeId = $"bridge/{road.Way}/{segment}/{sample}";
@@ -161,8 +169,8 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
             DrawRoadSpans(road, (slice, joinedSide, _) => AddPaving(slice,
                 road.WalkLeft && inner != 1 && joinedSide != 1, road.WalkRight && inner != -1 && joinedSide != -1));
         }
-        var shoreTerrain = new StreamShoreTerrain(block, terrainStep);
         var waterAreas = shore.Select(water => water.Area).ToArray();
+        var shoreTerrain = new StreamShoreTerrain(block, terrainStep, waterAreas);
         SampleDryTerrain();
         foreach (var (area, level) in shore)
         {
@@ -244,7 +252,7 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
             props.Add(new StreetProp(lamp.Id, "pole", null, ArrayPoint(p), 0, 2, 0));
         }
         AddFences(areas, waterAreas, barriers, bridgeEdges, roadside, joins, block, DryMeshHeight,
-            props, crossings, palaceBankEdges, palaceSite.IsQuay, token);
+            props, pavingMasks, palaceBankEdges, palaceSite.IsQuay, token);
         if (crossings.Length != 0)
         {
             props.RemoveAll(prop => crossings.Any(c => c.Covers(CityData.Point(prop.Point), 1.5f)));
@@ -363,12 +371,12 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
                     var openCut = roadLevels.OpenCut(plan, i, (t + u) * .5f);
                     role[MapSurface.Road].ClipQuad(q - l, q + l, p + r, p - r, block);
                     var road = new StreamRoadside.Road(q, p, localWidth / 2, way.Id, bridge, tunnel || openCut,
-                        walkLeft, walkRight, openCut, l, r);
+                        walkLeft, walkRight, openCut, l, r, from);
                     roadside.Add(road);
                     if (bridge) bridgeSections.Add((road, i, k));
                     if (!bridge && !tunnel && !openCut) grade.Add(q, p, localWidth / 2);
                     if (!lanes.Shared && lanes.Total > 1 && width >= 5 && way.Tag("lane_markings") != "no")
-                        AddMarkings(q, p, normalA, normalB, lanes, from, fromTaper, toTaper);
+                        AddMarkings(road, normalA, normalB, lanes, fromTaper, toTaper);
                 }
                 roads.Add(new RoadSegment(plan, i - 1, profile));
                 if (way.Tag("lit") == "yes" && !tunnel && width >= 5)
@@ -551,10 +559,19 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
                     var q = start.Lerp(end, (b - outerA).Dot(edge) / edge.LengthSquared());
                     var outerP = GroundEdge(a, p.Y);
                     var outerQ = GroundEdge(b, q.Y);
-                    var topP = p with { Y = outerP.Y };
-                    var topQ = q with { Y = outerQ.Y };
-                    InsideWall(p, q, topP, topQ, side);
-                    walls.ClipQuad(topP, outerP, outerQ, topQ, block);
+                    var span = Flat(q - p);
+                    foreach (var (first, last) in roadside.FreeSpans(p, q, road.Way, margin: .10f, minLength: .001f))
+                    {
+                        var firstEdge = Rim(first);
+                        var lastEdge = Rim(last);
+                        var topFirst = first with { Y = firstEdge.Y };
+                        var topLast = last with { Y = lastEdge.Y };
+                        InsideWall(first, last, topFirst, topLast, side);
+                        walls.ClipQuad(topFirst, firstEdge, lastEdge, topLast, block);
+                    }
+
+                    Vector3 Rim(Vector3 point) => outerP.Lerp(outerQ,
+                        Math.Clamp(Flat(point - p).Dot(span) / span.LengthSquared(), 0, 1));
                 }
             }
             if (!road.OpenCut)
@@ -590,22 +607,25 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
             return sample with { Y = Math.Max(floor, DryMeshHeight(sample)) + .025f };
         }
 
-        void AddMarkings(Vector3 a, Vector3 b, Vector3 left, Vector3 right, StreamLanes lanes, float traveled,
+        void AddMarkings(StreamRoadside.Road road, Vector3 left, Vector3 right, StreamLanes lanes,
             (RoadTapers.Taper? Taper, float Blend) from, (RoadTapers.Taper? Taper, float Blend) to)
         {
-            var meters = Flat(a).DistanceTo(Flat(b));
             var lift = Vector3.Up * .024f;
             for (var index = 1; index < lanes.Total; index++)
             {
-                var start = a - left * Offset(index, from) + lift;
-                var end = b - right * Offset(index, to) + lift;
+                var start = road.A - left * Offset(index, from);
+                var end = road.B - right * Offset(index, to);
+                if (lanes.OpposingBoundary(index))
+                {
+                    var marking = StreamLanes.Centerline(lanes.Total, lanes.Width / lanes.Total,
+                        road.Bridge || road.Tunnel && !road.OpenCut || ways[road.Way].Tag("overtaking") == "no");
+                    centerlines.Add(new AxisLine(start, end, left, right, marking, road.Station, road.Way));
+                    continue;
+                }
                 var divider = lanes.Divider(index);
                 var line = right.Normalized() * (divider ? .075f : .055f);
-                for (float t = -(traveled % 9); t < meters; t += 9)
+                foreach (var (f, g) in MarkingDashes(road.Station, road.Line.Length()))
                 {
-                    var f = Math.Clamp(t / meters, 0, 1);
-                    var g = Math.Clamp((t + 3) / meters, 0, 1);
-                    if (g <= f) continue;
                     if (!divider && (from.Taper != null || to.Taper != null))
                     {
                         var fraction = (f + g) / 2;
@@ -614,14 +634,55 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
                         var upper = Mathf.Lerp(Offset(index + 1, from), Offset(index + 1, to), fraction);
                         if (Math.Min(middle - lower, upper - middle) < .20f) continue;
                     }
-                    var p = start.Lerp(end, f);
-                    var q = start.Lerp(end, g);
+                    var p = start.Lerp(end, f) + lift;
+                    var q = start.Lerp(end, g) + lift;
                     role[MapSurface.Markings].ClipQuad(p - line, p + line, q + line, q - line, block);
                 }
             }
 
             float Offset(int i, (RoadTapers.Taper? Taper, float Blend) section) => section.Taper is { } taper
                 ? Mathf.Lerp(lanes.Boundary(i), taper.Lanes.Boundary(taper.Boundaries[i]), section.Blend) : lanes.Boundary(i);
+        }
+
+        void MarkJoinedRoad(StreamRoadside.Road road, long other, Vector3 nearA, Vector3 nearB, Vector3 farA, Vector3 farB,
+            float startFraction = 0)
+        {
+            if (ways[road.Way].Tag("lane_markings") == "no" || ways[other].Tag("lane_markings") == "no") return;
+            var first = lanesByWay[road.Way];
+            var second = lanesByWay[other];
+            var marking = StreamLanes.Centerline(first.Total + second.Total, Math.Min(first.Width / first.Total, second.Width / second.Total),
+                road.Bridge || ways[road.Way].Tag("overtaking") == "no" && ways[other].Tag("overtaking") == "no");
+            centerlines.Add(new AxisLine(nearA.Lerp(farA, .5f), nearB.Lerp(farB, .5f), road.LeftA, road.LeftB, marking,
+                road.Station + startFraction * road.Line.Length(), road.Way, other));
+        }
+
+        void DrawCenterline(AxisLine line)
+        {
+            var meters = Flat(line.B - line.A).Length();
+            if (meters < .001f) return;
+            if (line.Marking == CenterMarking.Dashed)
+            {
+                foreach (var (start, end) in MarkingDashes(line.Station, meters)) DrawStrip(start, end, 0);
+                return;
+            }
+            if (line.Marking == CenterMarking.DoubleSolid)
+            {
+                DrawStrip(0, 1, -.15f);
+                DrawStrip(0, 1, .15f);
+            }
+            else DrawStrip(0, 1, 0);
+
+            void DrawStrip(float start, float end, float offset)
+            {
+                var left = line.LeftA.Lerp(line.LeftB, start).Normalized();
+                var right = line.LeftA.Lerp(line.LeftB, end).Normalized();
+                var lift = Vector3.Up * .024f;
+                var a = line.A.Lerp(line.B, start) + left * offset + lift;
+                var b = line.A.Lerp(line.B, end) + right * offset + lift;
+                StreamJunctions.AddOutside(role[MapSurface.Markings],
+                    [a - left * .075f, a + left * .075f, b + right * .075f, b - right * .075f],
+                    block, crossings, roadside, line.Way, line.JoinedWay);
+            }
         }
 
         void AddLamps(RoadPlan plan, Vector3[] profile, Vector3 left, Vector3 right, float traveled, bool bridge, bool walk)
@@ -959,7 +1020,7 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
         float LandHeight(Vector3 p, float dry)
         {
             foreach (var water in shore)
-                if (water.Area.Contains(p)) return shoreTerrain.BedHeight(water.Area, p, dry, water.Level(p));
+                if (water.Area.Contains(p)) return shoreTerrain.BedHeight(p, dry, water.Level(p));
             return dry;
         }
 
@@ -988,6 +1049,18 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
             var a = grid[i].Y; var d = grid[i + terrainSide + 1].Y;
             if (u >= v) return a * (1 - u) + grid[i + 1].Y * (u - v) + d * v;
             return a * (1 - v) + grid[i + terrainSide].Y * (v - u) + d * u;
+        }
+    }
+
+    private static IEnumerable<(float Start, float End)> MarkingDashes(float station, float length)
+    {
+        const float dash = 3, period = 12;
+        if (length < .001f) yield break;
+        for (var t = -(station % period); t < length; t += period)
+        {
+            var from = Math.Clamp(t / length, 0, 1);
+            var to = Math.Clamp((t + dash) / length, 0, 1);
+            if (to > from) yield return (from, to);
         }
     }
 

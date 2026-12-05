@@ -82,8 +82,11 @@ internal sealed partial class StreetMapBuilder
         {
             if (a.Road == b.Road) return false;
             var name = a.Road.Way.Tag("name");
+            var route = a.Road.Way.Tag("ref");
             var flipped = a.Last == b.Last;
-            return (name.Length > 0 || onlyPair) && b.Road.Way.Tag("name") == name &&
+            var sameName = (name.Length > 0 || onlyPair) && b.Road.Way.Tag("name") == name;
+            var sameRoute = route.Length > 0 && b.Road.Way.Tag("ref") == route;
+            return (sameName || sameRoute) &&
                 a.Road.Way.Tag("highway") == b.Road.Way.Tag("highway") &&
                 a.Road.Lanes.Travels(false) == b.Road.Lanes.Travels(flipped) &&
                 a.Road.Lanes.Travels(true) == b.Road.Lanes.Travels(!flipped) &&

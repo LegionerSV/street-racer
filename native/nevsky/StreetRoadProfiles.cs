@@ -23,14 +23,14 @@ internal sealed partial class StreetMapBuilder
         var a = road.Points[i - 1]; var b = road.Points[i];
         var distance = road.Station[i] - road.Station[i - 1];
         var structure = road.Bridge || road.Tunnel;
-        var count = Math.Clamp(Mathf.CeilToInt(distance / (dense || structure || corrected && levels.HasCut(road, i) ? 2.5f : 12)), 1, 256);
+        var count = Math.Clamp(Mathf.CeilToInt(distance / (dense || structure || corrected && levels.NeedsDenseProfile(road, i) ? 2.5f : 12)), 1, 256);
         var points = new Vector3[count + 1];
         for (var j = 0; j <= count; j++)
         {
             var t = j / (float)count;
             var p = a.Lerp(b, t);
             var station = road.Station[i - 1] + t * distance;
-            var h = structure ? levels.StructureHeight(road, station) : terrain(p.X, p.Z);
+            var h = structure ? levels.StructureHeight(road, station) : terrain(p.X, p.Z) + levels.BridgeApproachOffset(road, station);
             p.Y = h + .14f + (corrected ? levels.Lift(road, i, t) : 0);
             points[j] = p;
         }

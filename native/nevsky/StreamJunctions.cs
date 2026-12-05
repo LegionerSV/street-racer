@@ -111,7 +111,7 @@ internal static class StreamJunctions
     }
 
     internal static void AddOutside(MeshTriangles mesh, List<Vector3> face, Rect2 block, Crossing[] crossings,
-        StreamRoadside? roadside = null, long way = 0)
+        StreamRoadside? roadside = null, long way = 0, long joinedWay = 0)
     {
         if (face.Count < 3) return;
         var bounds = face.Skip(1).Aggregate(new Rect2(Flat(face[0]), Vector2.Zero), (box, p) => box.Expand(Flat(p))).Grow(.01f);
@@ -131,7 +131,8 @@ internal static class StreamJunctions
             var high = face.Max(p => p.Y);
             foreach (var road in roadside.Around(new Vector3(center.X, 0, center.Y), bounds.Size.Length() / 2))
             {
-                if (road.Way == way || Math.Max(road.A.Y, road.B.Y) < low - .6f || Math.Min(road.A.Y, road.B.Y) > high + .6f) continue;
+                if (road.Way == way || road.Way == joinedWay ||
+                    Math.Max(road.A.Y, road.B.Y) < low - .6f || Math.Min(road.A.Y, road.B.Y) > high + .6f) continue;
                 var mask = road.Footprint(.25f);
                 var extent = mask.Skip(1).Aggregate(new Rect2(Flat(mask[0]), Vector2.Zero), (box, p) => box.Expand(Flat(p)));
                 if (!bounds.Intersects(extent)) continue;

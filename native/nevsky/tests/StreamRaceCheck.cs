@@ -21,6 +21,15 @@ public partial class StreamRaceCheck : Node
         var shared = StreamLanes.Read(new MapWay(3, [], new() { ["lanes"] = "1", ["width"] = "3,5" }));
         Check(shared.Shared && shared.Offsets(false).SequenceEqual(new[] { 0f }) && shared.Separators().Count() == 0,
             "На узкой двусторонней дороге обе стороны используют общую полосу без разделителя");
+        var opposing = StreamLanes.Read(new MapWay(4, [], new() { ["lanes"] = "4", ["lanes:forward"] = "3", ["width"] = "14" }));
+        Check(opposing.OpposingBoundary(1) && !opposing.OpposingBoundary(2) &&
+            !reverse.OpposingBoundary(1) && !lanes.OpposingBoundary(1),
+            "Осевая отделяет встречные потоки с учётом числа полос и общей поворотной полосы");
+        Check(StreamLanes.Centerline(4, 3.4f, false) == CenterMarking.DoubleSolid &&
+            StreamLanes.Centerline(3, 3.76f, false) == CenterMarking.DoubleSolid &&
+            StreamLanes.Centerline(3, 3.75f, false) == CenterMarking.Dashed &&
+            StreamLanes.Centerline(2, 3.4f, true) == CenterMarking.Solid,
+            "Четыре полосы и широкие полосы требуют 1.3, запрет обгона даёт 1.1, обычная осевая остаётся 1.5");
         var linear = Enumerable.Range(0, 6).Select(i => new RoadInfo(i.ToString(), "Проверочная улица", 7, 2, false,
             [1.75f], 13, false, false, [[i * 400, 0, 0], [(i + 1) * 400, 0, 0]], -1,
             i < 5 ? [(i + 1).ToString()] : [], i + 1, i + 2, 1, "secondary")).ToArray();

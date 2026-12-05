@@ -4,6 +4,8 @@ using System.Globalization;
 using System.Linq;
 using System.Text.RegularExpressions;
 
+internal enum CenterMarking { Dashed, Solid, DoubleSolid }
+
 internal sealed record StreamLanes(int Total, int Forward, int Backward, int BothWays, int OneWay, float Width, bool Estimated, bool Shared)
 {
     private static readonly Regex WidthNumber = new(@"^[+-]?\d+(?:[.,]\d+)?", RegexOptions.CultureInvariant);
@@ -27,6 +29,13 @@ internal sealed record StreamLanes(int Total, int Forward, int Backward, int Bot
 
     internal float Boundary(int index) => -Width / 2 + index * Width / Total;
     internal bool Divider(int index) => Backward > 0 && (index == Backward || index == Backward + BothWays);
+
+    internal bool OpposingBoundary(int index) =>
+        !Shared && OneWay == 0 && BothWays == 0 && Forward > 0 && Backward > 0 && index == Backward;
+
+    internal static CenterMarking Centerline(int count, float laneWidth, bool noOvertaking) =>
+        count >= 4 || laneWidth > 3.75f ? CenterMarking.DoubleSolid :
+        noOvertaking ? CenterMarking.Solid : CenterMarking.Dashed;
 
     internal static StreamLanes Read(MapWay way)
     {

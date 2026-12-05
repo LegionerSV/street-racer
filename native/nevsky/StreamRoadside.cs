@@ -11,7 +11,8 @@ internal sealed class StreamRoadside
     internal List<Road> Roads { get; } = [];
 
     internal readonly record struct Road(Vector3 A, Vector3 B, float HalfWidth, long Way, bool Bridge, bool Tunnel,
-        bool WalkLeft, bool WalkRight, bool OpenCut = false, Vector3 LeftA = default, Vector3 LeftB = default)
+        bool WalkLeft, bool WalkRight, bool OpenCut = false, Vector3 LeftA = default, Vector3 LeftB = default,
+        float Station = 0)
     {
         internal Vector2 Line => Flat(B - A);
         internal Road Slice(float start, float end) => this with
@@ -272,17 +273,18 @@ internal sealed class StreamRoadside
             Covered(bank, shore with { Y = bank.Y }, road, road.HalfWidth + .25f, 1.5f, out _, out _));
 
     internal IEnumerable<(Vector3 A, Vector3 B)> FreeSpans(Vector3 a, Vector3 b, long skip = 0, bool bridge = false,
-        IReadOnlyList<StreamJunctions.Crossing>? crossings = null, float margin = .22f, bool embankment = false)
+        IReadOnlyList<StreamJunctions.Crossing>? crossings = null, float margin = .22f, bool embankment = false,
+        float minLength = .25f)
     {
         List<(float Start, float End)> spans = [(0, 1)];
         var delta = b - a;
         foreach (var road in At(a.Lerp(b, .5f)))
         {
-            if (road.Tunnel || road.Way == skip) continue;
+            if (road.Tunnel && !road.OpenCut || road.Way == skip) continue;
             var bridgeEdge = bridge && skip != 0;
-            var width = road.HalfWidth + (road.Bridge && (embankment || bridge && !bridgeEdge) ? 1.55f : margin);
+            var clearance = road.Bridge && (embankment || bridge && !bridgeEdge) ? 1.55f : margin;
             var tolerance = road.Bridge && embankment ? float.PositiveInfinity : road.Bridge && bridge && !bridgeEdge ? 1.25f : .75f;
-            if (Covered(a, b, road, width, tolerance, out var lo, out var hi)) Cut(lo, hi);
+            if (CoveredFootprint(a, b, road, clearance, tolerance, out var lo, out var hi)) Cut(lo, hi);
             if (spans.Count == 0) yield break;
         }
         if (crossings != null)
@@ -291,7 +293,9 @@ internal sealed class StreamRoadside
                 var bounds = new Rect2(Flat(a), Vector2.Zero).Expand(Flat(b)).Grow(margin);
                 if (!bounds.Intersects(crossing.Bounds)) continue;
                 float lo = 0, hi = 1;
-                var covered = Clip(a.Y - crossing.Height, delta.Y, -.75f, .75f, ref lo, ref hi);
+                var heightA = a.Y - crossing.HeightAt(a);
+                var heightB = b.Y - crossing.HeightAt(b);
+                var covered = Clip(heightA, heightB - heightA, -.75f, .75f, ref lo, ref hi);
                 for (var i = 0; covered && i < crossing.Polygon.Length; i++)
                 {
                     var start = crossing.Polygon[i];
@@ -302,7 +306,7 @@ internal sealed class StreamRoadside
                 if (spans.Count == 0) yield break;
             }
         foreach (var span in spans)
-            if ((span.End - span.Start) * Flat(delta).Length() > .25f)
+            if ((span.End - span.Start) * Flat(delta).Length() > minLength)
                 yield return (a + delta * span.Start, a + delta * span.End);
 
         void Cut(float lo, float hi)
@@ -319,6 +323,25 @@ internal sealed class StreamRoadside
             }
             spans = keep;
         }
+    }
+
+    private static bool CoveredFootprint(Vector3 a, Vector3 b, Road road, float margin, float tolerance, out float lo, out float hi)
+    {
+        if (road.LeftA == Vector3.Zero || road.LeftB == Vector3.Zero)
+            return Covered(a, b, road, road.HalfWidth + margin, tolerance, out lo, out hi);
+        lo = 0;
+        hi = 1;
+        var offset = road.HeightOffset(a);
+        if (!Clip(offset, road.HeightOffset(b) - offset, -tolerance, tolerance, ref lo, ref hi)) return false;
+        var polygon = road.Footprint(margin);
+        var delta = Flat(b - a);
+        for (var i = 0; i < polygon.Length; i++)
+        {
+            var start = polygon[i];
+            var edge = Flat(polygon[(i + 1) % polygon.Length] - start).Normalized();
+            if (!Clip(edge.Cross(Flat(a - start)), edge.Cross(delta), 0, float.PositiveInfinity, ref lo, ref hi)) return false;
+        }
+        return true;
     }
 
     private static bool Covered(Vector3 a, Vector3 b, Road road, float width, float tolerance, out float lo, out float hi)

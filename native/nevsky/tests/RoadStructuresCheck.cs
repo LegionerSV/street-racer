@@ -21,6 +21,11 @@ public partial class RoadStructuresCheck : Node3D
         city.TileCache = cache = new MapTileCache(path, city.Center);
         var builder = new StreetMapBuilder(cache, city);
 
+        CheckRampFenceClipping();
+        CheckRampContinuation("Большой Обуховский мост, стык с КАД", 59.8536055, 30.4877705, 890618277, 1244744475, 31396432, 1400);
+        CheckRampContinuation("ЗСД, ответвление от эстакады к Канонерскому острову", 59.93163, 30.2114785, 1838328929, 688149995, 172999969);
+        CheckRampContinuation("Володарский, съезд на Октябрьскую набережную", 59.87849, 30.45613, 1677903999, 23236533, 1047372247);
+        CheckRampContinuation("Мост Александра Невского, съезд на Синопскую", 59.9241414, 30.3910316, 244409, 495749960, 172546979);
         CheckCrossing("Тульская и Синопская", 59.9428388, 30.397636, 172505394, 23093985, 5.2f);
         CheckCrossing("Малоохтинский мост и съезд", 59.9470112, 30.406468, 24300179, 695014485, 4.05f);
         CheckCrossing("Херсонская и Синопская", 59.926549, 30.3894352, 4457760, 495749961, 5.2f);
@@ -42,6 +47,50 @@ public partial class RoadStructuresCheck : Node3D
 
         AddChild(stream = new CityStream(city) { Radius = 1 });
         deadline = Time.GetTicksMsec() + 30000;
+
+        void CheckRampFenceClipping()
+        {
+            var roadside = new StreamRoadside();
+            var ramp = new StreamRoadside.Road(new Vector3(0, 3, 0), new Vector3(20, 3, 0), 5.5f,
+                2, true, false, false, false, LeftA: new Vector3(0, 0, -3), LeftB: new Vector3(0, 0, -8));
+            roadside.Add(ramp);
+            var openCut = new StreamRoadside();
+            openCut.Add(ramp with { Bridge = false, Tunnel = true, OpenCut = true });
+            var a = new Vector3(0, 3, -6);
+            var b = new Vector3(20, 3, -6);
+
+            var sameLevel = roadside.FreeSpans(a, b, 1, bridge: true).ToArray();
+            var below = roadside.FreeSpans(a + Vector3.Down * 3, b + Vector3.Down * 3, 1, bridge: true).ToArray();
+            var open = openCut.FreeSpans(a, b, 1).ToArray();
+
+            Check(sameLevel.Length == 1 && sameLevel[0].A.IsEqualApprox(a) && sameLevel[0].B.X is > 10 and < 12,
+                "Ограждение заканчивается перед расширением съезда");
+            Check(below.Length == 1 && below[0].B.IsEqualApprox(b + Vector3.Down * 3),
+                "Ограждение на нижнем уровне сохраняется под съездом");
+            Check(open.Length == 1 && sameLevel.Length == 1 && open[0].B.IsEqualApprox(sameLevel[0].B),
+                "Открытый спуск освобождается от ограждений по всей ширине");
+        }
+
+        void CheckRampContinuation(string label, double lat, double lon, long node, long fromWay, long toWay, float radius = 480)
+        {
+            var point = city.ToLocal(lat, lon);
+            var (network, _) = builder.RoadNetwork(point, radius, CancellationToken.None);
+            CheckStitch(network, "маршрут");
+            CheckStitch(builder.Build(Cell(point), CancellationToken.None).Roads, "в сцене");
+
+            void CheckStitch(RoadInfo[] roads, string source)
+            {
+                var from = roads.FirstOrDefault(road => road.Way == fromWay && road.To == node);
+                var to = roads.FirstOrDefault(road => road.Way == toWay && road.From == node);
+                if (from == null || to == null)
+                {
+                    Check(false, $"{label}, {source}: обе дороги должны быть в графе");
+                    return;
+                }
+                var step = Math.Abs(from.Points[^1][1] - to.Points[0][1]);
+                Check(step < .02f && from.Next.Contains(to.Id), $"{label}, {source}: ступенька {step:F2} м и доступность съезда");
+            }
+        }
 
         void CheckCrossing(string label, double lat, double lon, long upperWay, long lowerWay, float clearance)
         {
@@ -104,6 +153,14 @@ public partial class RoadStructuresCheck : Node3D
                 }).ToArray();
             Check(pavement == samples.Length && sidewalks == 0 && innerProps.Length == 0,
                 $"{label}: асфальт в {pavement}/{samples.Length} точках, тротуар в {sidewalks}, фонарей и ограждений между полосами {innerProps.Length}");
+
+            if (label == "Дворцовый мост")
+            {
+                var axis = new Vector3(across.X, 0, across.Y).Normalized();
+                var strips = samples.Count(point => Covers(blocks[Cell(point + axis * .15f)], MapSurface.Markings, point + axis * .15f) &&
+                    Covers(blocks[Cell(point - axis * .15f)], MapSurface.Markings, point - axis * .15f));
+                Check(strips >= 7, $"Дворцовый мост: две непрерывные линии в {strips}/{samples.Length} сечениях");
+            }
 
             static bool Covers(StreamGeometry block, MapSurface surface, Vector3 point) =>
                 block.Surfaces.TryGetValue(surface, out var data) && data.Vertices.Chunk(3).Any(face =>
