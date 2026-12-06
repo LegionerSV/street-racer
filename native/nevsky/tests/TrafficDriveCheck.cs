@@ -1,0 +1,447 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Godot;
+
+public partial class StreetGame
+{
+    private sealed record ProbeLane(float Station, float[] Offsets);
+    private sealed record ProbeRoute(StationPath Path, List<ProbeLane> Lanes);
+    private TrafficDriveCheck? trafficDriveCheck;
+
+    internal static bool CheckTrafficGraph()
+    {
+        var map = new CityData(new CityCenter(0, 0), 250, [], [], [], [], [], []);
+        var upstream = Road("подход", 1, 2, 10, [0, 0, 0], [0, 0, -20]);
+        var downstream = Road("выезд", 2, 3, 20, [0, 0, -20], [0, 0, -40]);
+        var elevated = Road("эстакада", 2, 4, 30, [0, 5, -20], [0, 5, -40]);
+        var restricted = Road("поворот", 2, 5, 40, [0, 0, -20], [15, 0, -20]);
+        var left = Road("левый выезд", 2, 6, 50, [0, 0, -20], [-15, 0, -20]);
+        var right = Road("правый выезд", 2, 7, 60, [0, 0, -20], [20, 0, -20]);
+        var game = new StreetGame { city = map, trafficTurns = new TrafficTurns([]) };
+        var driver = new Driver { Road = upstream, Path = upstream.TrafficPath, LaneChange = new TrafficLaneChange(0),
+            Appearance = NativeFleet.Instance.Pick(10, true) };
+        try
+        {
+            map.AddGenerated(Vector2I.Zero, Block([upstream], [new NodeRestriction(2, 10, 40, false, "no_left_turn")]));
+            game.EnsureGuide(driver);
+            var before = driver.Next == null && driver.JunctionSize == 0;
+            map.AddGenerated(Vector2I.Right, Block([downstream, elevated, restricted], []));
+            map.AddGenerated(Vector2I.Down, Block([downstream], []));
+            map.RemoveGenerated(Vector2I.Right);
+            game.EnsureGuide(driver);
+            var partial = driver.Next?.Id == downstream.Id && driver.JunctionSize == 1;
+            map.AddGenerated(Vector2I.Right, Block([downstream, elevated, restricted, left, right], []));
+            game.EnsureGuide(driver);
+            var complete = driver.Next?.Id == downstream.Id && driver.JunctionSize == 3;
+            map.RemoveGenerated(Vector2I.Right);
+            game.EnsureGuide(driver);
+            var unloading = driver.Next?.Id == downstream.Id && driver.JunctionSize == 1;
+            map.RemoveGenerated(Vector2I.Down);
+            game.EnsureGuide(driver);
+            return before && partial && complete && unloading && driver.Next?.Id == downstream.Id && driver.JunctionSize == 0;
+        }
+        finally { game.Free(); }
+
+        static RoadInfo Road(string id, long from, long to, long way, float[] start, float[] end) =>
+            new(id, id, 3.4f, 1, false, [0], 24, false, false, [start, end], -1, [], from, to, way);
+
+        static StreamGeometry Block(RoadInfo[] roads, NodeRestriction[] rules) =>
+            new(new(), roads, [], [], [], [], [], new StreamTurnRules(rules, []), []);
+    }
+
+    private bool BeginTrafficDriveCheck()
+    {
+        var args = OS.GetCmdlineUserArgs();
+        if (!args.Contains("--port-check=traffic-drive")) return false;
+        var output = args.FirstOrDefault(arg => arg.StartsWith("--traffic-report=", StringComparison.Ordinal))?[17..];
+        var log = FileAccess.Open(output ?? "user://traffic-drive.jsonl", FileAccess.ModeFlags.Write)
+            ?? throw new InvalidOperationException("Не удалось открыть журнал проезда.");
+        var map = city!;
+        var cityDrive = args.Contains("--traffic-city");
+        var anchor = cityDrive ? map.ToLocal(59.93633, 30.32094) : map.ToLocal(59.8536055, 30.4877705);
+        var roads = new StreetMapBuilder(map.TileCache!, map).RoadNetwork(anchor, cityDrive ? 1300 : 6800, CancellationToken.None).Roads;
+        var covered = roads.Where(road => (cityDrive || road.Category == "motorway") && road.Offsets.Length > 0 &&
+                CityData.RouteFits(road.Points.Select(CityData.Point).ToArray(), map.Size, map.HasSourceCell))
+            .ToDictionary(road => road.Id);
+        var paths = cityDrive ? CityPaths() : covered.Values.OrderBy(road => CityData.Point(road.Points[0]).DistanceSquaredTo(anchor))
+            .Take(64).Select(first => Trace(first)).OrderByDescending(path => path.Path.Length).ToArray();
+        if (paths.Length == 0 || paths[0].Path.Length < (cityDrive ? 450 : 7000))
+            throw new InvalidOperationException($"В кэше нет полного контрольного маршрута. Доступно {paths.FirstOrDefault()?.Path.Length ?? 0:F0} м.");
+        var duration = cityDrive ? 110f : 120f;
+        var durationArg = args.FirstOrDefault(arg => arg.StartsWith("--traffic-duration=", StringComparison.Ordinal));
+        if (durationArg != null && float.TryParse(durationArg.AsSpan(19), CultureInfo.InvariantCulture, out var value))
+            duration = Math.Clamp(value, 3, 120);
+        var quickStart = args.Contains("--traffic-roll-in");
+        trafficDriveCheck = new TrafficDriveCheck(paths[0], log, duration,
+            args.FirstOrDefault(arg => arg.StartsWith("--traffic-capture=", StringComparison.Ordinal))?[18..], quickStart, cityDrive);
+        weather = 0;
+        density = args.Contains("--traffic-rush") || cityDrive ? 2 : 1;
+        quality = args.Contains("--traffic-mobile") ? 3 : 0;
+        var (start, direction) = paths[0].Path.Sample(12);
+        trafficDriveCheck.Write("route", new { name = cityDrive ? "Невский — канал Грибоедова" : "КАД",
+            meters = paths[0].Path.Length, startX = start.X, startZ = start.Z, duration, quality, density, quickStart });
+        BeginAt([start.X, start.Y + .88f, start.Z, Mathf.Atan2(-direction.X, -direction.Z)]);
+        return true;
+
+        ProbeRoute[] CityPaths()
+        {
+            var canal = map.ToLocal(59.93493, 30.3290);
+            var choices = covered.Values.Where(road => road.Name == "Невский проспект" &&
+                CityData.Point(road.Points[0]).X < canal.X - 240 && road.Points[^1][0] > road.Points[0][0])
+                .OrderBy(road => CityData.Point(road.Points[0]).DistanceSquaredTo(anchor)).Take(16);
+            foreach (var first in choices)
+            {
+                var open = new Queue<RoadInfo>();
+                var previous = new Dictionary<string, string?> { [first.Id] = null };
+                open.Enqueue(first);
+                while (open.TryDequeue(out var current))
+                {
+                    if (OnCanal(current))
+                    {
+                        var reverse = new List<string> { current.Id };
+                        for (var link = previous[current.Id]; link != null; link = previous[link]) reverse.Add(link);
+                        reverse.Reverse();
+                        var selected = reverse.Zip(reverse.Skip(1)).ToDictionary(pair => pair.First, pair => pair.Second);
+                        var beforeTurn = covered[reverse[^2]].TrafficPath;
+                        var fromDirection = beforeTurn.Sample(beforeTurn.Length).Forward;
+                        var turnRight = current.TrafficPath.Sample(0).Forward.Dot(fromDirection.Cross(Vector3.Up)) > 0;
+                        var path = Trace(first, selected, turnRight);
+                        if (path.Path.Length >= 450) return [path];
+                    }
+                    foreach (var id in current.Next.Where(covered.ContainsKey))
+                    {
+                        var next = covered[id];
+                        if (next.Name != "Невский проспект" && !OnCanal(next) &&
+                            CityData.Point(next.Points[0]).DistanceSquaredTo(canal) > 85 * 85) continue;
+                        if (previous.TryAdd(id, current.Id)) open.Enqueue(next);
+                    }
+                }
+            }
+            return [];
+        }
+
+        static bool OnCanal(RoadInfo road) => road.Name.Contains("канала Грибоедова", StringComparison.OrdinalIgnoreCase);
+
+        ProbeRoute Trace(RoadInfo first, Dictionary<string, string>? selected = null, bool keepRight = false)
+        {
+            var points = new List<Vector3>();
+            var lanes = new List<ProbeLane>();
+            var distance = 0f;
+            var visited = new HashSet<string>();
+            RoadInfo? edge = first;
+            while (edge != null && visited.Add(edge.Id))
+            {
+                var path = new TravelPath(edge.Points);
+                var lane = keepRight ? edge.Offsets.Length - 1 : 0;
+                var (origin, heading) = path.Sample(0);
+                var firstPoint = origin + heading.Cross(Vector3.Up) * edge.LaneOffset(path, 0, lane);
+                var at = distance + (points.Count == 0 ? 0 : points[^1].DistanceTo(firstPoint));
+                var offsets = edge.Offsets.Select(offset => offset - edge.Offsets[lane]);
+                lanes.Add(new ProbeLane(at, (keepRight ? offsets.Reverse() : offsets).ToArray()));
+                var next = selected != null && selected.TryGetValue(edge.Id, out var planned) ? covered[planned] :
+                    edge.Next.Where(covered.ContainsKey).Select(id => covered[id])
+                    .Where(next => !visited.Contains(next.Id) && (!cityDrive || OnCanal(next)))
+                    .OrderByDescending(next => (next.Way == edge.Way ? 2 : 0) +
+                        (next.Name == edge.Name ? .5f : 0) + path.Sample(path.Length).Forward.Dot(
+                            (CityData.Point(next.Points[1]) - CityData.Point(next.Points[0])).Normalized()))
+                    .FirstOrDefault();
+                for (float station = 0; station < path.Length; station += 4)
+                    AddPoint(path, station, edge, lane);
+                if (next == null) AddPoint(path, path.Length, edge, lane);
+                edge = cityDrive && distance > 930 ? null : next;
+            }
+            return new ProbeRoute(new StationPath(points, cityDrive ? 7 : 5), lanes);
+
+            void AddPoint(TravelPath path, float station, RoadInfo road, int lane)
+            {
+                var (point, heading) = path.Sample(station);
+                var next = point + heading.Cross(Vector3.Up) * road.LaneOffset(path, station, lane);
+                if (points.Count != 0) distance += points[^1].DistanceTo(next);
+                points.Add(next);
+            }
+        }
+    }
+
+    private sealed class TrafficDriveCheck(ProbeRoute course, FileAccess log, float duration, string? capture, bool rollIn, bool cityDrive)
+    {
+        private readonly List<double> frames = [];
+        private readonly List<double> trafficSteps = [];
+        private readonly HashSet<int> seen = [];
+        private readonly HashSet<int> stopped = [];
+        private readonly TrafficLaneChange laneChange = new(0);
+        private readonly float[] clearAhead = new float[12], clearBehind = new float[12], leaderSpeed = new float[12];
+        private float station = 12, driveTime, timed, throttleTime, speedSum, topSpeed, heldTime;
+        private float nextReport, originalStation, measureAt = -1;
+        private int samples, captures, followingCount, opposingCount;
+        private long previousFrame;
+        private bool done;
+        private bool canalReached;
+        private float canalStation = float.PositiveInfinity;
+        private int laneSection, lane;
+        private float decisionAt, nextImageAt = 18, runPeak;
+        private float blockedFor, reversingFor, rejoinFor;
+        private int escapeSide;
+
+        internal void Frame()
+        {
+            if (measureAt < 0 || done) return;
+            var now = Stopwatch.GetTimestamp();
+            if (previousFrame != 0) frames.Add(Stopwatch.GetElapsedTime(previousFrame, now).TotalMilliseconds);
+            previousFrame = now;
+        }
+
+        internal void TrafficStep(long start)
+        {
+            if (measureAt >= 0 && !done) trafficSteps.Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+        }
+
+        internal void Tick(StreetGame game, float dt)
+        {
+            if (done || game.car is not { } car) return;
+            var route = course.Path;
+            if (rollIn && previousFrame == 0 && driveTime == 0 && !game.streamHolding)
+                car.LinearVelocity = route.Sample(station).Forward * (200 / 3.6f);
+            var velocity = car.LinearVelocity with { Y = 0 };
+            var speed = velocity.Length();
+            var position = car.Position;
+            var from = Mathf.Max(0, station - 8);
+            var to = Mathf.Min(route.Length, station + 10 + speed * .3f);
+            var best = float.PositiveInfinity;
+            var oldStation = station;
+            for (float at = from; at <= to; at += .75f)
+            {
+                var distance = (route.Sample(at).Point - position).LengthSquared();
+                if (distance >= best) continue;
+                best = distance;
+                station = at;
+            }
+            if (game.streamHolding) heldTime += dt;
+            else driveTime += dt;
+            runPeak = Mathf.Max(runPeak, speed);
+            laneChange.Advance(Mathf.Max(0, station - oldStation));
+            if (driveTime <= .2f && measureAt < 0 && captures == 0) _ = Capture(game, "start");
+            if (measureAt < 0 && (cityDrive && driveTime >= 1 || speed >= 195 / 3.6f || driveTime >= 38))
+            {
+                measureAt = driveTime;
+                originalStation = station;
+                nextReport = driveTime;
+                Write("measure", new { station, speed = speed * 3.6f, driveTime });
+            }
+            var (point, tangent) = route.Sample(station + 5 + speed * .52f);
+            var onPath = route.Sample(station);
+            var pathRight = onPath.Forward.Cross(Vector3.Up);
+            var nose = (-car.Basis.Z with { Y = 0 }).Normalized();
+            var right = nose.Cross(Vector3.Up);
+            while (laneSection + 1 < course.Lanes.Count && course.Lanes[laneSection + 1].Station <= station) laneSection++;
+            var options = course.Lanes[laneSection].Offsets;
+            if (laneSection + 1 < course.Lanes.Count && course.Lanes[laneSection + 1].Station < station + 25 + speed * 1.8f &&
+                course.Lanes[laneSection + 1].Offsets.Length < options.Length)
+                options = options[..course.Lanes[laneSection + 1].Offsets.Length];
+            lane = Math.Min(lane, options.Length - 1);
+            Array.Fill(clearAhead, 140);
+            Array.Fill(clearBehind, 60);
+            Array.Fill(leaderSpeed, 65);
+            var curve = Mathf.Abs(route.Sample(station + 8).Forward.SignedAngleTo(tangent, Vector3.Up)) /
+                Mathf.Max(4, speed * .52f - 3);
+            var target = Mathf.Sqrt(6 / Mathf.Max(.0005f, curve));
+            if (cityDrive)
+            {
+                target = Mathf.Min(target, 55 / 3.6f);
+                for (var ahead = 3; ahead <= 40; ahead += 4)
+                {
+                    var left = route.Sample(station + ahead - 2).Forward;
+                    var rightTurn = route.Sample(station + ahead + 2).Forward;
+                    var bend = Mathf.Abs(left.SignedAngleTo(rightTurn, Vector3.Up)) / 4;
+                    target = Mathf.Min(target, Mathf.Sqrt(2.2f / Mathf.Max(.001f, bend) + 2 * 4 * ahead));
+                }
+                if (!canalReached && game.road?.Name.Contains("канала Грибоедова", StringComparison.OrdinalIgnoreCase) == true)
+                {
+                    canalReached = true;
+                    canalStation = station;
+                    Write("canal", new { station, speed = speed * 3.6f });
+                    _ = Capture(game, "canal");
+                }
+            }
+            foreach (var driver in game.traffic)
+            {
+                var vehicle = driver.Vehicle;
+                if (vehicle == null || !vehicle.Visible) continue;
+                var delta = vehicle.Position - position;
+                if (Mathf.Abs(delta.Y) > 3 || delta.LengthSquared() > 400 * 400 ||
+                    Mathf.Abs(delta.Dot(right)) > 28) continue;
+                var ahead = delta.Dot(nose);
+                if (ahead > 0 && seen.Add(driver.Id))
+                {
+                    if (driver.Forward.Dot(nose) < -.45f) opposingCount++;
+                    else if (driver.Forward.Dot(nose) > .45f) followingCount++;
+                }
+                var carSpeed = vehicle.Freeze ? driver.Speed : vehicle.LinearVelocity.Length();
+                if (ahead is > 0 and < 145 && carSpeed < .65f && stopped.Add(driver.Id))
+                {
+                    Write("traffic-stop", new { id = driver.Id, station = driver.Travel, road = driver.Road.Id,
+                        continuation = driver.Next?.Id, graph = game.city!.NetworkVersion, driver.StopReason,
+                        target = driver.Speed, actual = carSpeed, ready = game.stream!.IsReady(driver.Point), playerSpeed = speed * 3.6f });
+                    if (captures < 6) _ = Capture(game, $"stop-{driver.Id}");
+                }
+                if (driver.Forward.Dot(onPath.Forward) < .6f || Mathf.Abs(delta.Y) > 2.3f) continue;
+                var roadDelta = vehicle.Position - onPath.Point;
+                var along = roadDelta.Dot(onPath.Forward);
+                var lateral = roadDelta.Dot(pathRight);
+                for (var i = 0; i < options.Length; i++)
+                {
+                    if (Mathf.Abs(lateral - options[i]) > 2.25f) continue;
+                    if (along >= 0 && along < clearAhead[i])
+                    {
+                        clearAhead[i] = along;
+                        leaderSpeed[i] = carSpeed;
+                    }
+                    else if (along < 0 && -along < clearBehind[i]) clearBehind[i] = -along;
+                }
+            }
+            if (driveTime >= decisionAt)
+            {
+                var selected = lane;
+                for (var other = Math.Max(0, lane - 1); other <= Math.Min(options.Length - 1, lane + 1); other++)
+                {
+                    if (clearBehind[other] < 14 || clearAhead[other] < Mathf.Max(22, speed * 1.25f)) continue;
+                    if (LaneSpeed(other) > LaneSpeed(selected) + 4) selected = other;
+                }
+                if (selected != lane)
+                {
+                    Write("lane-change", new { station, from = lane, to = selected, speed = speed * 3.6f,
+                        spaceAhead = clearAhead[selected], spaceBehind = clearBehind[selected] });
+                    lane = selected;
+                    decisionAt = driveTime + 2.4f;
+                }
+            }
+            laneChange.SetTarget(options[lane], speed);
+            var desiredOffset = laneChange.Sample(speed * .42f).Offset;
+            var aim = (point + tangent.Cross(Vector3.Up) * desiredOffset - position) with { Y = 0 };
+            var angle = Mathf.Atan(5.5f * aim.Dot(right) / Mathf.Max(1, aim.LengthSquared()));
+            var limit = car.SteeringFor(1, velocity.Dot(nose), car.Grip, false).Angle;
+            var steer = Mathf.Clamp(angle / Mathf.Max(.015f, limit), -1, 1);
+            if (aim.Dot(nose) < 0 && Mathf.Abs(aim.Dot(right)) > .2f) steer = Mathf.Sign(aim.Dot(right)) * .9f;
+            target = Mathf.Min(target, LaneSpeed(lane));
+            var throttle = target >= speed ? 1f : 0f;
+            var brake = Mathf.Clamp((speed - target) * .19f, 0, 1);
+            if (cityDrive || speed < 4 || reversingFor > 0 || rejoinFor > 0)
+            {
+                var ahead = ObstacleDistance(nose);
+                if (ahead < 5f && throttle > 0 && LaneSpeed(lane) > 5)
+                {
+                    var leftOpen = ObstacleDistance((nose - right * .70f).Normalized());
+                    var rightOpen = ObstacleDistance((nose + right * .70f).Normalized());
+                    escapeSide = rightOpen > leftOpen ? 1 : -1;
+                    if (Mathf.Max(rightOpen, leftOpen) > ahead + 1)
+                        steer = Mathf.Lerp(steer, escapeSide * .78f, Mathf.Clamp((5 - ahead) * .27f, 0, .9f));
+                    blockedFor = speed < .7f ? blockedFor + dt : 0;
+                }
+                else blockedFor = 0;
+                if (blockedFor > 1.4f && reversingFor <= 0 && rejoinFor <= 0)
+                {
+                    reversingFor = 1.25f;
+                    Write("maneuver", new { station, reason = "объезд препятствия", escapeSide });
+                }
+                if (reversingFor > 0)
+                {
+                    reversingFor -= dt;
+                    car.ComputerControls = null;
+                    Input.ActionPress("brake");
+                    Input.ActionRelease("left");
+                    Input.ActionRelease("right");
+                    Input.ActionPress(escapeSide > 0 ? "left" : "right", .45f);
+                    if (reversingFor <= 0)
+                    {
+                        Input.ActionRelease("brake");
+                        Input.ActionRelease("left");
+                        Input.ActionRelease("right");
+                        blockedFor = 0;
+                        rejoinFor = 1.2f;
+                    }
+                    return;
+                }
+                if (rejoinFor > 0)
+                {
+                    rejoinFor -= dt;
+                    steer = Mathf.Lerp(steer, escapeSide, Mathf.Clamp(rejoinFor, 0, .85f));
+                }
+            }
+            car.ComputerControls = new DriverControls(steer, throttle, brake);
+            if (measureAt < 0) return;
+            timed += dt;
+            if (!game.streamHolding && throttle == 1) throttleTime += dt;
+            speedSum += speed;
+            samples++;
+            topSpeed = Mathf.Max(topSpeed, speed);
+            if (timed >= nextImageAt)
+            {
+                nextImageAt += 40;
+                _ = Capture(game, $"motion-{timed:F0}");
+            }
+            if (driveTime >= nextReport)
+            {
+                nextReport += 5;
+                Write("drive", new { station, x = position.X, y = position.Y, z = position.Z, road = game.road?.Name,
+                    speed = speed * 3.6f, timed, opposingCount, followingCount, heldTime, throttleTime });
+            }
+            var canalPassed = cityDrive && station > canalStation + 80 &&
+                game.road?.Name.Contains("канала Грибоедова", StringComparison.OrdinalIgnoreCase) == true;
+            if (!canalPassed && timed < duration && station < route.Length - 55 && best < 26 * 26) return;
+            done = true;
+            var complete = cityDrive ? canalPassed : timed >= duration;
+            var result = new { complete, timed, meters = station - originalStation, throttleTime, heldTime,
+                meanKmh = 3.6f * speedSum / samples, peakKmh = 3.6f * topSpeed, peakWithRunUpKmh = runPeak * 3.6f, opposingCount, followingCount,
+                stops = stopped.Count, p95FrameMs = Percentile(frames, .95), p99FrameMs = Percentile(frames, .99),
+                p95TrafficMs = Percentile(trafficSteps, .95), p99TrafficMs = Percentile(trafficSteps, .99) };
+            Write("finish", result);
+            GD.Print(JsonSerializer.Serialize(result));
+            log.Dispose();
+            QuitAfterCapture(game, complete, canalPassed);
+
+            float LaneSpeed(int index) =>
+                Mathf.Sqrt(leaderSpeed[index] * leaderSpeed[index] + 2 * 7 * Mathf.Max(0, clearAhead[index] - 11));
+
+            float ObstacleDistance(Vector3 direction)
+            {
+                var origin = position - Vector3.Up * .22f;
+                using var ray = PhysicsRayQueryParameters3D.Create(origin, origin + direction * 7, 1);
+                var hit = car.GetWorld3D().DirectSpaceState.IntersectRay(ray);
+                return hit.Count == 0 ? 7 : ((Vector3)hit["position"]).DistanceTo(origin);
+            }
+        }
+
+        internal void Write(string kind, object data)
+        {
+            log.StoreLine(JsonSerializer.Serialize(new { kind, data }));
+            log.Flush();
+        }
+
+        private async void QuitAfterCapture(StreetGame game, bool complete, bool canalPassed)
+        {
+            if (canalPassed) await Capture(game, "canal-flow");
+            game.CallDeferred(nameof(RequestQuit), complete ? 0 : 1);
+        }
+
+        private async Task Capture(StreetGame game, string label)
+        {
+            if (capture == null || DisplayServer.GetName() == "headless") return;
+            captures++;
+            await game.ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
+            using var image = game.GetViewport().GetTexture().GetImage();
+            image.SavePng($"{capture}-{label}.png");
+        }
+
+        private static double Percentile(List<double> values, double percentile)
+        {
+            if (values.Count == 0) return 0;
+            values.Sort();
+            return values[(int)Math.Ceiling(values.Count * percentile) - 1];
+        }
+    }
+}

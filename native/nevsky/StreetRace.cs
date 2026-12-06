@@ -154,8 +154,9 @@ public partial class StreetGame
                 Mathf.Sin(at * .035f + i * 2.17f) * (1 - traits.Accuracy) * .8f;
             racer.Lane = Mathf.MoveToward(racer.Lane, lane, dt * 1.5f);
             var position = racer.Driver.PositionForGap(racer.Vehicle, racer.Physical, racer.Lane);
-            var lead = traffic.Select(t => (Node3D)t.Vehicle).Concat(racers.Where(r => r != racer).Select(r => r.Vehicle))
-                .Where(t => t.Visible).Select(t => t.Position - position)
+            var lead = traffic.Select(t => t.Vehicle is { Visible: true, VisualOnly: false } body ? body.Position : t.Point)
+                .Concat(racers.Where(r => r != racer && r.Vehicle.Visible).Select(r => r.Vehicle.Position))
+                .Select(point => point - position)
                 .Where(rel => Mathf.Abs(rel.Y) < 2 && rel.Dot(current.Forward) > 0 &&
                     Mathf.Abs(rel.Dot(current.Forward.Cross(Vector3.Up))) < 2.1f)
                 .Select(rel => rel.Dot(current.Forward)).DefaultIfEmpty(100).Min();

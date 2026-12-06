@@ -15,7 +15,7 @@ internal sealed class StreamRoadside
 
     internal readonly record struct Road(Vector3 A, Vector3 B, float HalfWidth, long Way, bool Bridge, bool Tunnel,
         bool WalkLeft, bool WalkRight, bool OpenCut = false, Vector3 LeftA = default, Vector3 LeftB = default,
-        float Station = 0)
+        float Station = 0, float LaneHalfWidth = -1)
     {
         internal Vector2 Line => Flat(B - A);
         internal Road Slice(float start, float end) => this with
@@ -332,7 +332,7 @@ internal sealed class StreamRoadside
 
     internal IEnumerable<(Vector3 A, Vector3 B)> FreeSpans(Vector3 a, Vector3 b, long skip = 0, bool bridge = false,
         IReadOnlyList<StreamJunctions.Crossing>? crossings = null, float margin = .22f, bool embankment = false,
-        float minLength = .25f, (float A, float B)? wallTop = null)
+        float minLength = .25f, (float A, float B)? wallTop = null, bool keepShoulderFence = false)
     {
         List<(float Start, float End)> spans = [(0, 1)];
         var delta = b - a;
@@ -342,7 +342,13 @@ internal sealed class StreamRoadside
             var bridgeEdge = bridge && skip != 0;
             var clearance = road.Bridge && (embankment || bridge && !bridgeEdge) ? 1.55f : margin;
             var tolerance = road.Bridge && embankment ? float.PositiveInfinity : road.Bridge && bridge && !bridgeEdge ? 1.25f : .75f;
-            if (CoveredFootprint(a, b, road, clearance, tolerance, out var lo, out var hi, wallTop)) Cut(lo, hi);
+            var footprint = road;
+            if (keepShoulderFence && road.LaneHalfWidth > 0 && road.LaneHalfWidth < road.HalfWidth)
+            {
+                var scale = road.LaneHalfWidth / road.HalfWidth;
+                footprint = road with { HalfWidth = road.LaneHalfWidth, LeftA = road.LeftA * scale, LeftB = road.LeftB * scale };
+            }
+            if (CoveredFootprint(a, b, footprint, clearance, tolerance, out var lo, out var hi, wallTop)) Cut(lo, hi);
             if (spans.Count == 0) yield break;
         }
         if (crossings != null)

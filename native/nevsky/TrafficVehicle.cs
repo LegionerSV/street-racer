@@ -37,6 +37,8 @@ internal sealed record VehicleSpec(string Id, string Kind, float Length, float W
     }
 }
 
+internal readonly record struct TrafficAppearance(VehicleSpec Spec, Color Color, bool Aged);
+
 internal sealed class NativeFleet
 {
     private const string Folder = "res://assets/traffic/";
@@ -62,14 +64,19 @@ internal sealed class NativeFleet
         if (totals.Any(n => n == 0)) throw new InvalidDataException("Данные моделей трафика повреждены.");
     }
 
-    internal TrafficVehicle Create(int id, bool petersburg)
+    internal TrafficAppearance Pick(int id, bool petersburg)
     {
         var column = petersburg ? 1 : 0;
         var ticket = Seed(id * 941 + 17) * totals[column];
         var spec = specs.First(p => (ticket -= p.Weights[column]) < 0);
-        return Build(spec, new Color(Colors[(int)(Seed(id * 631 + 31) * Colors.Length)]),
+        return new TrafficAppearance(spec, new Color(Colors[(int)(Seed(id * 631 + 31) * Colors.Length)]),
             spec.Aged && Seed(id * 379 + 53) < .55);
     }
+
+    internal TrafficVehicle Create(int id, bool petersburg) => Create(Pick(id, petersburg));
+
+    internal TrafficVehicle Create(TrafficAppearance appearance) =>
+        Build(appearance.Spec, appearance.Color, appearance.Aged);
 
     internal TrafficVehicle ForStyle(int style, Color color) => Build(specs[1 + style % (specs.Length - 1)], color, false);
 
@@ -92,7 +99,7 @@ internal sealed class NativeFleet
 
     private TrafficVehicle Build(VehicleSpec spec, Color color, bool aged)
     {
-        var body = new TrafficVehicle { Spec = spec, Name = "Traffic_" + spec.Id };
+        var body = new TrafficVehicle { Appearance = new TrafficAppearance(spec, color, aged), Name = "Traffic_" + spec.Id };
         body.AddChild(BuildModel(spec, color, aged));
         return body;
     }
@@ -110,14 +117,28 @@ internal sealed class NativeFleet
 
 internal partial class TrafficVehicle : RigidBody3D
 {
-    internal VehicleSpec Spec { get; init; } = null!;
+    internal TrafficAppearance Appearance { get; set; }
+    internal VehicleSpec Spec => Appearance.Spec;
     private readonly Node3D?[] wheels = new Node3D?[4];
     private readonly bool[] frontWheels = new bool[4];
+    private readonly Vector3[] wheelScales = new Vector3[4];
     private Node3D? brakes, left, right;
     private float rotation, wheelTurn;
     private float impact;
     private bool placed;
+    private bool brakeOn, visualDirty;
+    private int indicator;
+    private Transform3D? pendingRoadPose;
+    private Transform3D renderFrom;
+    private float pendingAge, pendingTime;
+    private Vector3 groundPoint;
+    private Vector3 groundHeading;
+    private Vector3 groundUp;
+    private float groundLift, groundAge;
     private Vector3 previousVelocity;
+    private (Vector3 Linear, Vector3 Angular)? heldMotion;
+    internal bool DeferVisuals { get; set; }
+    internal bool VisualOnly { get; private set; }
 
     public override void _Ready()
     {
@@ -144,7 +165,9 @@ internal partial class TrafficVehicle : RigidBody3D
         for (int i = 0; i < wheels.Length; i++)
         {
             wheels[i] = FindChild("Wheel" + i, true, false) as Node3D;
-            if (wheels[i] is { } wheel) frontWheels[i] = ToLocal(wheel.GlobalPosition).Z < 0;
+            if (wheels[i] is not { } wheel) continue;
+            frontWheels[i] = ToLocal(wheel.GlobalPosition).Z < 0;
+            wheelScales[i] = wheel.Scale;
         }
         brakes = FindChild("BrakeLights", true, false) as Node3D;
         left = FindChild("LeftIndicator", true, false) as Node3D;
@@ -152,10 +175,43 @@ internal partial class TrafficVehicle : RigidBody3D
         Lights(false, 0, 0);
     }
 
-    internal void Hold() => Freeze = true;
+    internal void Hold()
+    {
+        if (!Freeze) heldMotion = (LinearVelocity, AngularVelocity);
+        Freeze = true;
+    }
+
+    internal void Reuse(TrafficAppearance appearance)
+    {
+        if (Appearance != appearance)
+        {
+            VehicleMaterials.Repaint(GetChild<Node3D>(0), appearance.Color, appearance.Aged);
+            Appearance = appearance;
+        }
+    }
+
+    internal void Park()
+    {
+        Visible = false;
+        Freeze = true;
+        CollisionLayer = 0;
+        CollisionMask = 0;
+        placed = false;
+        impact = wheelTurn = rotation = 0;
+        groundUp = Vector3.Zero;
+        heldMotion = null;
+        visualDirty = true;
+        VisualOnly = false;
+        pendingRoadPose = null;
+        brakeOn = false;
+        indicator = 0;
+        previousVelocity = LinearVelocity = AngularVelocity = Vector3.Zero;
+        Lights(false, 0, 0);
+    }
     internal bool ReactingToImpact => impact > 0 && !Freeze;
     internal TrafficMotion Motion(Vector3 routePoint, Vector3 routeForward, float routeSpeed)
     {
+        if (VisualOnly) return new TrafficMotion(routePoint, routeForward, routeSpeed);
         if (Freeze || !Visible) return new TrafficMotion(Visible ? Position : routePoint, routeForward, routeSpeed);
         var nose = (-Basis.Z) with { Y = 0 };
         var velocity = LinearVelocity with { Y = 0 };
@@ -166,67 +222,151 @@ internal partial class TrafficVehicle : RigidBody3D
 
     internal void Follow(Vector3 point, Vector3 forward, float speed, bool active, Vector3 observer,
         float dt, bool braking = false, int turn = 0, float clock = 0, bool held = false, bool yielding = false,
-        float steer = 0)
+        float steer = 0, bool collidable = true)
     {
-        Visible = active;
+        if (Visible != active) Visible = active;
         if (!active)
         {
-            Freeze = true;
-            CollisionLayer = 0;
+            if (!Freeze) Freeze = true;
+            if (CollisionLayer != 0) CollisionLayer = 0;
+            if (CollisionMask != 0) CollisionMask = 0;
             placed = false;
+            groundUp = Vector3.Zero;
+            heldMotion = null;
+            VisualOnly = false;
+            pendingRoadPose = null;
             return;
         }
         if (forward.LengthSquared() < .001f) forward = placed ? -Basis.Z : Vector3.Forward;
+        var roadPose = new Transform3D(Basis.LookingAt(forward), point + Vector3.Up * Spec.RideHeight);
+        if (!collidable && DeferVisuals)
+        {
+            if (!Freeze) Freeze = true;
+            if (CollisionLayer != 0) CollisionLayer = 0;
+            if (CollisionMask != 0) CollisionMask = 0;
+            if (VisualOnly && placed)
+            {
+                renderFrom = Transform;
+                pendingAge = 0;
+                pendingTime = Mathf.Min(.035f, dt);
+            }
+            else pendingAge = pendingTime = 0;
+            pendingRoadPose = roadPose;
+            VisualOnly = true;
+            placed = true;
+            Animate(speed, dt, braking, turn, clock, held, steer);
+            return;
+        }
+        if (VisualOnly)
+        {
+            VisualOnly = false;
+            pendingRoadPose = null;
+            placed = false;
+            groundUp = Vector3.Zero;
+        }
+        if (CollisionMask != 7) CollisionMask = 7;
         var distance = Position.DistanceSquaredTo(observer);
         var near = point.DistanceSquaredTo(observer) < 70 * 70;
-        var roadPose = new Transform3D(Basis.LookingAt(forward), point + Vector3.Up * Spec.RideHeight);
         impact = Mathf.Max(0, impact - dt);
-        var keepPhysical = placed && !Freeze && (distance < 40 * 40 || impact > 0);
+        var keepPhysical = placed && (!Freeze || heldMotion.HasValue) && (distance < 40 * 40 || impact > 0);
         var enterPhysics = !held && !keepPhysical && roadPose.Origin.DistanceSquaredTo(observer) < 18 * 18;
         if (!placed || (!keepPhysical && !held))
         {
             if (near)
             {
-                var (grounded, supports) = GroundedPose(point, forward, enterPhysics ? 1.7f : .95f);
-                if (enterPhysics && supports < 2)
+                groundAge += dt;
+                if (enterPhysics || !DeferVisuals || !placed || groundUp == Vector3.Zero ||
+                    groundAge > .085f || point.DistanceSquaredTo(groundPoint) > 1.55f * 1.55f ||
+                    groundHeading.Dot(forward) < .998f)
                 {
-                    Visible = false;
-                    Freeze = true;
-                    CollisionLayer = 0;
-                    placed = false;
-                    return;
+                    var (grounded, supports) = GroundedPose(point, forward, enterPhysics ? 1.7f : .95f);
+                    if (enterPhysics && supports < 2)
+                    {
+                        Visible = false;
+                        if (!Freeze) Freeze = true;
+                        if (CollisionLayer != 0) CollisionLayer = 0;
+                        if (CollisionMask != 0) CollisionMask = 0;
+                        placed = false;
+                        groundUp = Vector3.Zero;
+                        return;
+                    }
+                    roadPose = grounded;
+                    groundPoint = point;
+                    groundHeading = forward;
+                    groundUp = grounded.Basis.Y;
+                    groundLift = grounded.Origin.Y - point.Y;
+                    groundAge = 0;
                 }
-                roadPose = grounded;
+                else roadPose = new Transform3D(Basis.LookingAt(forward.Slide(groundUp), groundUp), point + Vector3.Up * groundLift);
             }
-            Freeze = true;
+            else groundUp = Vector3.Zero;
+            if (!Freeze) Freeze = true;
+            heldMotion = null;
             Transform = roadPose;
+            if (!placed) ResetPhysicsInterpolation();
             placed = true;
         }
-        CollisionLayer = 4;
-        if (held) Freeze = true;
+        if (CollisionLayer != 4) CollisionLayer = 4;
+        if (held)
+        {
+            if (!Freeze) Freeze = true;
+        }
         else if (keepPhysical || enterPhysics)
         {
             if (Freeze)
             {
                 Freeze = false;
-                LinearVelocity = forward * speed;
-                AngularVelocity = Vector3.Zero;
+                LinearVelocity = heldMotion?.Linear ?? forward * speed;
+                AngularVelocity = heldMotion?.Angular ?? Vector3.Zero;
+                heldMotion = null;
             }
             ApplyGuidance(roadPose, forward, speed, yielding);
         }
-        Lights(braking, turn, clock);
+        Animate(speed, dt, braking, turn, clock, held, steer);
+        previousVelocity = Freeze ? forward * speed : LinearVelocity;
+    }
+
+    private void Animate(float speed, float dt, bool braking, int turn, float clock, bool held, float steer)
+    {
+        var signal = clock % .8f < .4f ? turn : 0;
+        visualDirty |= brakeOn != braking || indicator != signal;
+        brakeOn = braking;
+        indicator = signal;
         if (!held)
         {
+            visualDirty |= speed > .001f || Mathf.Abs(wheelTurn - steer) > .0001f;
             rotation = Mathf.Wrap(rotation - speed / Spec.WheelRadius * dt, -Mathf.Pi, Mathf.Pi);
             wheelTurn = Mathf.Lerp(wheelTurn, steer, 1 - Mathf.Exp(-10 * dt));
         }
+        if (!DeferVisuals) FlushVisuals();
+    }
+
+    internal void FlushVisuals(float frameTime = 0)
+    {
+        if (!Visible) return;
+        if (pendingRoadPose is { } roadPose)
+        {
+            pendingAge += frameTime;
+            if (pendingAge < pendingTime)
+                Transform = renderFrom.InterpolateWith(roadPose, pendingAge / pendingTime);
+            else
+            {
+                Transform = roadPose;
+                pendingRoadPose = null;
+            }
+        }
+        if (!visualDirty) return;
+        visualDirty = false;
+        Lights(brakeOn, indicator, 0);
+        var spin = new Basis(Vector3.Right, rotation);
+        var front = new Basis(Vector3.Up, wheelTurn) * spin;
         for (int i = 0; i < wheels.Length; i++)
         {
             if (wheels[i] is not { } wheel) continue;
-            wheel.Rotation = new Vector3(0, frontWheels[i] ? wheelTurn : 0, 0);
-            wheel.RotateObjectLocal(Vector3.Right, rotation);
+            var basis = frontWheels[i] ? front : spin;
+            var scale = wheelScales[i];
+            wheel.Basis = new Basis(basis.X * scale.X, basis.Y * scale.Y, basis.Z * scale.Z);
         }
-        previousVelocity = LinearVelocity;
     }
 
     private (Transform3D Pose, int Supports) GroundedPose(Vector3 point, Vector3 forward, float depth)

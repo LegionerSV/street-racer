@@ -9,7 +9,8 @@ public partial class StreetGame
     private readonly Dictionary<string, SignalPost> signalPosts = new();
     private sealed class Driver
     {
-        internal required TrafficVehicle Vehicle;
+        internal TrafficVehicle? Vehicle;
+        internal required TrafficAppearance Appearance;
         internal int Id;
         internal required RoadInfo Road;
         internal required TravelPath Path;
@@ -23,14 +24,28 @@ public partial class StreetGame
         internal RoadInfo? Previous;
         internal StationPath? Guide;
         internal int GuideNetworkVersion;
+        internal int JunctionSize;
         internal float GuideOffset;
         internal Vector3 Point;
         internal Vector3 Forward;
-        internal int? AvoidanceLane;
+        internal readonly TrafficManeuver Maneuver = new();
         internal float DecisionAt;
+        internal float DistanceDriven;
+        internal float LastTick;
+        internal string? StopReason;
+        internal TrafficMotion Observed;
+        internal float SenseAt;
+        internal float Gap = float.PositiveInfinity;
+        internal float LeadSpeed = float.PositiveInfinity;
+        internal float Conflict = float.PositiveInfinity;
+        internal bool Yielding;
     }
 
     private readonly List<Driver> traffic = [];
+    private readonly Dictionary<Vector2I, List<Driver>> trafficBins = new();
+    private readonly Stack<List<Driver>> emptyTrafficBins = new();
+    private readonly List<Driver> trafficNeighbors = [];
+    private readonly Dictionary<(RoadInfo? Previous, RoadInfo Current, RoadInfo? Next), StationPath> trafficGuides = new();
     private readonly Random random = new(7307);
     private int trafficSequence = 10;
     private TrafficTurns trafficTurns = null!;
@@ -59,6 +74,7 @@ public partial class StreetGame
         trafficNetworkVersion = city.NetworkVersion;
         lastSystems = nextSpawn = saveAt = 0;
         trafficSequence = 10;
+        StartTrafficView();
         AddRaceMarkers();
         trains = new RailTraffic(this, stream!, [], () => city.GeneratedRailTracks);
         if (visualDisplay)
@@ -93,8 +109,15 @@ public partial class StreetGame
         EndRace();
         raceMarkers?.QueueFree();
         raceMarkers = raceGate = null;
-        foreach (var driver in traffic) driver.Vehicle.QueueFree();
+        foreach (var driver in traffic) driver.Vehicle?.QueueFree();
         traffic.Clear();
+        trafficBins.Clear();
+        emptyTrafficBins.Clear();
+        trafficNeighbors.Clear();
+        trafficGuides.Clear();
+        foreach (var parked in parkedTraffic.Values)
+            foreach (var vehicle in parked) vehicle.QueueFree();
+        parkedTraffic.Clear();
         junctions.Clear();
         trains?.Clear();
         trains = null;
@@ -114,7 +137,9 @@ public partial class StreetGame
     {
         TickRace(dt);
         if (stage != Stage.Driving) return;
+        var trafficStarted = trafficDriveCheck == null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
         TickTraffic(dt);
+        trafficDriveCheck?.TrafficStep(trafficStarted);
         var player = car!;
         weatherEffects?.Spray(dt, player, quality);
         trains?.Step(dt, player.Position, View.GetNode<Camera3D>("Chase"));
@@ -130,7 +155,7 @@ public partial class StreetGame
     private void HoldTraffic()
     {
         car?.HideNitro();
-        foreach (var driver in traffic) driver.Vehicle.Hold();
+        foreach (var driver in traffic) driver.Vehicle?.Hold();
         foreach (var racer in racers) HoldRival(racer);
     }
 
@@ -142,43 +167,65 @@ public partial class StreetGame
             trafficNetworkVersion = city.NetworkVersion;
         }
         var p = car!.Position;
+        var playerHeading = (-car.Basis.Z with { Y = 0 }).Normalized();
+        var playerSpeed = (car.LinearVelocity with { Y = 0 }).Length();
+        UpdateTrafficView(p, dt);
         var capacity = TrafficFlow.Budget(1000000, density, quality == 3);
         if (seconds >= nextSpawn && traffic.Count < capacity)
         {
             nextSpawn = seconds + 1;
             SpawnTraffic(p, capacity);
         }
-        var playerHeading = -car.Basis.Z;
-        var playerMotion = new TrafficMotion(p, playerHeading, car.LinearVelocity.Length());
-        var motion = traffic.ToDictionary(t => t.Id, t => t.Vehicle.Motion(t.Point, t.Forward, t.Speed));
-        var bins = new Dictionary<Vector2I, List<KeyValuePair<int, TrafficMotion>>>();
-        foreach (var item in motion)
+        var playerMotion = new TrafficMotion(p, playerHeading, playerSpeed);
+        foreach (var bin in trafficBins.Values)
         {
-            var key = TrafficCell(item.Value.Point);
-            if (!bins.TryGetValue(key, out var bin)) bins[key] = bin = [];
-            bin.Add(item);
+            bin.Clear();
+            emptyTrafficBins.Push(bin);
+        }
+        trafficBins.Clear();
+        foreach (var driver in traffic)
+        {
+            driver.Observed = driver.Vehicle?.Motion(driver.Point, driver.Forward, driver.Speed) ??
+                new TrafficMotion(driver.Point, driver.Forward, driver.Speed);
+            var key = TrafficCell(driver.Observed.Point);
+            if (!trafficBins.TryGetValue(key, out var bin))
+                trafficBins[key] = bin = emptyTrafficBins.TryPop(out var empty) ? empty : [];
+            bin.Add(driver);
         }
         for (int i = traffic.Count - 1; i >= 0; i--)
         {
             var t = traffic[i];
-            var own = motion[t.Id];
-            var distanceToPlayer = own.Point.DistanceTo(p);
-            var inFront = (own.Point - p).Dot(playerHeading) >= distanceToPlayer * .3f;
-            if (distanceToPlayer > (quality == 3 ? 340 : 460) || i >= capacity && !t.Vehicle.Visible)
-            { t.Vehicle.QueueFree(); traffic.RemoveAt(i); continue; }
+            var own = t.Observed;
+            var relative = own.Point - p;
+            if (relative.LengthSquared() > (quality == 3 ? 365 * 365 : 500 * 500) ||
+                t.Vehicle == null && relative.Dot(playerHeading) < (quality == 3 ? -190 : -245) ||
+                i >= capacity && t.Vehicle?.Visible != true)
+            { ReleaseTrafficBody(t); traffic.RemoveAt(i); continue; }
+            var wantsBody = t.Vehicle != null || WantsTrafficBody(t.Point, p, playerHeading, playerSpeed, false);
+            if (!wantsBody && seconds - t.LastTick < .10f) continue;
+            if (t.Vehicle is { VisualOnly: true } && relative.LengthSquared() > 120 * 120 && seconds - t.LastTick < .031f)
+                continue;
+            var step = Mathf.Clamp(seconds - t.LastTick, dt, .15f);
+            t.LastTick = seconds;
             var remaining = t.Path.Length - t.Travel;
             var stop = TrafficFlow.StopAtSignal(t.Travel, t.Path.Length, t.Road.Signal, seconds);
+            t.StopReason = float.IsFinite(stop) ? "светофор" : null;
             EnsureGuide(t);
             var frame = t.Guide!.Sample(t.Travel + t.GuideOffset);
             if (t.Next == null)
             {
-                if (remaining < 6 && !t.Vehicle.Visible)
-                { t.Vehicle.QueueFree(); traffic.RemoveAt(i); continue; }
+                if (remaining < 4 && t.Vehicle?.Visible != true && t.Road.Next.Length == 0 &&
+                    (stream!.IsReady(CityData.Point(t.Road.Points[^1])) || !stream.InBounds(CityData.Point(t.Road.Points[^1]))))
+                { ReleaseTrafficBody(t); traffic.RemoveAt(i); continue; }
                 stop = Math.Min(stop, Math.Max(t.Travel, t.Path.Length - 3));
+                t.StopReason ??= t.Road.Next.Length == 0 ? "нет продолжения в графе" : "продолжение не загружено";
             }
-            else if (!stream!.IsReady(CityData.Point(t.Next.Points[0])) ||
-                !stream.IsReady(t.Guide.Sample(t.GuideOffset + t.Path.Length + 3).Point))
+            else if (t.Vehicle?.Visible == true && (!stream!.IsReady(CityData.Point(t.Next.Points[0])) ||
+                !stream.IsReady(t.Guide.Sample(t.GuideOffset + t.Path.Length + 3).Point)))
+            {
                 stop = Math.Min(stop, Math.Max(t.Travel, t.Path.Length - 3));
+                t.StopReason ??= "коллизии продолжения";
+            }
             var look = Mathf.Max(12, 1.3f * t.Speed);
             var pathHead = t.Guide.Sample(t.Travel + t.GuideOffset + look).Forward;
             var change = -frame.Forward.SignedAngleTo(t.Guide.Sample(t.Travel + t.GuideOffset + 12).Forward, Vector3.Up);
@@ -186,39 +233,66 @@ public partial class StreetGame
             var curve = Mathf.Abs(frame.Forward.SignedAngleTo(pathHead, Vector3.Up)) / look;
             var desired = Mathf.Min(t.Road.Speed * (.8f + .2f * (float)NativeFleet.Seed(t.Id)),
                 Mathf.Sqrt(3.4f * (1 - car.Wetness * .4f) / Mathf.Max(.001f, curve)));
-            var gap = float.PositiveInfinity;
-            var leadSpeed = float.PositiveInfinity;
-            var conflict = float.PositiveInfinity;
-            bool yielding = false;
-            Sense(playerMotion, true);
-            var near = Neighbors(own.Point).ToArray();
-            foreach (var other in near)
-                if (other.Key != t.Id) Sense(other.Value, false);
-            if (seconds >= t.DecisionAt && !t.Road.Bridge && !t.Road.Tunnel && t.Road.Offsets.Length > 1)
+            var gap = t.Gap;
+            var leadSpeed = t.LeadSpeed;
+            var conflict = t.Conflict;
+            var yielding = t.Yielding;
+            var deciding = seconds >= t.DecisionAt;
+            if (deciding || relative.LengthSquared() < 105 * 105 || remaining < 32 || seconds >= t.SenseAt)
             {
-                t.DecisionAt = seconds + .05f;
-                if (leadSpeed < t.Speed + 3 && gap < 36)
+                t.SenseAt = seconds + .06f;
+                gap = leadSpeed = conflict = float.PositiveInfinity;
+                yielding = false;
+                Sense(playerMotion, true);
+                NearbyTraffic(own.Point);
+                foreach (var other in trafficNeighbors)
+                    if (other != t) Sense(other.Observed, false);
+                t.Gap = gap;
+                t.LeadSpeed = leadSpeed;
+                t.Conflict = conflict;
+                t.Yielding = yielding;
+            }
+            else
+            {
+                t.Gap = gap = Mathf.Max(0, gap - Mathf.Max(0, t.Speed - leadSpeed) * step);
+                t.Conflict = conflict = Mathf.Max(0, conflict - t.Speed * step);
+            }
+            if (deciding)
+            {
+                t.DecisionAt = seconds + .18f;
+                var maneuver = t.Maneuver;
+                var multiLane = !t.Road.Bridge && !t.Road.Tunnel && t.Road.Offsets.Length > 1;
+                if (!multiLane || t.Vehicle?.ReactingToImpact == true)
                 {
-                    for (int lane = 0; lane < t.Road.Offsets.Length; lane++)
+                    if (maneuver.Phase != TrafficManeuverPhase.Following) maneuver.Cancel(seconds);
+                }
+                else if (maneuver.Phase == TrafficManeuverPhase.Following &&
+                    maneuver.CanStart(seconds, desired - leadSpeed, gap < 37 && gap > 7 && desired > 5 &&
+                        float.IsPositiveInfinity(stop)))
+                {
+                    for (var shift = -1; shift <= 1; shift += 2)
                     {
-                        if (lane == (t.AvoidanceLane ?? t.Lane) % t.Road.Offsets.Length) continue;
-                        if (!LaneClear(t.Road.LaneOffset(t.Path, t.Travel, lane))) continue;
-                        t.AvoidanceLane = lane;
+                        var lane = t.Lane + shift;
+                        if (lane < 0 || lane >= t.Road.Offsets.Length ||
+                            !LaneClear(t.Road.LaneOffset(t.Path, t.Travel, lane))) continue;
+                        maneuver.Start(lane, t.DistanceDriven);
                         break;
                     }
                 }
-                else if (t.AvoidanceLane != null && LaneClear(t.Road.LaneOffset(t.Path, t.Travel, t.Lane)))
-                    t.AvoidanceLane = null;
+                else if (maneuver.CanReturn(t.DistanceDriven, true) &&
+                    LaneClear(t.Road.LaneOffset(t.Path, t.Travel, t.Lane)))
+                    maneuver.Return();
             }
             if (t.Next?.Shared == true && traffic.Any(other => other != t && other.Road.Way == t.Next.Way &&
                 other.Forward.Dot(frame.Forward) < 0))
                 stop = Math.Min(stop, Math.Max(t.Travel, t.Path.Length - 5));
-            if (t.Road.To != 0 && t.Road.Next.Length > 2 &&
+            if (t.Road.To != 0 && t.JunctionSize > 2 &&
                 remaining < Mathf.Min(65, Mathf.Max(22, t.Speed * t.Speed / 7 + 12)))
             {
                 var reserved = junctions.TryGetValue(t.Road.To, out var claim) && claim.Until > seconds && claim.Occupant != t.Id;
                 var playerInJunction = CityData.Point(t.Road.Points[^1]).DistanceSquaredTo(p) < 81;
                 if (reserved || playerInJunction) stop = Math.Min(stop, Math.Max(t.Travel, t.Path.Length - 5));
+                if (reserved || playerInJunction) t.StopReason ??= playerInJunction ? "игрок на перекрёстке" : "занят перекрёсток";
                 yielding |= playerInJunction;
                 if (!reserved && !playerInJunction && float.IsPositiveInfinity(stop) && gap > 12 && conflict >= remaining)
                 {
@@ -227,59 +301,76 @@ public partial class StreetGame
             }
             desired = Mathf.Min(desired, Mathf.Sqrt(8 * Mathf.Max(0, Math.Min(stop - t.Travel, conflict) - 1)));
             desired = Mathf.Min(desired, Mathf.Max(0, (gap - 5) / 1.4f));
+            if (desired < .65f)
+                t.StopReason ??= gap < 6 ? "попутная машина" : float.IsFinite(conflict) ? "пересечение траекторий" : null;
             var wasMoving = t.Speed;
-            t.Speed = Mathf.MoveToward(t.Speed, desired, (t.Speed > desired ? 7 : 2.7f * (1 - car.Wetness * .35f)) * dt);
-            if (t.Vehicle.ReactingToImpact)
-                t.Speed = Mathf.Max(0, t.Vehicle.LinearVelocity.Dot(frame.Forward));
-            var advance = t.Speed * dt;
-            if (!stream!.IsReady(t.Guide.Sample(t.Travel + t.GuideOffset + advance + 1.5f).Point))
+            t.Speed = Mathf.MoveToward(t.Speed, desired, (t.Speed > desired ? 7 : 2.7f * (1 - car.Wetness * .35f)) * step);
+            if (t.Vehicle is { ReactingToImpact: true } reacting)
+                t.Speed = Mathf.Max(0, reacting.LinearVelocity.Dot(frame.Forward));
+            var advance = t.Speed * step;
+            if (t.Vehicle is { Visible: true } following &&
+                !stream!.IsReady(t.Guide.Sample(t.Travel + t.GuideOffset + advance + 1.5f).Point))
             {
+                t.StopReason = "коллизии маршрута";
                 t.Speed = 0;
-                t.Vehicle.Follow(t.Point, t.Forward, 0, t.Vehicle.Visible && stream.IsReady(own.Point), p, dt, true, held: true);
+                following.Follow(t.Point, t.Forward, 0, stream.IsReady(own.Point), p, step, true, held: true);
                 continue;
             }
-            t.LaneChange.Advance(Mathf.Min(advance, stop - t.Travel));
+            var travelStep = Mathf.Min(advance, stop - t.Travel);
+            t.LaneChange.Advance(travelStep);
+            t.DistanceDriven += travelStep;
             t.Travel += advance;
             if (t.Travel >= stop) { t.Travel = stop; t.Speed = 0; }
             if (t.Travel >= t.Path.Length && t.Next is { } next)
             {
-                var nextPath = new TravelPath(next.Points);
-                var lane = next.ContinuingLane(t.Road, t.Path, nextPath, t.AvoidanceLane ?? t.Lane);
+                var nextPath = next.TrafficPath;
+                var lane = next.ContinuingLane(t.Road, t.Path, nextPath, t.Maneuver.Lane ?? t.Lane);
+                if (t.Maneuver.Lane is { } passingLane &&
+                    (passingLane >= next.Offsets.Length || next.Bridge || next.Tunnel || next.ContinuesTaper(t.Road)))
+                    t.Maneuver.Cancel(seconds);
                 if (next.ContinuesTaper(t.Road))
                 {
                     t.Lane = lane;
                     t.LaneChange = t.LaneChange.CrossTaper(t.Road, t.Path, next, nextPath,
                         Mathf.Max(0, t.Travel - t.Path.Length), lane, t.Speed);
                 }
+                else t.Lane = Math.Clamp(t.Lane, 0, Math.Max(0, next.Offsets.Length - 1));
                 t.Travel = Mathf.Max(0, t.Travel - t.Path.Length);
                 t.Previous = t.Road;
                 t.Road = next;
                 trafficTurns.Enter(t.Ways, next.Way);
                 t.Path = nextPath;
                 t.Next = null;
-                t.AvoidanceLane = null;
                 t.Guide = null;
                 EnsureGuide(t);
             }
             var station = t.Travel + t.GuideOffset;
             frame = t.Guide!.Sample(station);
-            var laneIndex = t.AvoidanceLane ?? t.Lane;
+            var laneIndex = t.Maneuver.Lane ?? t.Lane;
             var offset = t.Road.Offsets.Length == 0 ? 0 : t.Road.Offsets[laneIndex % t.Road.Offsets.Length];
             t.LaneChange.SetTarget(offset, t.Speed);
             var laneMotion = t.LaneChange.OnRoad(t.Road, t.Path, t.Travel);
+            t.Maneuver.Observe(seconds, t.LaneChange.Sample().Offset, offset, t.DistanceDriven);
             t.Offset = laneMotion.Offset;
             var forward = laneMotion.Forward(frame.Forward);
             var point = frame.Point + frame.Forward.Cross(Vector3.Up) * laneMotion.Offset;
             t.Point = point;
             t.Forward = forward;
-            var distance = t.Vehicle.Visible ? distanceToPlayer : point.DistanceTo(p);
-            var ahead = t.Vehicle.Visible ? inFront : (point - p).Dot(playerHeading) >= distance * .3f;
-            var visible = distance <= (ahead ? quality == 3 ? 280 : 420 : t.Vehicle.Visible ? 245 : 220);
+            if (!WantsTrafficBody(point, p, playerHeading, playerSpeed, t.Vehicle != null) &&
+                t.Vehicle?.ReactingToImpact != true)
+            {
+                ReleaseTrafficBody(t);
+                continue;
+            }
+            if (t.Vehicle == null && !ActivateTrafficBody(t)) continue;
+            if (!t.Vehicle!.Visible && !MayShowTrafficBody(t, p)) continue;
             var roadCurvature = t.Guide.Sample(station - 2).Forward.SignedAngleTo(
                 t.Guide.Sample(station + 2).Forward, Vector3.Up) * .25f;
-            t.Vehicle.Follow(point, forward, t.Speed, visible && stream!.IsReady(frame.Point), p, dt,
+            t.Vehicle!.Follow(point, forward, t.Speed, stream!.IsReady(frame.Point), p, step,
                 t.Speed < wasMoving - .015f || desired < .2f, turnDirection, seconds, yielding: yielding,
-                steer: laneMotion.Steering(t.Vehicle.Spec.Wheelbase, roadCurvature));
+                steer: laneMotion.Steering(t.Appearance.Spec.Wheelbase, roadCurvature),
+                collidable: relative.LengthSquared() < 74 * 74 || race != null || t.Vehicle.ReactingToImpact);
+            if (!t.Vehicle.Visible) ReleaseTrafficBody(t);
 
             void Sense(TrafficMotion other, bool player)
             {
@@ -306,84 +397,160 @@ public partial class StreetGame
             bool LaneClear(float lane)
             {
                 var shift = lane - t.Offset;
-                if (TrafficFlow.OccupiesLane(own, own.Forward, p, shift)) return false;
-                return !near.Any(other => other.Key != t.Id &&
-                    TrafficFlow.OccupiesLane(own, own.Forward, other.Value.Point, shift));
+                if (TrafficFlow.OccupiesLane(own, own.Forward, p, shift, playerSpeed,
+                    playerHeading.Dot(own.Forward))) return false;
+                foreach (var other in trafficNeighbors)
+                    if (other != t && TrafficFlow.OccupiesLane(own, own.Forward, other.Observed.Point, shift,
+                        other.Observed.Speed, other.Observed.Forward.Dot(own.Forward))) return false;
+                return true;
             }
         }
 
-        IEnumerable<KeyValuePair<int, TrafficMotion>> Neighbors(Vector3 point)
+        void NearbyTraffic(Vector3 point)
         {
+            trafficNeighbors.Clear();
             var cell = TrafficCell(point);
             for (int x = -1; x <= 1; x++)
             for (int z = -1; z <= 1; z++)
-                if (bins.TryGetValue(cell + new Vector2I(x, z), out var near))
-                    foreach (var item in near) yield return item;
+                if (trafficBins.TryGetValue(cell + new Vector2I(x, z), out var near))
+                    trafficNeighbors.AddRange(near);
         }
     }
 
     private static Vector2I TrafficCell(Vector3 point) =>
         new(Mathf.FloorToInt(point.X / 66), Mathf.FloorToInt(point.Z / 66));
 
-    private void SpawnTraffic(Vector3 player, int capacity)
+    private void SpawnTraffic(Vector3 player, int capacity, bool initial = false)
     {
-        var heading = -car!.Basis.Z;
-        var radius = quality == 3 ? 280 : 420;
-        var frontier = quality == 3 ? 180f : 280f;
-        var roads = city!.Near(player, 2).Where(r => r.Next.Length > 0 &&
-            CityData.Point(r.Points[0]).DistanceSquaredTo(player) < radius * radius).ToArray();
+        var heading = (-car!.Basis.Z with { Y = 0 }).Normalized();
+        var playerSpeed = (car.LinearVelocity with { Y = 0 }).Length();
+        var right = heading.Cross(Vector3.Up);
+        var drawRange = quality == 3 ? 280 : 420;
+        var radius = initial ? 300 : drawRange + 95;
+        var roads = city!.Near(player, 3).Where(r => r.Offsets.Length > 0)
+            .Select(r => (Road: r, Meters: RoadLength(r, player, radius)))
+            .Where(item => item.Meters >= 6 && (item.Road.Next.Length > 0 || city.TrafficContinuations(item.Road).Any())).ToArray();
         if (roads.Length == 0) return;
-        foreach (var driver in traffic.Where(t => t.Vehicle.Visible))
+        var laneGroups = new Dictionary<(string Name, long Way, bool Reverse), float>();
+        var roadGroups = new Dictionary<(string Name, long Way, bool Reverse), int>();
+        var laneCounts = new Dictionary<((string Name, long Way, bool Reverse) Group, int Lane), int>();
+        var choices = new List<(RoadInfo Road, float Weight, int Flow)>();
+        foreach (var item in roads)
         {
-            var relative = driver.Vehicle.Position - player;
-            var forward = relative.Dot(heading);
-            var lateral = Mathf.Abs(relative.Dot(heading.Cross(Vector3.Up)));
-            if (Mathf.Abs(relative.Y) < 6 && forward > 0 && lateral < forward * 1.25f + 25)
-                frontier = Mathf.Max(frontier, forward + 25);
+            var group = Group(item.Road);
+            var center = CityData.Point(item.Road.Points[item.Road.Points.Length / 2]);
+            var direction = (CityData.Point(item.Road.Points[^1]) - CityData.Point(item.Road.Points[0])).Normalized();
+            var flow = Flow(item.Road, center, direction);
+            var weight = TrafficFlow.LaneMeters(item.Meters, item.Road.Offsets.Length, item.Road.Shared);
+            laneGroups[group] = laneGroups.GetValueOrDefault(group) + weight;
+            choices.Add((item.Road, weight, flow));
         }
-        var weights = roads.Select(r => RoadLength(r, player, radius)).ToArray();
-        capacity = Math.Min(capacity, TrafficFlow.Budget(weights.Sum(), density, quality == 3));
-        var main = roads.Select((r, i) => (Road: r, Weight: weights[i])).Where(x => x.Weight >= 8 &&
-            (road?.Way != 0 && x.Road.Way == road?.Way ||
-                road?.Name is { Length: > 0 } name && name != "Безымянная улица" && x.Road.Name == name)).ToArray();
-        var mainIds = main.Select(x => x.Road.Id).ToHashSet();
-        var side = roads.Select((r, i) => (Road: r, Weight: weights[i])).Where(x => x.Weight >= 8 &&
-            !mainIds.Contains(x.Road.Id)).ToArray();
-        var onMain = traffic.Count(t => mainIds.Contains(t.Road.Id));
-        var mainLimit = quality == 3 ? 18 : density == 2 ? 48 : density == 1 ? 32 : 16;
-        var missing = Math.Min(24, capacity - traffic.Count);
+        var sectors = choices.GroupBy(x => x.Flow).ToDictionary(group => group.Key, group =>
+            (Choices: group.ToArray(), Weight: group.Sum(item => item.Weight)));
+        capacity = Math.Min(capacity, TrafficFlow.Budget(choices.Sum(x => x.Weight), density, quality == 3));
+        var counts = new int[3];
+        var imminent = 0;
+        foreach (var driver in traffic)
+        {
+            var flow = Flow(driver.Road, driver.Point, driver.Forward);
+            counts[flow]++;
+            var ahead = (driver.Point - player).Dot(heading);
+            if (flow == 1 && ahead > 0 && ahead <= TrafficFlow.MeetingDistance(playerSpeed, driver.Speed) + 35) imminent++;
+            var group = Group(driver.Road);
+            roadGroups[group] = roadGroups.GetValueOrDefault(group) + 1;
+            var laneKey = (group, driver.Maneuver.Lane ?? driver.Lane);
+            laneCounts[laneKey] = laneCounts.GetValueOrDefault(laneKey) + 1;
+        }
+        var missing = Math.Min(initial ? 16 : 24, capacity - traffic.Count);
         int spawned = 0;
-        for (int j = 0; j < 96 && spawned < missing; j++)
+        for (var j = 0; j < 144 && spawned < missing; j++)
         {
             var id = ++trafficSequence;
-            var fraction = NativeFleet.Seed(id * 799);
-            var choices = main.Length > 0 && onMain < mainLimit && (side.Length == 0 || fraction < .7) ? main : side;
-            if (choices.Length == 0) break;
-            var ticket = fraction * choices.Sum(x => x.Weight);
-            var entry = choices.FirstOrDefault(x => (ticket -= x.Weight) < 0).Road ?? choices[^1].Road;
-            var path = new TravelPath(entry.Points);
-            if (path.Length < 8) continue;
-            var station = path.Length * (.1f + .8f * (float)NativeFleet.Seed(id * 113));
+            var flow = counts[1] <= counts[0] || imminent < (density == 2 ? 4 : 2) && counts[1] < counts[0] + 8 ? 1 : 0;
+            if (j % 5 == 3) flow = 1 - flow;
+            if (j % 5 == 4 && !initial) flow = 2;
+            if (!sectors.TryGetValue(flow, out var sector))
+            {
+                if (!sectors.TryGetValue(1 - flow, out sector) && !sectors.TryGetValue(2, out sector)) continue;
+                flow = sector.Choices[0].Flow;
+            }
+            if (flow == 2 && counts[2] >= capacity * .34f && sectors.Count > 1) continue;
+            var ticket = NativeFleet.Seed(id * 799 + 9) * sector.Weight;
+            var entry = sector.Choices.FirstOrDefault(x => (ticket -= x.Weight) < 0).Road ?? sector.Choices[^1].Road;
+            var key = Group(entry);
+            var lanes = entry.Offsets.Length;
+            var gap = TrafficFlow.SpawnGap(density, lanes);
+            var groupLimit = Math.Max(1, Mathf.CeilToInt(laneGroups[key] / gap));
+            if (roadGroups.GetValueOrDefault(key) >= groupLimit) continue;
+            var path = entry.TrafficPath;
+            var station = path.Length * (.12f + .76f * (float)NativeFleet.Seed(id * 113 + 17));
             var sample = path.Sample(station);
-            var lane = id % Math.Max(1, entry.Offsets.Length);
+            var firstLane = (int)(NativeFleet.Seed(id * 997 + 49) * lanes);
+            var lane = firstLane;
+            var least = laneCounts.GetValueOrDefault((key, lane));
+            for (var shift = 1; shift < lanes; shift++)
+            {
+                var other = (firstLane + shift) % lanes;
+                var count = laneCounts.GetValueOrDefault((key, other));
+                if (count >= least) continue;
+                lane = other;
+                least = count;
+            }
             var offset = entry.LaneOffset(path, station, lane);
             var point = sample.Point + sample.Forward.Cross(Vector3.Up) * offset;
             var delta = point - player;
-            if (delta.LengthSquared() < 38 * 38 || Mathf.Abs(delta.Y) > 8 ||
-                !TrafficFlow.EnterOutsideView(point, player, heading, frontier) ||
-                !stream!.IsReady(point) || traffic.Any(t => t.Point.DistanceSquaredTo(point) < 95)) continue;
-            var vehicle = NativeFleet.Instance.Create(id, city.Center.Lat > 58);
-            AddChild(vehicle);
+            var distance = delta.Length();
+            var ahead = delta.Dot(heading);
+            if (distance < 38 || distance > radius || Mathf.Abs(delta.Y) > 8 || !stream!.InBounds(point)) continue;
+            if (lanes > 1 && !TrafficFlow.InFlowWindow(point.Dot(sample.Forward), lane, density)) continue;
+            if (initial)
+            {
+                if (ahead < 35 || Mathf.Abs(delta.Dot(right)) > 43 || !stream.IsReady(point)) continue;
+            }
+            else
+            {
+                var cameraRay = point - trafficCameraPosition;
+                if (distance < drawRange && cameraRay.Dot(previousTrafficCamera) > cameraRay.Length() * .57f) continue;
+                if (flow == 1 && ahead > 0 &&
+                    ahead < Mathf.Min(drawRange, TrafficFlow.MeetingDistance(playerSpeed, entry.Speed * .9f) + 25)) continue;
+            }
+            if (traffic.Any(t => Mathf.Abs(point.Y - t.Point.Y) < 2.4f &&
+                Mathf.Abs((t.Point - point).Dot(sample.Forward)) < gap &&
+                Mathf.Abs((t.Point - point).Dot(sample.Forward.Cross(Vector3.Up))) < 2.1f)) continue;
+            var appearance = NativeFleet.Instance.Pick(id, city.Center.Lat > 58);
+            if (!ClearTrafficPosition(new TrafficFootprint(point, sample.Forward, appearance.Spec.Length, appearance.Spec.Width))) continue;
             var speed = entry.Speed * .7f;
-            vehicle.Follow(point, sample.Forward, speed, true, player, 0);
-            var driver = new Driver { Id = id, Road = entry, Path = path, Vehicle = vehicle,
+            var driver = new Driver { Id = id, Road = entry, Path = path, Appearance = appearance,
                 Travel = station, Lane = lane, Offset = offset, LaneChange = new TrafficLaneChange(entry.Offsets.ElementAtOrDefault(lane)),
-                Speed = speed, Point = point, Forward = sample.Forward };
+                Speed = speed, Point = point, Forward = sample.Forward, LastTick = seconds - (initial ? 0 : (id % 6) / 60f) };
             trafficTurns.Enter(driver.Ways, entry.Way);
             traffic.Add(driver);
-            if (mainIds.Contains(entry.Id)) onMain++;
+            if (initial && ActivateTrafficBody(driver) && MayShowTrafficBody(driver, player))
+                driver.Vehicle!.Follow(point, sample.Forward, speed, true, player, 0);
+            else if (!initial && WantsTrafficBody(point, player, heading, playerSpeed, false))
+                ActivateTrafficBody(driver);
+            counts[flow]++;
+            roadGroups[key] = roadGroups.GetValueOrDefault(key) + 1;
+            laneCounts[(key, lane)] = least + 1;
             spawned++;
         }
+
+        int Flow(RoadInfo candidate, Vector3 point, Vector3 direction)
+        {
+            var relative = point - player;
+            var along = relative.Dot(heading);
+            var across = Mathf.Abs(relative.Dot(right));
+            var alignment = direction.Dot(heading);
+            var same = road != null && (road.Way == candidate.Way ||
+                road.Name != "Безымянная улица" && road.Name == candidate.Name);
+            var parallel = road?.Category == "motorway" && candidate.Category == "motorway" && across < 75;
+            if (along < -35 || Mathf.Abs(alignment) < .48f || !same && !parallel && across > 35 + Mathf.Max(0, along) * .075f)
+                return 2;
+            return alignment < 0 ? 1 : 0;
+        }
+
+        static (string Name, long Way, bool Reverse) Group(RoadInfo road) =>
+            road.Shared || road.Name == "Безымянная улица" ? ("", road.Way, !road.Shared && road.Reverse) : (road.Name, 0, road.Reverse);
     }
 
     private static float RoadLength(RoadInfo road, Vector3 player, float radius)
@@ -408,21 +575,38 @@ public partial class StreetGame
     private RoadInfo? SelectContinuation(Driver driver)
     {
         var current = city!.GeneratedRoad(driver.Road.Id) ?? driver.Road;
-        var options = current.Next.Select(city.GeneratedRoad)
-            .OfType<RoadInfo>().Where(r => r.To != driver.Road.From && trafficTurns.Allows(driver.Ways, driver.Road.Way, r.Way)).ToArray();
+        var options = city.TrafficContinuations(current)
+            .Where(r => trafficTurns.Allows(driver.Ways, current.Way, r.Way)).ToArray();
+        driver.JunctionSize = options.Length;
+        if (driver.Next is { } cached && city.TrafficConnects(current, cached) &&
+            trafficTurns.Allows(driver.Ways, current.Way, cached.Way))
+            return city.GeneratedRoad(cached.Id) ?? cached;
+        if (current.Category == "motorway" && options.Any(option => option.Category == "motorway"))
+            options = options.Where(option => option.Category == "motorway").ToArray();
+        Array.Sort(options, (a, b) => StringComparer.Ordinal.Compare(a.Id, b.Id));
         return options.Length == 0 ? null : options[(int)(NativeFleet.Seed(driver.Id * 91 + driver.Road.Id.Length) * options.Length)];
     }
 
     private void EnsureGuide(Driver driver)
     {
-        if (driver.Guide != null && (driver.Next != null || driver.GuideNetworkVersion == city!.NetworkVersion)) return;
-        driver.Next = SelectContinuation(driver);
+        if (driver.Guide != null && driver.GuideNetworkVersion == city!.NetworkVersion) return;
+        var next = SelectContinuation(driver);
         driver.GuideNetworkVersion = city!.NetworkVersion;
+        if (driver.Guide != null && driver.Next?.Id == next?.Id) return;
+        driver.Next = next;
+        driver.GuideOffset = driver.Previous?.TrafficPath.Length ?? 0;
+        var key = (driver.Previous, driver.Road, driver.Next);
+        if (trafficGuides.TryGetValue(key, out var cached))
+        {
+            driver.Guide = cached;
+            return;
+        }
         var points = driver.Previous?.Points.Select(CityData.Point).ToList() ?? [];
-        driver.GuideOffset = driver.Previous == null ? 0 : new TravelPath(driver.Previous.Points).Length;
         points.AddRange(driver.Road.Points.Skip(points.Count == 0 ? 0 : 1).Select(CityData.Point));
         if (driver.Next != null) points.AddRange(driver.Next.Points.Skip(1).Select(CityData.Point));
         driver.Guide = new StationPath(points, Mathf.Min(10, driver.Road.Width * .75f));
+        if (trafficGuides.Count >= 512) trafficGuides.Clear();
+        trafficGuides.Add(key, driver.Guide);
     }
 
     private void UpdateSignals()
@@ -565,7 +749,10 @@ public partial class StreetGame
         driveAudio.BeginFrame(car, held);
         if (!held)
         {
-            foreach (var driver in traffic) driveAudio.AddVehicle(driver.Vehicle, driver.Speed, rival: false);
+            var observer = car.Position;
+            foreach (var driver in traffic)
+                if (driver.Vehicle is { } vehicle && driver.Observed.Point.DistanceSquaredTo(observer) < 70 * 70)
+                    driveAudio.AddVehicle(vehicle, driver.Speed, rival: false, identity: -driver.Id);
             foreach (var racer in racers) driveAudio.AddRival(racer.Vehicle);
             if (trains?.AudibleTrain is { } train) driveAudio.AddTrain(train);
         }

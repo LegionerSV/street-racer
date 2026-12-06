@@ -61,6 +61,7 @@ public partial class PlayerCar : RigidBody3D
     internal bool OffRoad { get; private set; }
     internal float Grip => (1 - .4f * Wetness) * (StreetMode && OffRoad ? .58f : 1);
     internal bool BodyContact { get; private set; }
+    internal (Vector3 Point, Vector3 SurfaceNormal, Vector3 Tangent)? GuardrailScrape { get; private set; }
     internal float Impact { get; private set; }
     internal float AudioThrottle { get; private set; }
     internal float RearBrakeForce { get; private set; }
@@ -83,6 +84,7 @@ public partial class PlayerCar : RigidBody3D
         CollisionLayer = ComputerControls.HasValue ? 4u : 2u;
         CollisionMask = ComputerControls.HasValue ? 7u : StreetMode ? 5u : 1u;
         MaxContactsReported = 12;
+        ContactMonitor = StreetMode && !ComputerControls.HasValue;
         PhysicsMaterialOverride = new PhysicsMaterial { Friction = .22f, Bounce = .02f };
         using var chassis = new BoxShape3D { Size = new Vector3(1.76f, .60f, 4.22f) };
         AddChild(new CollisionShape3D { Shape = chassis });
@@ -507,11 +509,23 @@ public partial class PlayerCar : RigidBody3D
         if (!StreetMode) return;
         var speed = new Vector2(beforeStep.X, beforeStep.Z).Length();
         BodyContact = state.GetContactCount() > 0;
+        GuardrailScrape = null;
         for (int i = 0; i < state.GetContactCount(); i++)
         {
             var impulse = state.GetContactImpulse(i).Length();
             if (impulse >= 240) Impact = Mathf.Max(Impact, Mathf.Clamp(impulse / 6500, 0, 1));
             if (state.GetContactColliderObject(i) is not CityObstacle obstacle) continue;
+            if (obstacle.Prop.Fence == "bridge" && speed > 4.5f)
+            {
+                var axis = obstacle.GlobalBasis.Z;
+                var travel = beforeStep.Dot(axis);
+                if (Mathf.Abs(travel) > speed * .70f)
+                {
+                    var side = obstacle.GlobalBasis.X;
+                    if ((state.Transform.Origin - obstacle.GlobalPosition).Dot(side) < 0) side = -side;
+                    GuardrailScrape = (state.GetContactLocalPosition(i), side, axis * Mathf.Sign(travel));
+                }
+            }
             if (!CityObstacle.ShouldBreak(obstacle.Prop.Kind, obstacle.Prop.Fence, impulse, speed)) continue;
             var direction = beforeStep;
             Callable.From(() =>

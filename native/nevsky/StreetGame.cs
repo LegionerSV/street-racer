@@ -63,6 +63,7 @@ public partial class StreetGame : Node3D
             map.City = city;
             selectedPoint = null;
             LoadProfile();
+            if (BeginTrafficDriveCheck()) return;
             if (OS.GetCmdlineUserArgs().Contains("--sound-drive"))
             {
                 var start = city.ToLocal(59.93898065, 30.311587);
@@ -84,6 +85,11 @@ public partial class StreetGame : Node3D
         }
         catch (Exception ex)
         {
+            if (OS.GetCmdlineUserArgs().Contains("--port-check=traffic-drive"))
+            {
+                GD.PushError(ex.Message);
+                GetTree().Quit(1);
+            }
             city?.TileCache?.Dispose();
             city = null;
             ShowError(ex.Message);
@@ -165,10 +171,13 @@ public partial class StreetGame : Node3D
         car.AddChild(body);
         AddChild(car);
         ResetCar(lastPose!);
+        city!.TryRoadPose(car.Position, car.Rotation.Y, out _, out road);
         stage = Stage.Driving;
-        ShowDriving();
         SaveProfile();
         StartCitySystems();
+        SpawnTraffic(car.Position, TrafficFlow.Budget(1000000, density, quality == 3), initial: true);
+        nextSpawn = .45f;
+        ShowDriving();
     }
 
     private void ClearDistrict()
@@ -204,9 +213,11 @@ public partial class StreetGame : Node3D
 
     public override void _Process(double delta)
     {
+        trafficDriveCheck?.Frame();
         stream?.Frame(stage == Stage.Driving);
         if (stage == Stage.Driving)
         {
+            foreach (var driver in traffic) driver.Vehicle?.FlushVisuals((float)delta);
             driveAudio?.Pump();
             var camera = View.GetNode<Camera3D>("Chase");
             weatherEffects?.Follow(camera, stream);
@@ -285,6 +296,7 @@ public partial class StreetGame : Node3D
         roadWait.Visible = wait;
         if (wait)
         {
+            trafficDriveCheck?.Tick(this, dt);
             UpdateDrivingAudio(dt, held: true);
             stream.Held();
             return;
@@ -303,6 +315,7 @@ public partial class StreetGame : Node3D
                 lastPose = pose;
         }
         TickCity(dt);
+        trafficDriveCheck?.Tick(this, dt);
         if (stage == Stage.Driving) UpdateDrivingAudio(dt, car.Freeze);
         View.FollowPlayer(car, dt, false);
         UpdateDrivingHud();

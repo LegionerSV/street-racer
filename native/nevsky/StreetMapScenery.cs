@@ -180,7 +180,7 @@ internal sealed partial class StreetMapBuilder
             var width = wide > 0 ? wide : .60f;
             foreach (var (p, q) in roadside.FreeSpans(a, b, skip, bridge: fence == "bridge", crossings: crossings,
                 margin: fence == "embankment" ? .62f : Math.Max(.22f, wide / 2 + .12f), embankment: fence == "embankment",
-                wallTop: fence == "wall" ? (a.Y + tall, b.Y + tall) : null))
+                wallTop: fence == "wall" ? (a.Y + tall, b.Y + tall) : null, keepShoulderFence: explicitSource))
             foreach (var (start, end) in trimToFences ? establishedFences.FreeSpans(p, q, explicitSource ? -1 : skip, margin: width / 2) : [(p, q)])
             {
                 var piece = part++;

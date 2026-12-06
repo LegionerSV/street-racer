@@ -425,7 +425,8 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
                         return new Vector2((1 + fraction * lanes.Total) * (localAsphalt ? -1 : 1), fraction);
                     });
                     var road = new StreamRoadside.Road(q, p, localWidth / 2, way.Id, bridge, tunnel || openCut,
-                        walkLeft, walkRight, openCut, l, r, from);
+                        walkLeft, walkRight, openCut, l, r, from,
+                        LaneHalfWidth: (LaneWidth(plan, from) + LaneWidth(plan, to)) / 4);
                     roadside.Add(road);
                     if (bridge) bridgeSections.Add((road, i, k));
                     if (!bridge && !tunnel && !openCut) grade.Add(q, p, localWidth / 2);
@@ -443,6 +444,12 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
         }
 
         float RoadWidth(RoadPlan plan, float station)
+        {
+            var (taper, blend) = tapers.At(plan, station);
+            return taper == null ? plan.Lanes.PavedWidth : Mathf.Lerp(plan.Lanes.PavedWidth, taper.Lanes.PavedWidth, blend);
+        }
+
+        float LaneWidth(RoadPlan plan, float station)
         {
             var (taper, blend) = tapers.At(plan, station);
             return taper == null ? plan.Lanes.Width : Mathf.Lerp(plan.Lanes.Width, taper.Lanes.Width, blend);
@@ -1330,10 +1337,11 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
             var before = s.Index == 0 ? tapers.AtEnd(plan, false)?.Other ?? 0 : 0;
             var after = s.Index + 1 == plan.Points.Length - 1 ? tapers.AtEnd(plan, true)?.Other ?? 0 : 0;
             edges.Add(new RoadInfo($"{way.Id}/{from}/{to}/{s.Index}", name.Length == 0 ? "Безымянная улица" : name,
-                plan.Lanes.Width, plan.Lanes.Total, plan.Lanes.Estimated, offsets, speed, plan.Bridge, plan.Tunnel,
+                plan.Lanes.PavedWidth, plan.Lanes.Total, plan.Lanes.Estimated, offsets, speed, plan.Bridge, plan.Tunnel,
                 (back ? s.Profile.Reverse() : s.Profile).Select(ArrayPoint).ToArray(), signal, [], from, to, way.Id, way.Tag("highway"),
                 plan.Lanes.Shared)
             {
+                Reverse = back,
                 TaperFrom = back ? after : before,
                 TaperTo = back ? before : after,
                 LaneVariation = tapers.Covers(plan, s.Index + 1) ? LaneVariation(s, offsets, back) : null

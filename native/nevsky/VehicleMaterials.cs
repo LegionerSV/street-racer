@@ -23,6 +23,18 @@ internal static class VehicleMaterials
         }
     }
 
+    internal static void Repaint(Node3D model, Color color, bool aged)
+    {
+        var paint = Paint(color, aged);
+        foreach (var node in model.FindChildren("*", "MeshInstance3D", true, false))
+        {
+            if (node is not MeshInstance3D { Mesh: { } geometry } mesh) continue;
+            for (var surface = 0; surface < geometry.GetSurfaceCount(); surface++)
+                if (mesh.GetActiveMaterial(surface)?.ResourceName == "vehicle-paint")
+                    mesh.SetSurfaceOverrideMaterial(surface, paint);
+        }
+    }
+
     private static StandardMaterial3D Paint(Color color, bool aged)
     {
         if (Paints.TryGetValue((color, aged), out var paint)) return paint;

@@ -11,6 +11,7 @@ internal sealed class StreamReport : IDisposable
     private int sinceSave;
     private int heldFrames;
     private long previousFrame;
+    private double frameMilliseconds;
 
     internal StreamReport(int tiles)
     {
@@ -28,6 +29,7 @@ internal sealed class StreamReport : IDisposable
         previousFrame = now;
         if (previous == 0) return;
         var ms = Stopwatch.GetElapsedTime(previous, now).TotalMilliseconds;
+        frameMilliseconds += ms;
         frameHistogram[Math.Clamp((int)Math.Ceiling(ms), 0, frameHistogram.Length - 1)]++;
         frames++;
         if (++sinceSave >= 300)
@@ -50,7 +52,8 @@ internal sealed class StreamReport : IDisposable
     private void Snapshot()
     {
         if (frames == 0) return;
-        Record("frames", new { frames, p95Ms = Percentile(.95), p99Ms = Percentile(.99),
+        Record("frames", new { frames, meanMs = frameMilliseconds / frames, p50Ms = Percentile(.5),
+            p95Ms = Percentile(.95), p99Ms = Percentile(.99),
             over50ms = Over(50), physicsWaitTicks = heldFrames, managedBytes = GC.GetTotalMemory(false) });
     }
 

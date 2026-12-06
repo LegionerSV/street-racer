@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Godot;
 
@@ -12,9 +13,12 @@ internal sealed record RoadInfo(string Id, string Name, float Width, int Lanes, 
     float Speed, bool Bridge, bool Tunnel, float[][] Points, int Signal, string[] Next,
     long From = 0, long To = 0, long Way = 0, string? Category = null, bool Shared = false)
 {
+    private static readonly ConditionalWeakTable<RoadInfo, TravelPath> TrafficPaths = new();
     internal long TaperFrom { get; init; }
     internal long TaperTo { get; init; }
+    internal bool Reverse { get; init; }
     internal float[][]? LaneVariation { get; init; }
+    internal TravelPath TrafficPath => TrafficPaths.GetValue(this, static road => new TravelPath(road.Points));
 
     internal float NominalLaneOffset(int lane) => Offsets.Length > 0 ? Offsets[lane % Offsets.Length] : 0;
 

@@ -14,6 +14,12 @@ internal sealed partial class StreetWeatherEffects : Node3D
         internal Color Color;
     }
 
+    private struct GuardrailSpark
+    {
+        internal Vector3 Point, Velocity;
+        internal float Lifetime;
+    }
+
     private readonly Drop[] drops = new Drop[160];
     private readonly float[] sprayIntervals = new float[4];
     private readonly Random random = new(20139);
@@ -27,6 +33,12 @@ internal sealed partial class StreetWeatherEffects : Node3D
     private MultiMesh? spray, smoke;
     private SkidMarks? skidMarks;
     private int next;
+    private readonly GuardrailSpark[] guardrailSparks = new GuardrailSpark[24];
+    private MultiMesh? sparkMesh;
+    private int nextSpark;
+    private float sparkDelay;
+    internal int GuardrailBursts { get; private set; }
+    internal Vector3 GuardrailSparkOrigin { get; private set; }
     internal float SkidMarkLift { get; init; } = .012f;
 
     internal void Follow(Camera3D camera, CityStream? stream = null)
@@ -99,6 +111,7 @@ internal sealed partial class StreetWeatherEffects : Node3D
 
     internal void Spray(float dt, PlayerCar car, int quality)
     {
+        Spark(dt, car);
         if (car.Freeze)
         {
             skidMarks?.BreakStrokes();
@@ -153,6 +166,92 @@ internal sealed partial class StreetWeatherEffects : Node3D
                 });
             }
         }
+    }
+
+    private void Spark(float dt, PlayerCar car)
+    {
+        sparkDelay = Mathf.Max(0, sparkDelay - dt);
+        if (sparkDelay > 0 || car.Freeze) return;
+        sparkDelay = .075f;
+        if ((car.GuardrailScrape ?? ProbeGuardrail(car)) is not { } scrape) return;
+        if (sparkMesh == null)
+        {
+            var material = new StandardMaterial3D
+            {
+                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                AlbedoColor = new Color(1f, .52f, .09f),
+                EmissionEnabled = true, Emission = new Color(1f, .39f, .04f), EmissionEnergyMultiplier = 2.5f
+            };
+            sparkMesh = new MultiMesh
+            {
+                TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
+                Mesh = new BoxMesh { Size = new Vector3(.026f, .026f, .16f), Material = material },
+                InstanceCount = guardrailSparks.Length, VisibleInstanceCount = 0
+            };
+            AddChild(new MultiMeshInstance3D
+            {
+                Name = "GuardrailSparks", Multimesh = sparkMesh, CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
+            });
+        }
+        GuardrailSparkOrigin = scrape.Point + scrape.SurfaceNormal * .055f;
+        for (var i = 0; i < 8; i++)
+        {
+            guardrailSparks[nextSpark] = new GuardrailSpark
+            {
+                Point = GuardrailSparkOrigin,
+                Velocity = -scrape.Tangent * (2.1f + i * .78f) + scrape.SurfaceNormal * (i % 3 * .55f + .72f) +
+                    Vector3.Up * (.8f + i % 4 * .54f),
+                Lifetime = .13f + i % 4 * .032f
+            };
+            nextSpark = (nextSpark + 1) % guardrailSparks.Length;
+        }
+        GuardrailBursts++;
+    }
+
+    private void AdvanceSparks(float dt)
+    {
+        if (sparkMesh == null) return;
+        var visible = 0;
+        foreach (ref var spark in guardrailSparks.AsSpan())
+        {
+            if (spark.Lifetime <= 0) continue;
+            spark.Lifetime -= dt;
+            if (spark.Lifetime <= 0) continue;
+            spark.Point += spark.Velocity * dt;
+            spark.Velocity += Vector3.Down * (13 * dt);
+            var basis = Basis.LookingAt(spark.Velocity.Normalized());
+            var scale = Mathf.Min(1, spark.Lifetime * 18);
+            sparkMesh.SetInstanceTransform(visible++, new Transform3D(basis.Scaled(Vector3.One * scale), spark.Point));
+        }
+        sparkMesh.VisibleInstanceCount = visible;
+    }
+
+    private static (Vector3 Point, Vector3 SurfaceNormal, Vector3 Tangent)? ProbeGuardrail(PlayerCar car)
+    {
+        var velocity = car.LinearVelocity with { Y = 0 };
+        var speed = velocity.Length();
+        if (speed <= 4.5f) return null;
+        var pose = car.GlobalTransform;
+        var space = car.GetWorld3D().DirectSpaceState;
+        using var query = new PhysicsRayQueryParameters3D { CollisionMask = 1, HitFromInside = true };
+        for (var fore = -1; fore <= 1; fore++)
+        {
+            var origin = pose.Origin + pose.Basis.Z * (fore * 1.7f) - pose.Basis.Y * .14f;
+            query.From = origin;
+            for (var side = -1; side <= 1; side += 2)
+            {
+                query.To = origin + pose.Basis.X * (side * .90f);
+                var hit = space.IntersectRay(query);
+                if (hit.Count == 0 || hit["collider"].AsGodotObject() is not CityObstacle { Prop.Fence: "bridge" } rail) continue;
+                var tangent = rail.GlobalBasis.Z;
+                var pace = velocity.Dot(tangent);
+                if (Mathf.Abs(pace) <= speed * .70f) continue;
+                var normal = rail.GlobalBasis.X;
+                if ((pose.Origin - rail.GlobalPosition).Dot(normal) < 0) normal = -normal;
+                return ((Vector3)hit["position"], normal, tangent * Mathf.Sign(pace));
+            }
+        }
+        return null;
     }
 
     private void EmitTyreSlip(TyreSlip slip, PlayerCar car, Vector3 outward, Vector3 velocity, float interval, int quality)
@@ -248,6 +347,7 @@ internal sealed partial class StreetWeatherEffects : Node3D
 
     public override void _Process(double delta)
     {
+        AdvanceSparks((float)delta);
         if (rainTail > 0)
         {
             rainTail = Math.Max(0, rainTail - delta);

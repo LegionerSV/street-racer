@@ -42,7 +42,7 @@ internal sealed class StreetDriveAudio : IDisposable
         count = 0;
     }
 
-    internal void AddVehicle(TrafficVehicle vehicle, float routeSpeed, bool rival)
+    internal void AddVehicle(TrafficVehicle vehicle, float routeSpeed, bool rival, long? identity = null)
     {
         if (!vehicle.Visible || vehicle.CollisionLayer == 0) return;
         var motion = vehicle.ReactingToImpact ? vehicle.LinearVelocity : -vehicle.GlobalBasis.Z * routeSpeed;
@@ -52,7 +52,7 @@ internal sealed class StreetDriveAudio : IDisposable
             "van" => TrafficSound.Van,
             _ => TrafficSound.Car
         };
-        Consider(vehicle, motion, kind);
+        Consider(vehicle, motion, kind, identity);
     }
 
     internal void AddRival(PlayerCar vehicle)
@@ -62,7 +62,7 @@ internal sealed class StreetDriveAudio : IDisposable
 
     internal void AddTrain(Node3D locomotive) => Consider(locomotive, -locomotive.GlobalBasis.Z * 14, TrafficSound.Rail);
 
-    private void Consider(Node3D source, Vector3 motion, TrafficSound kind)
+    private void Consider(Node3D source, Vector3 motion, TrafficSound kind, long? identity = null)
     {
         var difference = source.GlobalPosition - origin;
         var radius = kind == TrafficSound.Rival ? 88 : kind == TrafficSound.Rail ? 135 : 66;
@@ -78,7 +78,7 @@ internal sealed class StreetDriveAudio : IDisposable
         var approaching = (velocity - motion).Dot(direction);
         var pan = Mathf.Clamp(direction.Dot(right), -1, 1);
         var doppler = Mathf.Clamp(343 / (343 - approaching), .82f, 1.21f);
-        var voice = new NearbyVehicleAudio(unchecked((long)source.GetInstanceId()), kind, level, pan, pace, doppler);
+        var voice = new NearbyVehicleAudio(identity ?? unchecked((long)source.GetInstanceId()), kind, level, pan, pace, doppler);
         var index = Math.Min(nearby.Length - 1, count);
         while (index > 0 && nearby[index - 1].Level < level)
         {
