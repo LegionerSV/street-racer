@@ -86,7 +86,7 @@ internal sealed class StreamScene
         return material;
     }
 
-    private static ArrayMesh UploadSurface(SurfaceData data)
+    internal static ArrayMesh UploadSurface(SurfaceData data, ArrayMesh? mesh = null)
     {
         using var props = new Array();
         props.Resize((int)Mesh.ArrayType.Max);
@@ -95,7 +95,7 @@ internal sealed class StreamScene
         if (data.Colors != null) Set(Mesh.ArrayType.Color, data.Colors);
         if (data.UV != null) Set(Mesh.ArrayType.TexUV, data.UV);
         if (data.Indices != null) Set(Mesh.ArrayType.Index, data.Indices);
-        var mesh = new ArrayMesh();
+        mesh ??= new ArrayMesh();
         mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, props);
         return mesh;
 
@@ -137,11 +137,15 @@ internal sealed class StreamScene
             MapSurface.PavingSlab => ("paved-slab", new Color("#a7a29a"), true),
             MapSurface.MonumentBronze or MapSurface.MonumentPlaster or MapSurface.MonumentStone =>
                 ("monument-" + surface, new Color("#a59789"), true),
+            MapSurface.GateInscription => ("gate-inscription", new Color("#c9a464"), false),
+            MapSurface.NarvaInscription => ("narva-inscription", new Color("#c5a666"), false),
             MapSurface.Wagons => ("parkedWagons", new Color("#674436"), true),
             MapSurface.Vessels => ("ships", new Color("#575d62"), true),
             MapSurface.FacadeTrim => ("facadeTrim", Colors.White, false),
             MapSurface.FacadeWindowTrim => ("facadeWindowTrim", Colors.White, false),
             MapSurface.FacadeGlass => ("facadeGlass", Colors.White, false),
+            MapSurface.LakhtaGlazing => ("lakhta-glass", Colors.White, false),
+            MapSurface.LandmarkGlazing => ("landmark-glazing", new Color(.41f, .54f, .55f, .64f), false),
             MapSurface.FacadeArchitecture => ("facadeArchitecture", Colors.White, false),
             _ when StreamMaterials.IsRoof(surface) => ("buildings-" + surface, new Color("#ada99b"), true),
             _ when texture != null => ("facade-" + texture, Colors.White, true),
@@ -171,10 +175,23 @@ internal sealed class StreamScene
                 }
                 if (data.CollisionVertices != null)
                     baseMaterial.Roughness = texture switch { "bare-brick" => .94f, "bare-modern" => .66f, _ => .86f };
-                if (surface == MapSurface.FacadeGlass)
+                if (surface is MapSurface.FacadeGlass or MapSurface.LandmarkGlazing or MapSurface.LakhtaGlazing)
                 {
                     baseMaterial.Roughness = .2f;
                     baseMaterial.Metallic = .25f;
+                }
+                if (surface == MapSurface.LandmarkGlazing)
+                    baseMaterial.Transparency = BaseMaterial3D.TransparencyEnum.Alpha;
+                if (surface is MapSurface.GateInscription or MapSurface.NarvaInscription)
+                {
+                    var path = surface == MapSurface.GateInscription ? MoscowGateArt.LetteringPath : NarvaGateArt.LetteringPath;
+                    if (GD.Load<Texture2D>(path) is not { } lettering) return null;
+                    baseMaterial.AlbedoTexture = lettering;
+                    baseMaterial.TextureFilter = BaseMaterial3D.TextureFilterEnum.LinearWithMipmapsAnisotropic;
+                    baseMaterial.Transparency = BaseMaterial3D.TransparencyEnum.AlphaScissor;
+                    baseMaterial.AlphaScissorThreshold = .25f;
+                    baseMaterial.Metallic = .48f;
+                    baseMaterial.Roughness = .46f;
                 }
                 mat = baseMaterial;
             }
@@ -189,7 +206,7 @@ internal sealed class StreamScene
             Layers = (layer.Item3 ? 1u | StreetWeatherEffects.RainOccluderLayer : 1u) |
                 (surface == MapSurface.PalaceQuay ? PalaceSite.ReflectionLayer : 0),
             CastShadow = texture != null || detailedStructure || surface is MapSurface.Buildings or MapSurface.Structures or MapSurface.Wagons or
-                MapSurface.Vessels or MapSurface.FacadeTrim or MapSurface.FacadeWindowTrim or MapSurface.FacadeArchitecture or
+                MapSurface.Vessels or MapSurface.FacadeTrim or MapSurface.FacadeWindowTrim or MapSurface.FacadeArchitecture or MapSurface.LakhtaGlazing or
                 MapSurface.Quay or MapSurface.PalaceQuay
                 ? GeometryInstance3D.ShadowCastingSetting.On : GeometryInstance3D.ShadowCastingSetting.Off
         };

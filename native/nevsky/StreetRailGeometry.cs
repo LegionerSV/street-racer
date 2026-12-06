@@ -11,7 +11,8 @@ internal sealed partial class StreetMapBuilder
 
     private static RailTrack[] BuildRailways(List<(MapWay Way, MapPoint[] Points)> railways, IEnumerable<Vector3> stations,
         Rect2 block, Func<Vector3, Vector3> ground, Func<Vector3, float> terrain, Func<Vector3, float?> waterLevel,
-        StreamRoadside roads, Dictionary<MapSurface, MeshTriangles> meshes)
+        StreamRoadside roads, Dictionary<MapSurface, MeshTriangles> meshes,
+        Func<Vector3, bool, Vector3?, float, float?> tramSurface)
     {
         if (railways.Count == 0) return [];
         var links = new Dictionary<long, List<(long Node, float Length)>>();
@@ -64,6 +65,7 @@ internal sealed partial class StreetMapBuilder
                 var length = Flat(a.Position).DistanceTo(Flat(b.Position));
                 if (length < .05f) continue;
                 var count = Math.Clamp(Mathf.CeilToInt(length / 8), 1, 512);
+                var heading = ((b.Position - a.Position) with { Y = 0 }).Normalized();
                 var normalA = RailNormal(i - 1);
                 var normalB = RailNormal(i);
                 if (points.Count == 0) points.Add(PointAt(0));
@@ -75,10 +77,21 @@ internal sealed partial class StreetMapBuilder
                     var from = station + length * (j - 1) / count;
                     var to = station + length * j / count;
                     DrawTrack(prev, sample, railHalfWidth, from, tram, bridge);
-                    if (bridge)
+                    var center = prev.Lerp(sample, .5f);
+                    var sharedTramDeck = tram && tramSurface(center, bridge, bridge ? heading : null, bridge ? 12 : .04f).HasValue;
+                    if (bridge && !sharedTramDeck)
                     {
                         DrawDeck(prev, sample, railHalfWidth + 1.25f, from, to, finlandBridge ? bridgeLength : 0);
                         if (!finlandBridge) DrawSupports(prev, sample, railHalfWidth + 1.25f, from, to, bridgeLength);
+                    }
+                    else if (tram && !bridge && !sharedTramDeck)
+                    {
+                        var baseOffset = Vector3.Down * .026f;
+                        var side = Lateral(prev, sample) * (railHalfWidth + .73f);
+                        var bed = meshes[MapSurface.Paved];
+                        bed.Paint(new Color("#777b7e"));
+                        bed.ClipQuad(prev + baseOffset - side, prev + baseOffset + side,
+                            sample + baseOffset + side, sample + baseOffset - side, block);
                     }
                     else if (!tram)
                         DrawEmbankment(prev, sample, normalA.Lerp(normalB, (j - 1f) / count), normalA.Lerp(normalB, j / (float)count),
@@ -89,6 +102,13 @@ internal sealed partial class StreetMapBuilder
                 Vector3 PointAt(float t)
                 {
                     var p = ground(a.Position.Lerp(b.Position, t));
+                    if (tram)
+                    {
+                        var road = tramSurface(p, bridge, null, .04f);
+                        if (!road.HasValue && bridge) road = tramSurface(p, true, heading, 12) ?? tramSurface(p, false, heading, 9);
+                        if (road is { } surface) return p with { Y = surface + .028f };
+                        if (!bridge) return p with { Y = terrain(p) + .115f };
+                    }
                     if (bridgeLength > .05f) p.Y = Mathf.Lerp(firstBank, lastBank, (station + t * length) / bridgeLength);
                     var approach = Math.Min(distances.GetValueOrDefault(a.Id, float.PositiveInfinity) + t * length,
                         distances.GetValueOrDefault(b.Id, float.PositiveInfinity) + (1 - t) * length);

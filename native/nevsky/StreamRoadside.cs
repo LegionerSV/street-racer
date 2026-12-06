@@ -7,6 +7,9 @@ internal sealed class StreamRoadside
 {
     private const float CellSize = 24;
     private const float BridgeSeamOverlap = .10f;
+    private static readonly long[] NovoKamennyDeck = [391285894, 391285905];
+    private static readonly long[] SinopQuayRoadway = [23093979, 240315782, 366014218];
+    internal static bool IsSinopQuayRoadway(long way) => Array.IndexOf(SinopQuayRoadway, way) >= 0;
     private readonly Dictionary<Vector2I, List<Road>> cells = new();
     internal List<Road> Roads { get; } = [];
 
@@ -112,7 +115,11 @@ internal sealed class StreamRoadside
         var name = way.Tag("name");
         var category = way.Tag("highway");
         var side = Direction(way);
-        if (road.Tunnel || side == 0 || name.Length == 0 || category.EndsWith("_link", StringComparison.Ordinal) || HasDivider(way)) yield break;
+        var quay = IsSinopQuayRoadway(road.Way);
+        var sharedDeck = quay ? SinopQuayRoadway :
+            Array.IndexOf(NovoKamennyDeck, road.Way) >= 0 ? NovoKamennyDeck : NevaBridgeArt.SharedDeck(road.Way);
+        if (road.Tunnel && !(quay && road.OpenCut) || side == 0 || sharedDeck == null && (name.Length == 0 ||
+            category.EndsWith("_link", StringComparison.Ordinal) || HasDivider(way))) yield break;
 
         var along = road.Line.Normalized() * side;
         var normal = new Vector2(along.Y, -along.X);
@@ -123,12 +130,16 @@ internal sealed class StreamRoadside
         if (Math.Abs(nearLength) < .01f) yield break;
         foreach (var other in Around(road.A.Lerp(road.B, .5f), road.Line.Length() / 2 + road.HalfWidth + 22))
         {
-            if (other.Tunnel || other.Way == road.Way || (other.Bridge ? other.Way < road.Way : !bridgeApproaches.Contains(other.Way))) continue;
+            if (other.Tunnel && !(quay && other.OpenCut) || other.Way == road.Way) continue;
             var otherWay = ways[other.Way];
             var opposite = Direction(otherWay);
-            if (opposite == 0 || other.Line.Normalized().Dot(along) * opposite > -.96f ||
-                otherWay.Tag("name") != name || otherWay.Tag("highway") != category ||
-                (other.Bridge && Layer(otherWay) != Layer(way)) || HasDivider(otherWay)) continue;
+            var commonStructure = sharedDeck != null && Array.IndexOf(sharedDeck, other.Way) >= 0 &&
+                (other.Bridge || quay || NevaBridgeArt.IsNevskyApproach(other.Way));
+            if (commonStructure ? other.Way < road.Way :
+                !road.Bridge || (other.Bridge ? other.Way < road.Way : !bridgeApproaches.Contains(other.Way))) continue;
+            if (opposite == 0 || other.Line.Normalized().Dot(along) * opposite > -.96f) continue;
+            if (!commonStructure && (otherWay.Tag("name") != name || otherWay.Tag("highway") != category ||
+                other.Bridge && Layer(otherWay) != Layer(way) || HasDivider(way) || HasDivider(otherWay))) continue;
             if (Flat(other.A - road.A).Dot(normal) <= 0) continue;
 
             var farA = other.A + other.LeftA * opposite;
@@ -144,9 +155,10 @@ internal sealed class StreamRoadside
             var end = other.Bridge ? 1 + SeamOverlap(road.B, way.Nodes[^1], nearLength) : 1;
             var farMin = other.Bridge ? -SeamOverlap(other.A, otherWay.Nodes[0], farLength) : 0;
             var farMax = other.Bridge ? 1 + SeamOverlap(other.B, otherWay.Nodes[^1], farLength) : 1;
-            var heightTolerance = other.Bridge ? .9f : .45f;
+            var heightTolerance = quay ? .45f : commonStructure ? 1.15f : other.Bridge ? .9f : .45f;
+            var maxGap = quay ? 8.5f : commonStructure ? 14f : 4.5f;
             if (!Clip(offset, scale, farMin, farMax, ref start, ref end) ||
-                !Clip(Flat(farOffset).Dot(normal), Flat(change).Dot(normal), -1.6f, 4.5f, ref start, ref end) ||
+                !Clip(Flat(farOffset).Dot(normal), Flat(change).Dot(normal), -1.6f, maxGap, ref start, ref end) ||
                 !Clip(farOffset.Y, change.Y, -heightTolerance, heightTolerance, ref start, ref end) ||
                 (end - start) * Math.Abs(nearLength) < .0001f) continue;
 
@@ -243,6 +255,36 @@ internal sealed class StreamRoadside
         return false;
     }
 
+    internal bool LampBlocksRoad(Vector3 foot, float height)
+    {
+        foreach (var road in At(foot))
+        {
+            var surface = road.Nearest(foot).Y;
+            if (foot.Y > surface + 2.5f || foot.Y + height < surface - .08f) continue;
+            var probe = foot with { Y = surface };
+            if (CoveredFootprint(probe, probe, road, .18f, float.PositiveInfinity, out _, out _)) return true;
+        }
+        return false;
+    }
+
+    internal float? RoadHeightAt(Vector3 point, bool bridge, Vector3? guide = null, float margin = .04f)
+    {
+        float? height = null;
+        var distance = float.PositiveInfinity;
+        foreach (var road in At(point))
+        {
+            if (road.Bridge != bridge || road.Tunnel ||
+                guide is { } along && Math.Abs(Flat(along).Dot(road.Line.Normalized())) < .83f ||
+                !MapArea.Inside(road.Footprint(margin), point)) continue;
+            var nearest = road.Nearest(point);
+            var gap = Flat(point - nearest).LengthSquared();
+            if (gap >= distance) continue;
+            distance = gap;
+            height = nearest.Y;
+        }
+        return height;
+    }
+
     internal Vector3 SnapParkEdge(Vector3 point, Vector3 along)
     {
         var direction = Flat(along).Normalized();
@@ -274,17 +316,17 @@ internal sealed class StreamRoadside
 
     internal IEnumerable<(Vector3 A, Vector3 B)> FreeSpans(Vector3 a, Vector3 b, long skip = 0, bool bridge = false,
         IReadOnlyList<StreamJunctions.Crossing>? crossings = null, float margin = .22f, bool embankment = false,
-        float minLength = .25f)
+        float minLength = .25f, (float A, float B)? wallTop = null)
     {
         List<(float Start, float End)> spans = [(0, 1)];
         var delta = b - a;
         foreach (var road in At(a.Lerp(b, .5f)))
         {
-            if (road.Tunnel && !road.OpenCut || road.Way == skip) continue;
+            if (road.Tunnel && !road.OpenCut && wallTop == null || road.Way == skip) continue;
             var bridgeEdge = bridge && skip != 0;
             var clearance = road.Bridge && (embankment || bridge && !bridgeEdge) ? 1.55f : margin;
             var tolerance = road.Bridge && embankment ? float.PositiveInfinity : road.Bridge && bridge && !bridgeEdge ? 1.25f : .75f;
-            if (CoveredFootprint(a, b, road, clearance, tolerance, out var lo, out var hi)) Cut(lo, hi);
+            if (CoveredFootprint(a, b, road, clearance, tolerance, out var lo, out var hi, wallTop)) Cut(lo, hi);
             if (spans.Count == 0) yield break;
         }
         if (crossings != null)
@@ -325,14 +367,23 @@ internal sealed class StreamRoadside
         }
     }
 
-    private static bool CoveredFootprint(Vector3 a, Vector3 b, Road road, float margin, float tolerance, out float lo, out float hi)
+    private static bool CoveredFootprint(Vector3 a, Vector3 b, Road road, float margin, float tolerance,
+        out float lo, out float hi, (float A, float B)? wallTop = null)
     {
         if (road.LeftA == Vector3.Zero || road.LeftB == Vector3.Zero)
             return Covered(a, b, road, road.HalfWidth + margin, tolerance, out lo, out hi);
         lo = 0;
         hi = 1;
-        var offset = road.HeightOffset(a);
-        if (!Clip(offset, road.HeightOffset(b) - offset, -tolerance, tolerance, ref lo, ref hi)) return false;
+        var offsetA = road.HeightOffset(a);
+        var offsetB = road.HeightOffset(b);
+        if (wallTop is { } top)
+        {
+            var topA = offsetA + top.A - a.Y;
+            var topB = offsetB + top.B - b.Y;
+            if (!Clip(offsetA, offsetB - offsetA, float.NegativeInfinity, 2.5f, ref lo, ref hi) ||
+                !Clip(topA, topB - topA, -.08f, float.PositiveInfinity, ref lo, ref hi)) return false;
+        }
+        else if (!Clip(offsetA, offsetB - offsetA, -tolerance, tolerance, ref lo, ref hi)) return false;
         var polygon = road.Footprint(margin);
         var delta = Flat(b - a);
         for (var i = 0; i < polygon.Length; i++)

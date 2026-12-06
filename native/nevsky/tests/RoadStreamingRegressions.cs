@@ -44,6 +44,7 @@ public partial class RoadStreamingRegressions : Node3D
         var path = OS.GetCmdlineUserArgs().Single(arg => arg.StartsWith("--map-cache=", StringComparison.Ordinal))[12..];
         city.TileCache = cache = new MapTileCache(path, city.Center);
         var builder = new StreetMapBuilder(cache, city);
+        CheckDistantLakhta();
         CheckPavingOnJoinedRoad(city, builder);
         CheckLaneTaper(city, builder, 59.9425465, 30.3167755, 836341927, 548349398, 2507563567, dropsLeft: true);
         CheckLaneTaper(city, builder, 59.9394495, 30.3088099, 346532154, 346532155, 2452137139, sideStreet: true);
@@ -269,6 +270,55 @@ public partial class RoadStreamingRegressions : Node3D
         }
     }
 
+    private void CheckDistantLakhta()
+    {
+        var city = CityData.Read();
+        var location = city.ToLocal(LakhtaTowerArt.Latitude, LakhtaTowerArt.Longitude);
+        var source = cache.Source(location);
+        var focus = location + Vector3.Right * 1500;
+        Check(LakhtaTowerArt.FarSurface(cache, location)?.Vertices.Length > 0, "Лахта Центр: исправный тайл даёт дальний силуэт");
+        foreach (var (name, data) in new[]
+        {
+            ("битый JSON", "{"), ("чужая схема", "{\"schemaVersion\":0}"), ("неполный тайл", "{}")
+        })
+        {
+            var path = ProjectSettings.GlobalizePath("user://lakhta-" + Guid.NewGuid().ToString("N") + ".srtmap");
+            try
+            {
+                using (var archive = ZipFile.Open(path, ZipArchiveMode.Create))
+                {
+                    using (var version = new StreamWriter(archive.CreateEntry("version").Open()))
+                        version.Write("street-racer-source-1");
+                    using var target = archive.CreateEntry($"15/{source.X}/{source.Y}.tile.json.br").Open();
+                    using var compressed = new BrotliStream(target, CompressionLevel.Fastest);
+                    using var writer = new StreamWriter(compressed);
+                    writer.Write(data);
+                }
+                using var fixture = new MapTileCache(path, city.Center);
+                city.TileCache = fixture;
+                var stream = new CityStream(city, withPalaceArt: false, withPalaceLook: false, withTreeArt: false) { Radius = 0 };
+                AddChild(stream);
+                try
+                {
+                    stream.UpdateAround(focus, focus);
+                    stream.UpdateAround(focus, focus);
+                    Check(stream.ErrorMessage == null && !stream.HasNode("LakhtaDistance"),
+                        $"Лахта Центр: {name} пропускается без остановки загрузки города");
+                }
+                catch (Exception error)
+                {
+                    Check(false, $"Лахта Центр: {name} прервал обновление ({error.GetType().Name})");
+                }
+                finally
+                {
+                    RemoveChild(stream);
+                    stream.QueueFree();
+                }
+            }
+            finally { File.Delete(path); }
+        }
+    }
+
     private void CheckLinkedStructures(CityData city)
     {
         var path = ProjectSettings.GlobalizePath("user://linked-structures-" + Guid.NewGuid().ToString("N") + ".srtmap");
@@ -281,12 +331,28 @@ public partial class RoadStreamingRegressions : Node3D
             var seamCell = new Vector2I(Mathf.FloorToInt(ClearanceSeam.X / city.Size), Mathf.FloorToInt(-ClearanceSeam.Z / city.Size));
             AddRoadCollision(builder.Build(seamCell + Vector2I.Left, CancellationToken.None), 128);
             AddRoadCollision(builder.Build(seamCell, CancellationToken.None), 256);
+            var bareBridge = ClearanceSeam + new Vector3(500, 0, 0);
+            var bridgeCell = new Vector2I(Mathf.FloorToInt(bareBridge.X / city.Size), Mathf.FloorToInt(-bareBridge.Z / city.Size));
+            var bridgeTiles = new[] { bridgeCell + Vector2I.Up, bridgeCell, bridgeCell + Vector2I.Down }
+                .Select(cell => builder.Build(cell, CancellationToken.None)).ToArray();
+            var feet = bridgeTiles.SelectMany(tile => tile.Props).Where(prop => prop.Id.StartsWith("map-pole/213/", StringComparison.Ordinal))
+                .Select(prop => CityData.Point(prop.Point)).ToArray();
+            var structures = bridgeTiles.SelectMany(tile => tile.Surfaces.GetValueOrDefault(MapSurface.FacadeArchitecture)?.Vertices ?? []).ToArray();
+            Check(feet.Length >= 2 && feet.All(foot => structures.Any(point => SupportVertex(point, foot))),
+                $"Мост без тротуара: опоры под всеми фонарями ({feet.Length}) за краем полосы");
+            var boundary = -city.Size * (bridgeCell.Y + 1);
+            Check(feet.Any(foot => structures.Any(point => SupportVertex(point, foot) && point.Z < boundary) &&
+                structures.Any(point => SupportVertex(point, foot) && point.Z > boundary)),
+                "Мост без тротуара: консоль целиком доходит до основания фонаря через границу кварталов");
             var network = builder.RoadNetwork(RaisedCrossing, 120, CancellationToken.None).Roads;
             var approach = network.Single(road => road.Way == 7 && road.To == 10);
             var tunnel = network.Single(road => road.Way == 8 && road.From == 10);
             var step = Math.Abs(approach.Points[^1][1] - tunnel.Points[0][1]);
             Check(step < .02f && approach.Next.Contains(tunnel.Id),
                 $"Тоннель за двумя короткими участками съезда: перепад {step:F3} м, переход в графе {approach.Next.Contains(tunnel.Id)}");
+
+            static bool SupportVertex(Vector3 point, Vector3 foot) =>
+                Math.Abs(point.Y - foot.Y) < .02f && (point - foot).Length() < .4f;
 
             (Vector3, float, float, uint) Crossing(Vector3 center, long firstWay, float clearance, uint mask)
             {
@@ -331,7 +397,7 @@ public partial class RoadStreamingRegressions : Node3D
         AddInterchange(LoweredCrossing, 101, "5");
         var acrossSeam = new (float X, float Z)[]
         {
-            (-55, 0), (0, 0), (600, 0), (-20, -35), (-20, 35), (500, -40), (500, 40),
+            (-55, 0), (0, 0), (600, 0), (-20, -35), (-20, 35), (500, -125.10f), (500, 40),
         };
         for (var i = 0; i < acrossSeam.Length; i++)
         {
@@ -341,7 +407,7 @@ public partial class RoadStreamingRegressions : Node3D
         AddWay(210, [201, 202], "bridge");
         AddWay(211, [202, 203], "");
         AddWay(212, [204, 205], "");
-        AddWay(213, [206, 207], "bridge");
+        AddWay(213, [206, 207], "bridge", lit: true);
         foreach (var (x, y) in tiles)
         {
             using var target = archive.CreateEntry($"15/{x}/{y}.tile.json.br").Open();
@@ -376,11 +442,16 @@ public partial class RoadStreamingRegressions : Node3D
                 tiles.Add(new TileId(tx, ty));
         }
 
-        void AddWay(long id, long[] nodes, string structure, string maxHeight = "")
+        void AddWay(long id, long[] nodes, string structure, string maxHeight = "", bool lit = false)
         {
             var tags = new Dictionary<string, string> { ["highway"] = "secondary", ["lanes"] = "2" };
             if (structure.Length != 0) tags[structure] = "yes";
             if (maxHeight.Length != 0) tags["maxheight"] = maxHeight;
+            if (lit)
+            {
+                tags["lit"] = "yes";
+                tags["sidewalk"] = "no";
+            }
             elements.Add(new { type = "way", id, nodes, tags });
         }
     }

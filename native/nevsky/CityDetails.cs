@@ -4,18 +4,20 @@ using System.Linq;
 using Godot;
 
 internal sealed record StreetProp(string Id, string Kind, string? Fence, float[] Point, float Heading, float Length, float Rise,
-    float Height = 0, float Width = 0);
+    float Height = 0, float Width = 0, bool CustomVisual = false, BridgeLamp LampModel = BridgeLamp.None);
 internal sealed record RailTrack(long Id, float[][] Points, string Service, long[] Nodes);
 
 internal sealed class CityDecoration
 {
+    internal const float LampHeight = 7;
+
     private readonly record struct PropLayout(float Length, float Height, float Width, float Slope)
     {
         internal Basis Tilt => new(Vector3.Right, Slope);
 
         internal static PropLayout Of(StreetProp prop)
         {
-            if (prop.Kind == "pole") return new(0, 7, .08f, 0);
+            if (prop.Kind == "pole") return new(0, LampHeight, .08f, 0);
             var parapet = prop.Fence == "embankment";
             return new(Mathf.Sqrt(prop.Length * prop.Length + prop.Rise * prop.Rise),
                 prop.Height > 0 ? prop.Height : parapet ? 1 : 1.82f,
@@ -32,6 +34,7 @@ internal sealed class CityDecoration
     private readonly StandardMaterial3D lamp = new() { AlbedoColor = new Color("#b0aaa0"), Roughness = .72f, Emission = new Color("#ffe2a2") };
     private readonly HashSet<string> broken = new();
     private readonly Dictionary<Material, BoxMesh> boxes = new();
+    private readonly Dictionary<BridgeLamp, ArrayMesh> bridgeLamps = new();
     private CylinderMesh? trunk;
     private CylinderMesh? branch;
     private SphereMesh? crown;
@@ -58,6 +61,12 @@ internal sealed class CityDecoration
             if (prop.Kind == "pole")
                 body.Lamp = body.Position + Vector3.Up * 6.7f;
             block.AddChild(body);
+            if (prop.LampModel != BridgeLamp.None)
+            {
+                AddInstance(BridgeLampMesh(prop.LampModel), body, body.Transform);
+                continue;
+            }
+            if (prop.CustomVisual) continue;
             var transform = body.Transform * new Transform3D(layout.Tilt, Vector3.Zero);
             foreach (var part in Parts(prop, layout))
             {
@@ -69,8 +78,7 @@ internal sealed class CityDecoration
                     primitive = unit;
                 }
                 else primitive = LampPole();
-                if (!instances.TryGetValue(primitive, out var batch)) instances[primitive] = batch = [];
-                batch.Add((body, transform * new Transform3D(Basis.FromScale(part.Size), part.Position)));
+                AddInstance(primitive, body, transform * new Transform3D(Basis.FromScale(part.Size), part.Position));
             }
         }
         foreach (var group in instances)
@@ -79,6 +87,12 @@ internal sealed class CityDecoration
             for (int i = 0; i < group.Value.Count; i++)
                 group.Value[i].Body.RegisterMesh(batch, i);
             block.AddChild(new MultiMeshInstance3D { Name = "StreetProps", Multimesh = batch.Mesh });
+        }
+
+        void AddInstance(Mesh mesh, CityObstacle body, Transform3D transform)
+        {
+            if (!instances.TryGetValue(mesh, out var batch)) instances[mesh] = batch = [];
+            batch.Add((body, transform));
         }
     }
 
@@ -129,12 +143,34 @@ internal sealed class CityDecoration
     private CylinderMesh LampPole() => lampPole ??= new CylinderMesh
         { Height = 7, TopRadius = .08f, BottomRadius = .08f, RadialSegments = 6, Rings = 1, Material = steel };
 
+    private ArrayMesh BridgeLampMesh(BridgeLamp model)
+    {
+        if (bridgeLamps.TryGetValue(model, out var mesh)) return mesh;
+        var metal = new MeshTriangles();
+        var glass = new MeshTriangles();
+        NevaBridgeArt.BuildLamp(model, metal, glass);
+        mesh = StreamScene.UploadSurface(metal.Finish());
+        StreamScene.UploadSurface(glass.Finish(), mesh);
+        mesh.SurfaceSetMaterial(0, LampMaterial(.88f, 0));
+        mesh.SurfaceSetMaterial(1, LampMaterial(.20f, .25f));
+        bridgeLamps.Add(model, mesh);
+        return mesh;
+
+        static StandardMaterial3D LampMaterial(float roughness, float metallic) => new()
+        {
+            VertexColorUseAsAlbedo = true, VertexColorIsSrgb = true, Roughness = roughness,
+            Metallic = metallic, CullMode = BaseMaterial3D.CullModeEnum.Disabled
+        };
+    }
+
     private void AttachDebrisVisual(StreetProp prop, Node3D debris)
     {
         var layout = PropLayout.Of(prop);
         // The native Z axis points opposite the source geometry.
         var visual = new Node3D { Name = "Visual", Rotation = new Vector3(layout.Slope, 0, 0) };
-        foreach (var part in Parts(prop, layout))
+        if (prop.LampModel != BridgeLamp.None)
+            visual.AddChild(new MeshInstance3D { Mesh = BridgeLampMesh(prop.LampModel) });
+        else foreach (var part in Parts(prop, layout))
         {
             Mesh mesh = part.BoxMaterial is { } material ? new BoxMesh { Size = part.Size, Material = material } : LampPole();
             visual.AddChild(new MeshInstance3D { Mesh = mesh, Position = part.Position });

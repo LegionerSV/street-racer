@@ -10,7 +10,7 @@ internal sealed partial class StreetMapBuilder
     internal const float TunnelWallOffset = .35f;
     internal const float TunnelCutOffset = .55f;
 
-    private sealed class RoadLevels
+    private sealed class RoadLevels(IReadOnlyDictionary<long, NevaBridgeArt.RoadGrade> riverGrades)
     {
         private const float DeckDepth = .55f;
         private const float RoadClearance = 3.5f;
@@ -42,7 +42,13 @@ internal sealed partial class StreetMapBuilder
             if (!road.Bridge || span.Length < .05f) return height;
             var ramp = Math.Min(span.Length * .40f, 90);
             var rise = Math.Min(6.5f, ramp * .08f / 1.875f);
-            return height + rise * Smoother(Math.Min(along, span.Length - along) / ramp);
+            var original = height + rise * Smoother(Math.Min(along, span.Length - along) / ramp);
+            if (!riverGrades.TryGetValue(road.Way.Id, out var grade)) return original;
+            var segment = SegmentAt(road, station);
+            var length = road.Station[segment] - road.Station[segment - 1];
+            var fraction = (station - road.Station[segment - 1]) / Math.Max(.05f, length);
+            var point = road.Points[segment - 1].Lerp(road.Points[segment], Mathf.Clamp(fraction, 0, 1));
+            return grade.Height(point, height, original);
         }
 
         internal float Lift(RoadPlan road, int segment, float fraction)
@@ -70,7 +76,7 @@ internal sealed partial class StreetMapBuilder
 
         internal bool NeedsDenseProfile(RoadPlan road, int segment) => raised.Covers(road, segment) || lowered.Covers(road, segment) ||
             bridgeApproaches.ContainsKey(road.Way.Id) ||
-            approaches.ContainsKey((road.Way.Id, segment));
+            approaches.ContainsKey((road.Way.Id, segment)) || riverGrades.ContainsKey(road.Way.Id);
 
         internal float BridgeApproachOffset(RoadPlan road, float station)
         {
@@ -85,6 +91,11 @@ internal sealed partial class StreetMapBuilder
             }
             return 0;
         }
+
+        internal float SurfaceHeight(RoadPlan road, float station, Vector3 point, float ground) =>
+            riverGrades.TryGetValue(road.Way.Id, out var grade)
+                ? grade.Height(point, ground, ground)
+                : ground + BridgeApproachOffset(road, station);
 
         internal bool IsTunnelPortal(long node) => tunnelPortals.Contains(node);
 
@@ -210,11 +221,12 @@ internal sealed partial class StreetMapBuilder
             private static float Fade(float lift, float reach, float distance) => lift * (1 - Smoother(distance / reach));
         }
 
-        internal static RoadLevels Find(IEnumerable<RoadPlan> roads, Func<float, float, float> terrain)
+        internal static RoadLevels Find(IEnumerable<RoadPlan> roads, Func<float, float, float> terrain,
+            IReadOnlyDictionary<long, NevaBridgeArt.RoadGrade> riverGrades)
         {
             var plans = roads.ToDictionary(road => road.Way.Id);
             var bridges = plans.Values.Where(road => road.Bridge).OrderBy(Layer).ThenBy(road => road.Way.Id).ToArray();
-            var result = new RoadLevels();
+            var result = new RoadLevels(riverGrades);
             var links = new Dictionary<long, List<Link>>();
             foreach (var road in plans.Values)
             for (var i = 1; i < road.Points.Length; i++)
@@ -373,11 +385,13 @@ internal sealed partial class StreetMapBuilder
             foreach (var (node, options) in links)
             {
                 if (!options.Any(link => !link.Plan.Bridge && !link.Plan.Tunnel)) continue;
-                foreach (var link in options.Where(link => link.Plan.Bridge))
+                foreach (var link in options.Where(link => link.Plan.Bridge || riverGrades.ContainsKey(link.Plan.Way.Id)))
                 {
                     var road = link.Plan;
                     var point = road.Points[link.From];
-                    var offset = StructureHeight(road, road.Station[link.From]) - terrain(point.X, point.Z);
+                    var ground = terrain(point.X, point.Z);
+                    var offset = (road.Bridge ? StructureHeight(road, road.Station[link.From]) :
+                        riverGrades[road.Way.Id].Height(point, ground, ground)) - ground;
                     bridgesAtNode[node] = Math.Max(offset, bridgesAtNode.GetValueOrDefault(node, float.NegativeInfinity));
                 }
             }

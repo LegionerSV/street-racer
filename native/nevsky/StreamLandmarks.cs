@@ -18,7 +18,7 @@ internal static class StreamLandmarks
             {
                 yield return area with { Tags = new(area.Tags) { ["height"] = "15.8", ["building:levels"] = "3",
                     ["building:colour"] = "#c9b580", ["roof:colour"] = "#687775" } };
-                foreach (var piece in SmolnyPortico(area, portico)) yield return piece;
+                yield return SmolnyInstituteArt.Footprint(portico);
                 continue;
             }
             if (area.Tag("wikidata") != "Q1636756")
@@ -93,46 +93,12 @@ internal static class StreamLandmarks
         }
     }
 
-    private static IEnumerable<MapArea> SmolnyPortico(MapArea area, Vector3 facade)
+    private static MapArea SmolnyPiece(MapArea area, string part, Vector3[] ring, string height, string floor, string colour)
     {
-        const string limestone = "#e6e1d1";
-        var along = new Vector3(.035f, 0, 1).Normalized();
-        var fromFront = along.Cross(Vector3.Up);
-        var center = facade + fromFront * 3.4f;
-        yield return SmolnyPiece(area, "steps", Rectangle(center + fromFront * 2.7f, along, 16.7f, 2.8f), ".34", "0", "#999794");
-        yield return SmolnyPiece(area, "terrace", Rectangle(center, along, 15.9f, 3.75f), "5.2", "4.35", limestone);
-        yield return SmolnyPiece(area, "pediment", Rectangle(center, along, 16.05f, 3.9f), "18.8", "14.45", limestone,
-            new() { ["roof:shape"] = "gabled", ["roof:height"] = "3.2", ["roof:direction"] = "178", ["roof:colour"] = "#687775" });
-        for (var i = 0; i < 8; i++)
+        return new MapArea(area.Key + "/" + part, area.Id, new()
         {
-            var alongFacade = along * Mathf.Lerp(-14.4f, 14.4f, i / 7f);
-            var anchor = center + alongFacade + fromFront * 2.45f;
-            yield return SmolnyPiece(area, $"pier-{i}", Rectangle(anchor, along, .72f, 1.1f), "4.42", ".28", limestone);
-            yield return SmolnyPiece(area, $"column-{i}", Disc(anchor, .58f), "14.55", "5.18", limestone);
-            yield return SmolnyPiece(area, $"capital-{i}", Rectangle(anchor, along, .76f, .76f), "14.56", "14.1", limestone);
-        }
-        for (var i = 0; i < 7; i++)
-        {
-            var anchor = center + fromFront * 2.45f + along * Mathf.Lerp(-14.4f, 14.4f, (i + .5f) / 7f);
-            for (var j = 0; j < 7; j++)
-            {
-                var t = (j - 3) / 3f;
-                var opening = 2.8f + Mathf.Sqrt(1 - t * t) * 1.26f;
-                yield return SmolnyPiece(area, $"arch-{i}-{j}", Rectangle(anchor + along * (t * 1.49f), along, .25f, .57f),
-                    "4.37", opening.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture), limestone);
-            }
-        }
-    }
-
-    private static MapArea SmolnyPiece(MapArea area, string part, Vector3[] ring, string height, string floor, string colour,
-        Dictionary<string, string>? profile = null)
-    {
-        var tags = profile ?? new Dictionary<string, string>();
-        tags["building"] = "service";
-        tags["height"] = height;
-        tags["min_height"] = floor;
-        tags["building:colour"] = colour;
-        return new MapArea(area.Key + "/" + part, area.Id, tags, ring, []);
+            ["building"] = "service", ["height"] = height, ["min_height"] = floor, ["building:colour"] = colour
+        }, ring, []);
     }
 
     private static Vector3[] Rectangle(Vector3 center, Vector3 axis, float halfWidth, float halfDepth)

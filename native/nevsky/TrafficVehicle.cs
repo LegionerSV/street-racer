@@ -182,17 +182,29 @@ internal partial class TrafficVehicle : RigidBody3D
         var roadPose = new Transform3D(Basis.LookingAt(forward), point + Vector3.Up * Spec.RideHeight);
         impact = Mathf.Max(0, impact - dt);
         var keepPhysical = placed && !Freeze && (distance < 40 * 40 || impact > 0);
-        var activatePhysical = !held && (keepPhysical || roadPose.Origin.DistanceSquaredTo(observer) < 18 * 18);
-        if (!placed || (!activatePhysical && !held))
+        var enterPhysics = !held && !keepPhysical && roadPose.Origin.DistanceSquaredTo(observer) < 18 * 18;
+        if (!placed || (!keepPhysical && !held))
         {
+            if (near)
+            {
+                var (grounded, supports) = GroundedPose(point, forward, enterPhysics ? 1.7f : .95f);
+                if (enterPhysics && supports < 2)
+                {
+                    Visible = false;
+                    Freeze = true;
+                    CollisionLayer = 0;
+                    placed = false;
+                    return;
+                }
+                roadPose = grounded;
+            }
             Freeze = true;
-            if (near) roadPose = GroundedPose(point, forward, .95f).Pose;
             Transform = roadPose;
             placed = true;
         }
         CollisionLayer = 4;
         if (held) Freeze = true;
-        else if (activatePhysical)
+        else if (keepPhysical || enterPhysics)
         {
             if (Freeze)
             {

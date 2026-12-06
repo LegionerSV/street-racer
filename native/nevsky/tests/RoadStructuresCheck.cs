@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using Godot;
@@ -20,6 +21,13 @@ public partial class RoadStructuresCheck : Node3D
         var path = OS.GetCmdlineUserArgs().Single(arg => arg.StartsWith("--map-cache=", StringComparison.Ordinal))[12..];
         city.TileCache = cache = new MapTileCache(path, city.Center);
         var builder = new StreetMapBuilder(cache, city);
+        if (OS.GetCmdlineUserArgs().Contains("--neva-grade-only"))
+        {
+            SetPhysicsProcess(false);
+            CheckNevaGrades();
+            GetTree().Quit(failures == 0 ? 0 : 1);
+            return;
+        }
 
         CheckRampFenceClipping();
         CheckRampContinuation("Большой Обуховский мост, стык с КАД", 59.8536055, 30.4877705, 890618277, 1244744475, 31396432, 1400);
@@ -31,6 +39,29 @@ public partial class RoadStructuresCheck : Node3D
         CheckCrossing("Херсонская и Синопская", 59.926549, 30.3894352, 4457760, 495749961, 5.2f);
         CheckCrossing("Мост Александра Невского и Малоохтинский проспект", 59.9265833, 30.4003197,
             143868613, 330184547, 4.85f);
+        if (OS.GetCmdlineUserArgs().Contains("--neva-bridge-check"))
+        {
+            CheckNevskyBridge();
+            CheckLiteynyBridge();
+            CheckVolodarskyBridge();
+            CheckPalaceBridge();
+            CheckBlagoveshchenskyBridge();
+            CheckTrinityBridge();
+            CheckBolsheokhtinskyBridge();
+            CheckObukhovskyBridge();
+            CheckSharedStreet("Мост Александра Невского", 59.925753, 30.395821, 143868613, 143874150);
+            CheckSharedStreet("Литейный мост", 59.951794, 30.349469, 305097475, 325785114);
+            CheckSharedStreet("Литейный мост, южные пролёты", 59.951047, 30.349343, 305097475, 775822956);
+            CheckSharedStreet("Литейный мост, северные пролёты", 59.952915, 30.349773, 775822957, 325785114);
+            CheckSharedStreet("Володарский мост", 59.877677, 30.453003, 23084534, 361733103);
+            CheckSharedStreet("Благовещенский мост", 59.934780, 30.289604, 117802271, 117802278);
+            CheckSharedStreet("Троицкий мост", 59.948756, 30.327474, 142545019, 142545020);
+            CheckSharedStreet("Троицкий мост, южный пролёт", 59.947110, 30.328860, 142545019, 142545020);
+            CheckSharedStreet("Троицкий мост, северная аркада", 59.950460, 30.325985, 142545019, 142545020);
+            CheckSharedStreet("Большеохтинский мост", 59.942659, 30.401209, 396198511, 396198518);
+            CheckSharedStreet("Большой Обуховский мост", 59.854167, 30.493611, 31396432, 177042611, sharedDeck: false);
+        }
+        if (OS.GetCmdlineUserArgs().Contains("--neva-grade-check")) CheckNevaGrades();
         CheckSharedStreet("Дворцовый мост", 59.94112, 30.30816, 362796524, 362796525);
         CheckSharedStreet("Дворцовая набережная", 59.94147, 30.31345, 237296235, 1110136096);
         CheckSharedStreet("Набережная перед мостом", 59.9404, 30.31062, 325785112, 1110136097);
@@ -48,6 +79,335 @@ public partial class RoadStructuresCheck : Node3D
         AddChild(stream = new CityStream(city) { Radius = 1 });
         deadline = Time.GetTicksMsec() + 30000;
 
+        void CheckNevskyBridge()
+        {
+            var start = city.ToLocal(59.9247104, 30.3907101);
+            var end = city.ToLocal(59.9267936, 30.4009325);
+            var along = (end - start).Normalized();
+            var across = along.Cross(Vector3.Up);
+            var blocks = new Dictionary<Vector2I, StreamGeometry>();
+            var visiblePiers = 0;
+            foreach (var station in new[] { .0805f, .2583f, .4580f, .5420f, .7417f, .9195f })
+            {
+                var axis = start.Lerp(end, station);
+                var geometry = At(axis);
+                var deck = Closest(geometry.Roads, axis, 143868613);
+                if (!deck.IsFinite()) continue;
+                var pier = geometry.Surfaces.GetValueOrDefault(MapSurface.BridgeStone);
+                if (pier?.Colors is { } colors && pier.Vertices.Where((p, index) => colors[index] == new Color("#817e73") &&
+                    Math.Abs((p - axis).Dot(along)) < 7 && Math.Abs((p - axis).Dot(across)) < 19 &&
+                    p.Y < deck.Y - 1.5f).Any())
+                    visiblePiers++;
+            }
+            Check(visiblePiers == 6, $"Мост Александра Невского: {visiblePiers}/6 опор по пикетам проектной схемы");
+
+            var middle = start.Lerp(end, .5f);
+            var sample = At(middle);
+            var roadway = Closest(sample.Roads, middle, 143868613);
+            var leaves = sample.Surfaces.GetValueOrDefault(MapSurface.BridgeIron)?.Vertices
+                .Where(p => Horizontal(p - middle).LengthSquared() < 22 * 22).ToArray() ?? [];
+            Check(roadway.IsFinite() && leaves.Length > 50 && leaves.Max(p => p.Y) < roadway.Y + .15f,
+                "Мост Александра Невского: стальные балки сведённого пролёта проходят под полотном");
+
+            var crossing = city.ToLocal(59.9265833, 30.4003197);
+            var crossingBlock = At(crossing);
+            var lowerRoad = Closest(crossingBlock.Roads, crossing, 330184547);
+            var upperRoad = Closest(crossingBlock.Roads, crossing, 143868613);
+            var ceiling = upperRoad.Y - .55f;
+            foreach (var surface in new[] { MapSurface.BridgeStone, MapSurface.BridgeIron, MapSurface.Structures })
+            {
+                var vertices = crossingBlock.Surfaces.GetValueOrDefault(surface)?.Vertices ?? [];
+                for (var i = 0; i + 2 < vertices.Length; i += 3)
+                {
+                    var a = vertices[i];
+                    var b = vertices[i + 1];
+                    var c = vertices[i + 2];
+                    var ab = Horizontal(b - a);
+                    var ac = Horizontal(c - a);
+                    var offset = Horizontal(crossing - a);
+                    var determinant = ab.Cross(ac);
+                    if (Math.Abs(determinant) < .001f) continue;
+                    var u = offset.Cross(ac) / determinant;
+                    var v = ab.Cross(offset) / determinant;
+                    if (u < -.001f || v < -.001f || u + v > 1.001f) continue;
+                    var y = a.Y + u * (b.Y - a.Y) + v * (c.Y - a.Y);
+                    if (y > lowerRoad.Y + .15f) ceiling = Math.Min(ceiling, y);
+                }
+            }
+            Check(lowerRoad.IsFinite() && upperRoad.IsFinite() && ceiling - lowerRoad.Y >= 4.85f,
+                $"Мост Александра Невского: фактический просвет над Малоохтинским проспектом {ceiling - lowerRoad.Y:F2} м");
+
+            StreamGeometry At(Vector3 point)
+            {
+                var key = Cell(point);
+                if (!blocks.TryGetValue(key, out var geometry))
+                    blocks.Add(key, geometry = builder.Build(key, CancellationToken.None));
+                return geometry;
+            }
+        }
+
+        void CheckLiteynyBridge()
+        {
+            var from = city.ToLocal(59.9501245, 30.3490690);
+            var to = city.ToLocal(59.9534643, 30.3498691);
+            var along = (to - from).Normalized();
+            var across = along.Cross(Vector3.Up);
+            var blocks = new Dictionary<Vector2I, StreamGeometry>();
+            var piers = 0;
+            foreach (var station in new[] { .1405f, .2888f, .4694f, .6708f, .8511f })
+            {
+                var axis = from.Lerp(to, station);
+                var key = Cell(axis);
+                if (!blocks.TryGetValue(key, out var geometry))
+                    blocks.Add(key, geometry = builder.Build(key, CancellationToken.None));
+                var pier = geometry.Surfaces.GetValueOrDefault(MapSurface.BridgeStone);
+                if (pier?.Colors is { } colors && pier.Vertices.Where((p, index) => colors[index] == new Color("#817f73") &&
+                    Math.Abs((p - axis).Dot(along)) < 8 && Math.Abs((p - axis).Dot(across)) < 23).Any()) piers++;
+            }
+            Check(piers == 5, $"Литейный мост: {piers}/5 опор в заданных пролётах");
+            var railings = blocks.Values.SelectMany(geometry => geometry.Props)
+                .Count(prop => prop.Fence == "bridge" && prop.CustomVisual);
+            Check(railings > 40, $"Литейный мост: {railings} секций авторской решётки с сохранённым ограждением");
+        }
+
+        void CheckVolodarskyBridge()
+        {
+            var from = city.ToLocal(59.8769078, 30.4498655);
+            var to = city.ToLocal(59.8784468, 30.4561402);
+            var along = (to - from).Normalized();
+            var across = along.Cross(Vector3.Up);
+            var blocks = new Dictionary<Vector2I, StreamGeometry>();
+            var missing = new List<float>();
+            foreach (var station in new[] { .20f, .427f, .571f, .888f })
+            {
+                var axis = from.Lerp(to, station);
+                if (!GeometryNear(axis).Any(stone => stone.Colors is { } colors && stone.Vertices.Where((p, index) =>
+                    colors[index] == new Color("#817f73") && Math.Abs((p - axis).Dot(along)) < 8 &&
+                    Math.Abs((p - axis).Dot(across)) < 26).Any())) missing.Add(station);
+            }
+            Check(missing.Count == 0, $"Володарский мост: {4 - missing.Count}/4 опор под современными балками" +
+                (missing.Count == 0 ? "" : $" · пикеты {string.Join(", ", missing)}"));
+            var obelisks = new List<Vector3>();
+            foreach (var point in new[] { from, to })
+            foreach (var stone in GeometryNear(point))
+            {
+                if (stone.Colors is not { } colors) continue;
+                foreach (var candidate in stone.Vertices.Where((p, index) => colors[index] == new Color("#9f998a") &&
+                    Horizontal(p - point).LengthSquared() < 36 * 36))
+                    if (obelisks.All(other => Horizontal(candidate - other).LengthSquared() > 5 * 5)) obelisks.Add(candidate);
+            }
+            Check(obelisks.Count == 4, $"Володарский мост: {obelisks.Count}/4 обелисков у въездов");
+
+            IEnumerable<SurfaceData> GeometryNear(Vector3 axis)
+            {
+                var cells = new[] { axis, axis + Vector3.Right * 24 + Vector3.Back * 24, axis + Vector3.Right * 24 -
+                    Vector3.Back * 24, axis - Vector3.Right * 24 + Vector3.Back * 24, axis - Vector3.Right * 24 - Vector3.Back * 24 }
+                    .Select(Cell).Distinct();
+                foreach (var cell in cells)
+                {
+                    if (!blocks.TryGetValue(cell, out var geometry))
+                        blocks.Add(cell, geometry = builder.Build(cell, CancellationToken.None));
+                    if (geometry.Surfaces.GetValueOrDefault(MapSurface.BridgeStone) is { } stone) yield return stone;
+                }
+            }
+        }
+
+        void CheckPalaceBridge()
+        {
+            var start = city.ToLocal(59.9402750, 30.3094407);
+            var end = city.ToLocal(59.9421089, 30.3067344);
+            var along = (end - start).Normalized();
+            var across = along.Cross(Vector3.Up);
+            var piers = 0;
+            foreach (var station in new[] { .1694f, .3759f, .6241f, .8306f })
+            {
+                var axis = start.Lerp(end, station);
+                var block = builder.Build(Cell(axis), CancellationToken.None);
+                var stone = block.Surfaces.GetValueOrDefault(MapSurface.BridgeStone);
+                if (stone?.Colors is { } colors && stone.Vertices.Where((p, index) => colors[index] == new Color("#817f73") &&
+                    Math.Abs((p - axis).Dot(along)) < 8 && Math.Abs((p - axis).Dot(across)) < 22).Any())
+                    piers++;
+            }
+            Check(piers == 4, $"Дворцовый мост: {piers}/4 гранитных опор пятипролётной схемы");
+
+            var middle = start.Lerp(end, .5f);
+            var deck = builder.Build(Cell(middle), CancellationToken.None);
+            var crossing = Closest(deck.Roads, middle, 362796524);
+            var steel = deck.Surfaces.GetValueOrDefault(MapSurface.BridgeIron);
+            var metal = steel?.Colors is { } paints ? steel.Vertices.Where((p, index) => paints[index] == new Color("#485960") &&
+                Math.Abs((p - middle).Dot(across)) < 22).ToArray() : [];
+            Check(metal.Any(p => (p - middle).Dot(along) is > 1 and < 28) &&
+                metal.Any(p => (p - middle).Dot(along) is < -1 and > -28) &&
+                crossing.IsFinite() && metal.Max(p => p.Y) < crossing.Y + .25f,
+                "Дворцовый мост: два сведённых крыла и фермы ниже проезжей части");
+        }
+
+        void CheckBlagoveshchenskyBridge()
+        {
+            var start = city.ToLocal(59.9334346, 30.2908935);
+            var end = city.ToLocal(59.9361252, 30.2883154);
+            var along = (end - start).Normalized();
+            var across = along.Cross(Vector3.Up);
+            var piers = 0;
+            var pavilions = new List<Vector3>();
+            var surfaces = new Dictionary<Vector2I, SurfaceData?>();
+            foreach (var station in new[] { .108f, .235f, .380f, .537f, .682f, .808f, .924f })
+            {
+                var axis = start.Lerp(end, station);
+                var present = false;
+                foreach (var key in new[] { axis, axis - across * 23, axis + across * 23 }.Select(Cell).Distinct())
+                {
+                    if (!surfaces.TryGetValue(key, out var stone))
+                        surfaces.Add(key, stone = builder.Build(key, CancellationToken.None).Surfaces.GetValueOrDefault(MapSurface.BridgeStone));
+                    if (stone?.Colors is not { } paints) continue;
+                    present |= stone.Vertices.Where((p, index) => paints[index] == new Color("#817f73") &&
+                        Math.Abs((p - axis).Dot(along)) < 8 && Math.Abs((p - axis).Dot(across)) < 24).Any();
+                    foreach (var p in stone.Vertices.Where((p, index) => paints[index] == new Color("#c1b6a1")))
+                        if (pavilions.All(other => Horizontal(p - other).LengthSquared() > 8 * 8)) pavilions.Add(p);
+                }
+                if (present) piers++;
+            }
+            Check(piers == 7, $"Благовещенский мост: {piers}/7 опор под восьмью пролётами");
+            Check(pavilions.Count == 2, $"Благовещенский мост: {pavilions.Count}/2 павильонов у разводной части");
+        }
+
+        void CheckTrinityBridge()
+        {
+            var start = city.ToLocal(59.9464677, 30.3294119);
+            var end = city.ToLocal(59.9510448, 30.3255376);
+            var along = (end - start).Normalized();
+            var across = along.Cross(Vector3.Up);
+            var blocks = new Dictionary<Vector2I, StreamGeometry>();
+            var missing = new List<float>();
+            foreach (var station in new[] { .024f, .116f, .229f, .392f, .597f, .759f, .872f, .919f, .962f })
+            {
+                var axis = start.Lerp(end, station);
+                var nearby = new[] { axis, axis - across * 19, axis + across * 19 };
+                if (!nearby.Select(Field).Any(block => block.Surfaces.GetValueOrDefault(MapSurface.BridgeStone) is { Colors: { } colors } stone &&
+                    stone.Vertices.Where((p, index) => colors[index] == new Color("#817f73") &&
+                        Math.Abs((p - axis).Dot(along)) < 8 && Math.Abs((p - axis).Dot(across)) < 22).Any()))
+                    missing.Add(station);
+            }
+            Check(missing.Count == 0, $"Троицкий мост: {9 - missing.Count}/9 опор" +
+                (missing.Count == 0 ? "" : $" · пикеты {string.Join(", ", missing)}"));
+            var rightBank = Field(start.Lerp(end, .943f));
+            var masonry = rightBank.Surfaces.GetValueOrDefault(MapSurface.BridgeStone)?.Colors;
+            var lamps = blocks.Values.SelectMany(block => block.Props).Where(prop => prop.LampModel == BridgeLamp.Trinity).ToArray();
+            Check(masonry?.Contains(new Color("#bead93")) == true && lamps.Length >= 8,
+                $"Троицкий мост: каменная береговая аркада и {lamps.Length} фигурных фонарей");
+            if (lamps.Length >= 2) CheckBridgeLampDamage(lamps[0], lamps[1]);
+
+            StreamGeometry Field(Vector3 point)
+            {
+                var cell = Cell(point);
+                if (!blocks.TryGetValue(cell, out var block))
+                    blocks.Add(cell, block = builder.Build(cell, CancellationToken.None));
+                return block;
+            }
+        }
+
+        void CheckBolsheokhtinskyBridge()
+        {
+            var start = city.ToLocal(59.9427443, 30.3981798);
+            var end = city.ToLocal(59.9425736, 30.4042374);
+            var across = (end - start).Normalized().Cross(Vector3.Up);
+            var towers = new List<Vector3>();
+            foreach (var station in new[] { .424f, .576f })
+            {
+                var axis = start.Lerp(end, station);
+                foreach (var cell in new[] { axis, axis + across * 20 }.Select(Cell).Distinct())
+                {
+                    var block = builder.Build(cell, CancellationToken.None);
+                    var iron = block.Surfaces.GetValueOrDefault(MapSurface.BridgeIron);
+                    if (iron?.Colors is not { } paints) continue;
+                    foreach (var p in iron.Vertices.Where((p, index) => paints[index] == new Color("#627170") &&
+                        Horizontal(p - axis).LengthSquared() < 26 * 26))
+                        if (towers.All(other => Horizontal(other - p).LengthSquared() > 10 * 10)) towers.Add(p);
+                }
+            }
+            Check(towers.Count == 2, $"Большеохтинский мост: {towers.Count}/2 башен-маяков");
+
+            var arches = 0;
+            foreach (var station in new[] { .20f, .80f })
+            {
+                var point = start.Lerp(end, station);
+                var block = builder.Build(Cell(point), CancellationToken.None);
+                var road = Closest(block.Roads, point, 396198511);
+                var steel = block.Surfaces.GetValueOrDefault(MapSurface.BridgeIron);
+                if (road.IsFinite() && steel?.Colors is { } paints && steel.Vertices.Where((p, index) =>
+                    paints[index] == new Color("#4d6162") && Horizontal(p - point).LengthSquared() < 38 * 38 &&
+                    p.Y - road.Y > 21).Any()) arches++;
+            }
+            Check(arches == 2, $"Большеохтинский мост: {arches}/2 сквозных арок над полосами");
+        }
+
+        void CheckObukhovskyBridge()
+        {
+            var middle = city.ToLocal(59.8541667, 30.4936111);
+            var along = (city.ToLocal(59.8553903, 30.5072375) - city.ToLocal(59.8536441, 30.4847726)).Normalized();
+            var across = along.Cross(Vector3.Up);
+            var peaks = new List<Vector3>();
+            var cables = 0;
+            foreach (var sign in new[] { -1, 1 })
+            {
+                var axis = middle + along * (sign * 191);
+                var tiles = new[] { axis, axis - across * 54, axis + across * 54 }
+                    .SelectMany(p => new[] { p, p + along * 42, p - along * 42 }).Select(Cell).Distinct();
+                var vertices = tiles.Where(city.HasSourceCell)
+                    .Select(key => builder.Build(key, CancellationToken.None)).ToArray();
+                foreach (var block in vertices)
+                {
+                    if (block.Surfaces.GetValueOrDefault(MapSurface.FacadeArchitecture) is { Colors: { } trim })
+                        cables += trim.Count(color => color == new Color("#a7aeb0"));
+                    var pylons = block.Surfaces.GetValueOrDefault(MapSurface.BridgeIron);
+                    if (pylons?.Colors is not { } paints) continue;
+                    foreach (var p in pylons.Vertices.Where((p, index) => paints[index] == new Color("#aeb6b4") &&
+                        p.Y > 100 && Math.Abs((p - axis).Dot(along)) < 16 && Math.Abs((p - axis).Dot(across)) < 62))
+                        if (peaks.All(other => Horizontal(other - p).LengthSquared() > 19 * 19)) peaks.Add(p);
+                }
+            }
+            Check(peaks.Count == 4 && cables > 300,
+                $"Большой Обуховский мост: {peaks.Count}/4 верхушек пилонов и ванты над обоими полотнами");
+        }
+
+        void CheckNevaGrades()
+        {
+            foreach (var (name, lat, lon, firstWay, secondWay, minAboveWater, radius) in new[]
+            {
+                ("Александра Невского", 59.925753, 30.395821, 143868613L, 143874150L, 13.1f, 900),
+                ("Литейный", 59.951794, 30.349469, 305097475L, 775822956L, 9.4f, 620),
+                ("Володарский", 59.877677, 30.453003, 23084534L, 361733103L, 13.65f, 680),
+                ("Дворцовый", 59.941192, 30.308088, 362796524L, 362796525L, 7.1f, 480),
+                ("Благовещенский", 59.934780, 30.289604, 117802271L, 117802278L, 6.9f, 600),
+                ("Троицкий", 59.948756, 30.327474, 142545019L, 142545020L, 7.7f, 750),
+                ("Большеохтинский", 59.942659, 30.401209, 396198511L, 396198518L, 9.45f, 540),
+                ("Большой Обуховский", 59.854167, 30.493611, 31396432L, 177042611L, 32.10f, 1460)
+            })
+            {
+                var point = city.ToLocal(lat, lon);
+                var (network, _) = builder.RoadNetwork(point, radius, CancellationToken.None);
+                var first = Closest(network, point, firstWay);
+                var second = Closest(network, point, secondWay);
+                if (!first.IsFinite() || !second.IsFinite() || cache.Terrain is not { } terrain)
+                {
+                    Check(false, $"{name}: обе проезжие части и русло есть в кэше");
+                    continue;
+                }
+                var water = terrain.At(point.X, point.Z) - cache.Datum - .4f;
+                var measure = Math.Min(first.Y, second.Y) - water;
+                var steepest = network.Where(road => road.Way == firstWay || road.Way == secondWay)
+                    .SelectMany(road => road.Points.Zip(road.Points.Skip(1), (a, b) =>
+                        (At: CityData.Point(a), Slope: CityData.Point(b) - CityData.Point(a), road.Way)))
+                    .Where(item => Horizontal(item.Slope).Length() > .2f)
+                    .MaxBy(item => Math.Abs(item.Slope.Y) / Horizontal(item.Slope).Length());
+                var maximumGrade = Math.Abs(steepest.Slope.Y) / Horizontal(steepest.Slope).Length();
+                var peak = steepest.At;
+                var location = FormattableString.Invariant($"{peak.X:F2},{peak.Z:F2} · {steepest.Way}");
+                Check(measure >= minAboveWater && maximumGrade < .095f,
+                    $"{name}: полотно над водой {measure:F2} м, уклон {maximumGrade:P1} ({location}), целевая отметка от {minAboveWater:F2} м");
+            }
+        }
+
         void CheckRampFenceClipping()
         {
             var roadside = new StreamRoadside();
@@ -62,6 +422,9 @@ public partial class RoadStructuresCheck : Node3D
             var sameLevel = roadside.FreeSpans(a, b, 1, bridge: true).ToArray();
             var below = roadside.FreeSpans(a + Vector3.Down * 3, b + Vector3.Down * 3, 1, bridge: true).ToArray();
             var open = openCut.FreeSpans(a, b, 1).ToArray();
+            var junction = new StreamJunctions.Crossing([new(5, 0, -8), new(15, 0, -8), new(15, 0, -4), new(5, 0, -4)]);
+            var (levelWithJunction, levelMesh) = JunctionFence(0);
+            var (overJunction, upperMesh) = JunctionFence(1);
 
             Check(sameLevel.Length == 1 && sameLevel[0].A.IsEqualApprox(a) && sameLevel[0].B.X is > 10 and < 12,
                 "Ограждение заканчивается перед расширением съезда");
@@ -69,6 +432,19 @@ public partial class RoadStructuresCheck : Node3D
                 "Ограждение на нижнем уровне сохраняется под съездом");
             Check(open.Length == 1 && sameLevel.Length == 1 && open[0].B.IsEqualApprox(sameLevel[0].B),
                 "Открытый спуск освобождается от ограждений по всей ширине");
+            Check(levelWithJunction.Length == 2 && levelMesh > 0 && overJunction.Length == 1 &&
+                overJunction[0].CustomVisual && Mathf.IsEqualApprox(overJunction[0].Length, b.X - a.X) && upperMesh > 0,
+                "Модель и коллизия мостового ограждения над перекрёстком сохраняются, на уровне перекрёстка прерываются");
+
+            (StreetProp[] Props, int Vertices) JunctionFence(float height)
+            {
+                var props = new List<StreetProp>();
+                var art = new MeshTriangles();
+                StreetMapBuilder.AddFences([], [], [], [("test-bridge", 142545019, a with { Y = height }, b with { Y = height })],
+                    new StreamRoadside(), new Dictionary<StreamRoadside.Road, StreamRoadside.Join>(), new Rect2(-1, -9, 22, 6),
+                    point => point.Y, props, [junction], [], _ => false, [], default, art, CancellationToken.None);
+                return (props.ToArray(), art.Count);
+            }
         }
 
         void CheckRampContinuation(string label, double lat, double lon, long node, long fromWay, long toWay, float radius = 480)
@@ -127,12 +503,17 @@ public partial class RoadStructuresCheck : Node3D
             approachHalfWidth = approach.Width / 2;
         }
 
-        void CheckSharedStreet(string label, double lat, double lon, long firstWay, long secondWay)
+        void CheckSharedStreet(string label, double lat, double lon, long firstWay, long secondWay, bool sharedDeck = true)
         {
             var target = city.ToLocal(lat, lon);
             var (network, _) = builder.RoadNetwork(target, 500, CancellationToken.None);
             var first = Closest(network, target, firstWay);
             var second = Closest(network, target, secondWay);
+            if (!first.IsFinite() || !second.IsFinite())
+            {
+                Check(false, $"{label}: отсутствует одно из направлений");
+                return;
+            }
             var middle = (first + second) / 2;
             var across = Horizontal(second - first);
             var link = new Vector3(-across.Y, 0, across.X).Normalized();
@@ -151,8 +532,9 @@ public partial class RoadStructuresCheck : Node3D
                     var u = Horizontal(p - first).Dot(across) / across.LengthSquared();
                     return u is > .16f and < .84f && Math.Abs((p - middle).Dot(link)) < 32 && Math.Abs(p.Y - middle.Y) < 1;
                 }).ToArray();
-            Check(pavement == samples.Length && sidewalks == 0 && innerProps.Length == 0,
-                $"{label}: асфальт в {pavement}/{samples.Length} точках, тротуар в {sidewalks}, фонарей и ограждений между полосами {innerProps.Length}");
+            Check(sharedDeck ? pavement == samples.Length && sidewalks == 0 && innerProps.Length == 0 : pavement == 0,
+                $"{label}: асфальт в {pavement}/{samples.Length} точках, тротуар в {sidewalks}, фонарей и ограждений между полосами {innerProps.Length}" +
+                (sharedDeck && innerProps.Length > 0 ? $" · {string.Join(", ", innerProps.Take(4).Select(DescribeProp))}" : ""));
 
             if (label == "Дворцовый мост")
             {
@@ -165,6 +547,14 @@ public partial class RoadStructuresCheck : Node3D
             static bool Covers(StreamGeometry block, MapSurface surface, Vector3 point) =>
                 block.Surfaces.TryGetValue(surface, out var data) && data.Vertices.Chunk(3).Any(face =>
                     Geometry2D.IsPointInPolygon(Horizontal(point), face.Select(Horizontal).ToArray()));
+
+            string DescribeProp(StreetProp prop)
+            {
+                var p = CityData.Point(prop.Point);
+                var a = Closest(network, p, firstWay);
+                var b = Closest(network, p, secondWay);
+                return $"{prop.Id} {p}, проезды Y={a.Y:F2}/{b.Y:F2}";
+            }
         }
 
         void CheckRail(double lat, double lon, long way, string label, MapSurface surface)
@@ -353,6 +743,38 @@ public partial class RoadStructuresCheck : Node3D
             point = a.Lerp(b, t);
         }
         return point;
+    }
+
+    private void CheckBridgeLampDamage(StreetProp broken, StreetProp standing)
+    {
+        var decoration = new CityDecoration();
+        var tile = new Node3D();
+        AddChild(tile);
+        decoration.Populate(tile, [broken, standing]);
+        var body = tile.GetChildren().OfType<CityObstacle>().Single(pole => pole.Prop.Id == broken.Id);
+        var batch = tile.GetChildren().OfType<MultiMeshInstance3D>().SingleOrDefault()?.Multimesh;
+        Check(batch?.VisibleInstanceCount == 2, "Троицкий мост: оба фигурных фонаря видны перед ударом");
+        body.Hit(499, 12, Vector3.Forward * 12);
+        Check(batch?.VisibleInstanceCount == 2 && body.CollisionLayer == 1, "Троицкий мост: слабый удар оставляет фонарь на месте");
+        body.Hit(550, 12, Vector3.Forward * 12);
+        var debris = tile.GetNodeOrNull<RigidBody3D>("StreetDebris");
+        var visual = debris?.GetNodeOrNull<Node3D>("Visual")?.GetChildren().OfType<MeshInstance3D>().ToArray();
+        Check(batch?.VisibleInstanceCount == 1 && body.CollisionLayer == 0 && visual?.Length == 1 && visual[0].Mesh == batch.Mesh,
+            "Троицкий мост: исчезает одна стойка, коллизия уходит с полотна, обломок сохраняет исходную модель");
+        if (DisplayServer.GetName() != "headless")
+            Check(batch?.GetInstanceTransform(0).Origin.IsEqualApprox(CityData.Point(standing.Point)) == true,
+                "Троицкий мост: соседний фонарь остаётся на прежнем месте");
+        RemoveChild(tile);
+        tile.QueueFree();
+
+        var reloaded = new Node3D();
+        AddChild(reloaded);
+        decoration.Populate(reloaded, [broken, standing]);
+        var poles = reloaded.GetChildren().OfType<CityObstacle>().ToArray();
+        Check(poles.Length == 1 && poles[0].Prop.Id == standing.Id &&
+            reloaded.GetChildren().OfType<MultiMeshInstance3D>().SingleOrDefault()?.Multimesh.VisibleInstanceCount == 1,
+            "Троицкий мост: сбитый фонарь не возвращается при загрузке квартала");
+        reloaded.QueueFree();
     }
 
     private void Check(bool success, string message)

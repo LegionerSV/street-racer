@@ -30,7 +30,8 @@ internal sealed partial class StreetMapBuilder
             var t = j / (float)count;
             var p = a.Lerp(b, t);
             var station = road.Station[i - 1] + t * distance;
-            var h = structure ? levels.StructureHeight(road, station) : terrain(p.X, p.Z) + levels.BridgeApproachOffset(road, station);
+            var h = structure ? levels.StructureHeight(road, station) :
+                levels.SurfaceHeight(road, station, p, terrain(p.X, p.Z));
             p.Y = h + .14f + (corrected ? levels.Lift(road, i, t) : 0);
             points[j] = p;
         }
@@ -93,7 +94,7 @@ internal sealed partial class StreetMapBuilder
                 }
             }
         }
-        return RoadLevels.Find(plans.Values, RoadHeight);
+        return RoadLevels.Find(plans.Values, RoadHeight, NevaBridgeArt.RoadGrades(city, cache, plans.Keys.ToHashSet()));
 
         RoadPlan? ReadPlan(MapWay way, MapTile tile)
         {

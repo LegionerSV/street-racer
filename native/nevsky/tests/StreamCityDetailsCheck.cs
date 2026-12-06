@@ -13,6 +13,7 @@ public partial class StreamCityDetailsCheck : Node3D
     private int failures, settled;
     private ulong began;
     private PlayerCar? car;
+    private Vector3? obeliskStep;
     private Vector3 driveStart, driveDirection;
     private int driveTicks;
     private bool droveOnJunction;
@@ -56,15 +57,430 @@ public partial class StreamCityDetailsCheck : Node3D
         CheckLandmarkColour();
         CheckJunctionRules();
         CheckWaterfrontRules();
+        (Vector3 Point, SurfaceData Mesh)? obeliskSample = null;
         if (OS.GetCmdlineUserArgs().Contains("--osm-monument-check"))
         {
-            CheckColumnShell(Build(59.94467, 30.3050313), "Северная Ростральная колонна");
-            CheckColumnShell(Build(59.9431034, 30.3068997), "Южная Ростральная колонна");
+            CheckRostralColumn(Build(59.94467, 30.3050313), "Северная Ростральная колонна");
+            CheckRostralColumn(Build(59.9431034, 30.3068997), "Южная Ростральная колонна");
             var (monument, position) = Build(59.9390433, 30.3158163);
             Check(monument.Surfaces.TryGetValue(MapSurface.MonumentStone, out var stone) &&
                 stone.Vertices.Any(p => Near(p, position, 8)) &&
                 (monument.Surfaces.GetValueOrDefault(MapSurface.FacadeGlass)?.Vertices.All(p => !Near(p, position, 8)) ?? true),
                 "Александровская колонна и её постамент собраны из тайла без фасадного стекла");
+            var columnBase = stone?.Vertices.Where(p => Near(p, position, 8)).Select(p => p.Y).DefaultIfEmpty().Min() ?? 0;
+            var sculpture = monument.Surfaces.GetValueOrDefault(MapSurface.MonumentBronze)?.Vertices
+                .Where(p => Near(p, position, 8)).ToArray() ?? [];
+            var wings = sculpture.Where(p => p.Y > columnBase + 43 && p.Y < columnBase + 45.5f).ToArray();
+            Check(sculpture.Any(p => p.Y > columnBase + 5 && p.Y < columnBase + 8) && wings.Length > 100 &&
+                Math.Abs(sculpture.Max(p => p.Y) - columnBase - 47.5f) < .35f,
+                "Александровская колонна: бронзовые рельефы, объёмный ангел с крыльями и крест на высоте 47,5 м");
+
+            var (obelisk, obeliskPosition) = Build(59.9309467, 30.3618665);
+            var granite = Nearby(MapSurface.MonumentStone);
+            var bronze = Nearby(MapSurface.MonumentBronze);
+            var gold = Nearby(MapSurface.RoofGold);
+            var baseHeight = granite.Select(p => p.Y).DefaultIfEmpty().Min();
+            var shaft = granite.Where(p => p.Y > baseHeight + 20).ToArray();
+            Check(shaft.Length > 0 && shaft.All(p => Near(p, obeliskPosition, 2)) &&
+                bronze.Length > 0 && bronze.Max(p => p.Y) < baseHeight + 12 && gold.Length > 0 &&
+                Math.Abs(gold.Max(p => p.Y) - baseHeight - 36) < 1,
+                "Площадь Восстания: узкий гранитный обелиск с бронзовым декором и золотой звездой на высоте 36 м");
+            if (obelisk.Surfaces.TryGetValue(MapSurface.MonumentStone, out var obeliskStone) && granite.Length > 0)
+            {
+                obeliskStep = (obeliskPosition with { Y = baseHeight + 1.18f }) + Vector3.Right * 3;
+                obeliskSample = (obeliskPosition, obeliskStone);
+            }
+
+            Vector3[] Nearby(MapSurface surface) => obelisk.Surfaces.GetValueOrDefault(surface)?.Vertices
+                .Where(p => Near(p, obeliskPosition, 9)).ToArray() ?? [];
+
+            var (gate, gatePosition) = Build(59.8914036, 30.3194286);
+            var gateStone = gate.Surfaces.GetValueOrDefault(MapSurface.BridgeStone)?.Vertices
+                .Where(p => Near(p, gatePosition, 19)).ToArray() ?? [];
+            var gateIron = gate.Surfaces.GetValueOrDefault(MapSurface.BridgeIron)?.Vertices
+                .Where(p => Near(p, gatePosition, 19)).ToArray() ?? [];
+            var gateFloor = gateStone.Select(p => p.Y).DefaultIfEmpty().Min();
+            var gateBronze = gate.Surfaces.GetValueOrDefault(MapSurface.MonumentBronze)?.Vertices
+                .Where(p => Near(p, gatePosition, 19)).ToArray() ?? [];
+            var supports = new List<Vector3>();
+            foreach (var point in gateIron.Where(p => Math.Abs(p.Y - gateFloor - 8.15f) < .02f))
+                if (supports.All(center => !Near(point, center, 3))) supports.Add(point);
+            Check(supports.Count == 12 && supports.All(p => !Near(p, gatePosition, 2)) && gateBronze.Length > 0 &&
+                Math.Abs(gateBronze.Max(p => p.Y) - gateFloor - 23.89f) < .25f,
+                "Московские ворота: двенадцать раздельных чугунных колонн и открытый центральный пролёт");
+            Check(gate.Surfaces.GetValueOrDefault(MapSurface.GateInscription)?.UV is { Length: 12 } &&
+                GD.Load<Texture2D>(MoscowGateArt.LetteringPath) is { } lettering && lettering.GetWidth() == 2048,
+                "Московские ворота: русская и латинская надписи имеют раздельную развёртку и текстуру");
+
+            var (pushkin, pushkinPosition) = Build(59.937269, 30.331653);
+            var pedestal = pushkin.Surfaces.GetValueOrDefault(MapSurface.MonumentStone)?.Vertices
+                .Where(p => Near(p, pushkinPosition, 2.5f)).ToArray() ?? [];
+            var statue = pushkin.Surfaces.GetValueOrDefault(MapSurface.MonumentBronze)?.Vertices
+                .Where(p => Near(p, pushkinPosition, 3)).ToArray() ?? [];
+            var pushkinFloor = pedestal.Select(p => p.Y).DefaultIfEmpty().Min();
+            Check(pedestal.Length > 0 && statue.Length > 0 && Math.Abs(pedestal.Max(p => p.Y) - pushkinFloor - 4.5f) < .25f &&
+                Math.Abs(statue.Max(p => p.Y) - pushkinFloor - 8.6f) < .25f &&
+                statue.Any(p => p.X < pushkinPosition.X - 1.65f && p.Y > pushkinFloor + 6 && p.Y < pushkinFloor + 8.2f),
+                "Площадь Искусств: гранитный постамент и бронзовая фигура Пушкина с вытянутой правой рукой");
+
+            var (singer, _) = Build(59.93587, 30.32590);
+            var singerTower = city.ToLocal(59.935651, 30.325994);
+            var glazing = singer.Surfaces.GetValueOrDefault(MapSurface.LandmarkGlazing)?.Vertices
+                .Where(p => Near(p, singerTower, 3.4f)).ToArray() ?? [];
+            var globeTop = glazing.Select(p => p.Y).DefaultIfEmpty().Max();
+            var globe = glazing.Where(p => p.Y >= globeTop - 2.82f).ToArray();
+            Check(globe.Length > 100 && Math.Abs(globe.Max(p => p.X) - globe.Min(p => p.X) - 2.8f) < .1f &&
+                glazing.Any(p => p.Y < globeTop - 9),
+                "Дом Зингера: стеклянный купол и отдельный глобус диаметром 2,8 м");
+
+            var (dvor, _) = Build(59.9333878064, 30.3314889596);
+            var nevskyArcade = city.ToLocal(59.9343556, 30.3315104);
+            var plaster = dvor.Surfaces.GetValueOrDefault(MapSurface.MonumentPlaster);
+            var arches = plaster?.Vertices.Where((p, index) => Near(p, nevskyArcade, 13) &&
+                plaster.Normals[index].Y is > -.98f and < -.18f).ToArray() ?? [];
+            Check(arches.Length > 80 && arches.Max(p => p.Y) - arches.Min(p => p.Y) > 4.5f &&
+                dvor.Surfaces.GetValueOrDefault(MapSurface.FacadeGlass)?.Vertices.Any(p => Near(p, nevskyArcade, 13)) == true,
+                "Гостиный двор: два яруса арок и ряд витрин в глубине наружной галереи");
+
+            var (palace, _) = Build(59.93873, 30.33234);
+            var portico = city.ToLocal(59.93848, 30.33221);
+            var ornaments = palace.Surfaces.GetValueOrDefault(MapSurface.FacadeArchitecture)?.Vertices
+                .Where(p => Near(p, portico, 17.5f)).ToArray() ?? [];
+            var plinth = palace.Surfaces.GetValueOrDefault(MapSurface.MonumentStone)?.Vertices
+                .Where(p => Near(p, portico, 17.5f)).ToArray() ?? [];
+            var palaceFloor = plinth.Select(p => p.Y).DefaultIfEmpty().Min();
+            var columns = new List<Vector3>();
+            foreach (var point in ornaments.Where(p => Math.Abs(p.Y - palaceFloor - 10.64f) < .02f))
+                if (columns.All(center => !Near(point, center, 2.4f))) columns.Add(point);
+            Check(columns.Count == 8 && ornaments.Max(p => p.Y) > palaceFloor + 20,
+                "Михайловский дворец: восемь раздельных колонн главного портика и фронтон");
+
+            var (theatre, _) = Build(59.9318, 30.33618);
+            var theatreFront = city.ToLocal(59.9321288, 30.3363403);
+            var stageStone = theatre.Surfaces.GetValueOrDefault(MapSurface.MonumentStone)?.Vertices
+                .Where(p => Near(p, theatreFront, 24)).ToArray() ?? [];
+            var stageFloor = stageStone.Select(p => p.Y).DefaultIfEmpty().Min();
+            var loggia = theatre.Surfaces.GetValueOrDefault(MapSurface.FacadeArchitecture)?.Vertices
+                .Where(p => Near(p, theatreFront, 14) && Math.Abs(p.Y - stageFloor - 10.64f) < .02f) ?? [];
+            var loggiaColumns = new List<Vector3>();
+            foreach (var point in loggia)
+                if (loggiaColumns.All(center => !Near(point, center, 2.4f))) loggiaColumns.Add(point);
+            Check(loggiaColumns.Count == 6 && theatre.Surfaces.GetValueOrDefault(MapSurface.MonumentBronze)?.Vertices
+                .Any(p => Near(p, theatreFront, 7) && p.Y > stageFloor + 27) == true,
+                "Александринский театр: шестиколонная лоджия и квадрига над аттиком");
+
+            var (exchange, exchangePosition) = Build(59.943486, 30.304601);
+            var podium = exchange.Surfaces.GetValueOrDefault(MapSurface.MonumentStone)?.Vertices
+                .Where(p => Near(p, exchangePosition, 60)).ToArray() ?? [];
+            var exchangeFloor = podium.Select(p => p.Y).DefaultIfEmpty().Min();
+            var peristyle = exchange.Surfaces.GetValueOrDefault(MapSurface.MonumentPlaster)?.Vertices
+                .Where(p => Near(p, exchangePosition, 50) && Math.Abs(p.Y - exchangeFloor - 8.18f) < .02f) ?? [];
+            var exchangeColumns = new List<Vector3>();
+            foreach (var point in peristyle)
+                if (exchangeColumns.All(center => !Near(point, center, 2.45f))) exchangeColumns.Add(point);
+            Check(exchangeColumns.Count == 44 && podium.Any(p => Math.Abs(p.Y - exchangeFloor - 3.18f) < .04f) &&
+                exchange.Surfaces.GetValueOrDefault(MapSurface.FacadeArchitecture)?.Vertices
+                    .Any(p => Near(p, exchangePosition, 45) && p.Y > exchangeFloor + 29) == true,
+                "Биржа: сорок четыре раздельные дорические колонны, гранитный стилобат и скульптура фронтона");
+
+            var (museum, _) = Build(59.94159, 30.30424);
+            var tower = city.ToLocal(59.94152, 30.30451);
+            var museumBase = museum.Surfaces.GetValueOrDefault(MapSurface.MonumentStone)?.Vertices
+                .Where(p => Near(p, tower, 45)).Select(p => p.Y).DefaultIfEmpty().Min() ?? 0;
+            var towerCovers = museum.Surfaces.GetValueOrDefault(MapSurface.RoofCopper)?.Vertices
+                .Where(p => Near(p, tower, 10)).ToArray() ?? [];
+            var armillary = museum.Surfaces.GetValueOrDefault(MapSurface.RoofGold)?.Vertices
+                .Where(p => Near(p, tower, 4) && p.Y > museumBase + 45).ToArray() ?? [];
+            Check(towerCovers.Any(p => p.Y > museumBase + 29 && p.Y < museumBase + 36) &&
+                towerCovers.Any(p => p.Y > museumBase + 41) && armillary.Length > 90 &&
+                armillary.Max(p => p.Y) - museumBase is > 47 and < 50,
+                "Кунсткамера: кровли ярусов центральной башни и ажурная армиллярная сфера");
+
+            var (opera, _) = Build(59.92558, 30.29602);
+            var entrance = city.ToLocal(59.925812, 30.296581);
+            var operaBase = opera.Surfaces.GetValueOrDefault(MapSurface.MonumentStone)?.Vertices
+                .Where(p => Near(p, entrance, 30)).Select(p => p.Y).DefaultIfEmpty().Min() ?? 0;
+            var operaPortico = opera.Surfaces.GetValueOrDefault(MapSurface.FacadeArchitecture)?.Vertices
+                .Where(p => Near(p, entrance, 14)).ToArray() ?? [];
+            var operaRoof = opera.Surfaces.GetValueOrDefault(MapSurface.RoofCopper)?.Vertices
+                .Where(p => Near(p, entrance, 51)).ToArray() ?? [];
+            Check(operaPortico.Any(p => Math.Abs(p.Y - operaBase - 6.87f) < .02f) &&
+                operaRoof.Any(p => p.Y > operaBase + 32) &&
+                opera.Surfaces.GetValueOrDefault(MapSurface.FacadeGlass)?.Vertices
+                    .Any(p => Near(p, entrance, 44) && p.Y > operaBase + 26) == true,
+                "Мариинский театр: козырёк парадного входа, верхние окна зала и кровельный фонарь");
+
+            var (institute, instituteFront) = Build(59.94628, 30.39624);
+            var smolnySteps = institute.Surfaces.GetValueOrDefault(MapSurface.MonumentStone)?.Vertices
+                .Where(p => Near(p, instituteFront, 17)).ToArray() ?? [];
+            var smolnyFloor = smolnySteps.Select(p => p.Y).DefaultIfEmpty().Min();
+            var instituteColumns = new List<Vector3>();
+            var instituteTrim = institute.Surfaces.GetValueOrDefault(MapSurface.FacadeArchitecture)?.Vertices
+                .Where(p => Near(p, instituteFront, 19) && Math.Abs(p.Y - smolnyFloor - 8.37f) < .02f) ?? [];
+            foreach (var point in instituteTrim)
+                if (instituteColumns.All(columnCenter => !Near(point, columnCenter, 2.5f))) instituteColumns.Add(point);
+            Check(instituteColumns.Count == 8 && institute.Surfaces.GetValueOrDefault(MapSurface.RoofSeam)?.Vertices
+                .Any(p => Near(p, instituteFront, 8) && p.Y > smolnyFloor + 18.6f) == true &&
+                institute.Surfaces.GetValueOrDefault(MapSurface.FacadeGlass)?.Vertices
+                    .Any(p => Near(p, instituteFront, 61) && !Near(p, instituteFront, 50)) == true,
+                "Смольный институт: восемь колонн над аркадой, фронтон и окна парадных крыльев");
+
+            var (horseman, riderPosition) = Build(59.9364084, 30.3021774);
+            var boulder = horseman.Surfaces.GetValueOrDefault(MapSurface.MonumentStone)?.Vertices
+                .Where(p => Near(p, riderPosition, 9)).ToArray() ?? [];
+            var equestrian = horseman.Surfaces.GetValueOrDefault(MapSurface.MonumentBronze)?.Vertices
+                .Where(p => Near(p, riderPosition, 7)).ToArray() ?? [];
+            var boulderFloor = boulder.Select(p => p.Y).DefaultIfEmpty().Min();
+            var senateAxis = new Vector3(-.592f, 0, -.806f);
+            Check(boulder.Length > 240 && boulder.Max(p => p.Y) - boulderFloor is > 5 and < 5.5f &&
+                equestrian.Length > 1600 && equestrian.Max(p => p.Y) - boulderFloor is > 9.5f and < 10.75f &&
+                equestrian.Any(p => (p - riderPosition).Dot(senateAxis) > 3.8f && p.Y > boulderFloor + 7),
+                "Медный всадник: гранитная скала, вздыбленный конь и силуэт вытянутой руки");
+
+            var (nicholas, isaacCenter) = Build(59.9321040, 30.3084347);
+            var monumentGranite = nicholas.Surfaces.GetValueOrDefault(MapSurface.MonumentStone)?.Vertices
+                .Where(p => Near(p, isaacCenter, 8)).ToArray() ?? [];
+            var isaacFloor = monumentGranite.Select(p => p.Y).DefaultIfEmpty().Min();
+            var monumentBronze = nicholas.Surfaces.GetValueOrDefault(MapSurface.MonumentBronze)?.Vertices
+                .Where(p => Near(p, isaacCenter, 7)).ToArray() ?? [];
+            var allegories = monumentBronze.Where(p => !Near(p, isaacCenter, 2.8f) && p.Y - isaacFloor is > 7.3f and < 9).ToArray();
+            var squareAcross = Vector3.Up.Cross(senateAxis);
+            Check(monumentGranite.Length > 250 && monumentGranite.Max(p => p.Y) - isaacFloor is > 10 and < 10.65f &&
+                monumentBronze.Length > 1500 && monumentBronze.Max(p => p.Y) - isaacFloor is > 16 and < 16.65f &&
+                new[] { -1, 1 }.All(front => new[] { -1, 1 }.All(side => allegories.Any(p =>
+                    front * (p - isaacCenter).Dot(senateAxis) > 1.02f && side * (p - isaacCenter).Dot(squareAcross) > 1.25f))),
+                "Николай I: овальный многоярусный постамент, четыре аллегории и шестиметровая конная фигура");
+
+            var (catherine, ostrovskyCenter) = Build(59.93335995, 30.33696255);
+            var ostrovskyPedestal = catherine.Surfaces.GetValueOrDefault(MapSurface.MonumentStone)?.Vertices
+                .Where(p => Near(p, ostrovskyCenter, 6)).ToArray() ?? [];
+            var gardenHeight = ostrovskyPedestal.Select(p => p.Y).DefaultIfEmpty().Min();
+            var catherineBronze = catherine.Surfaces.GetValueOrDefault(MapSurface.MonumentBronze)?.Vertices
+                .Where(p => Near(p, ostrovskyCenter, 5)).ToArray() ?? [];
+            var companionShoulders = catherineBronze.Where(p => Math.Abs(p.Y - gardenHeight - 8.44f) < .02f).ToArray();
+            var nevskyAxis = new Vector3(.20f, 0, -.98f).Normalized();
+            var companions = new[] { -159, -116, -77, -37, 0, 37, 76, 118, 160 }.Count(angle =>
+            {
+                var axis = nevskyAxis.Rotated(Vector3.Up, Mathf.DegToRad(angle));
+                var side = axis.Cross(Vector3.Up);
+                return companionShoulders.Any(p => (p - ostrovskyCenter).Dot(axis) > 2.35f &&
+                    Math.Abs((p - ostrovskyCenter).Dot(side)) < .30f);
+            });
+            Check(ostrovskyPedestal.Length > 250 && ostrovskyPedestal.Max(p => p.Y) - gardenHeight is > 10.6f and < 11.05f &&
+                catherineBronze.Any(p => p.Y - gardenHeight is > 14.85f and < 15.10f),
+                "Екатерина II: пьедестал и бронзовая фигура высотой около 15 м");
+            Check(companions == 9, $"Екатерина II: фигуры у основания присутствуют в девяти секторах, найдено {companions}");
+
+            var (narva, stachek) = Build(59.900912, 30.273853);
+            var narvaStone = narva.Surfaces.GetValueOrDefault(MapSurface.MonumentStone)?.Vertices
+                .Where(p => Near(p, stachek, 15)).ToArray() ?? [];
+            var gateGround = narvaStone.Select(p => p.Y).DefaultIfEmpty().Min() + .40f;
+            var narvaAxis = new Vector3(.907f, 0, -.421f).Normalized();
+            var narvaFront = narvaAxis.Cross(Vector3.Up);
+            var narvaWalls = narva.Surfaces.GetValueOrDefault(MapSurface.MonumentBronze)?.Vertices
+                .Where(p => Near(p, stachek, 15)).ToArray() ?? [];
+            var inside = stachek with { Y = gateGround + 6 };
+            var opens = narvaWalls.Chunk(3).Where(face => face.Length == 3).All(face =>
+                Geometry3D.SegmentIntersectsTriangle(inside + narvaFront * 8, inside - narvaFront * 8,
+                    face[0], face[1], face[2]).VariantType == Variant.Type.Nil);
+            var narvaHorses = narvaWalls.Where(p => Math.Abs(p.Y - gateGround - 24.65f) < .19f &&
+                (p - stachek).Dot(narvaFront) > 1).Select(p => (p - stachek).Dot(narvaAxis)).ToArray();
+            Check(opens && narvaWalls.Any(p => Math.Abs(p.Y - gateGround - 14.85f) < .02f && Near(p, stachek, 6)) &&
+                narvaHorses.Length > 30 && narvaHorses.Max() - narvaHorses.Min() > 8 &&
+                narvaWalls.Any(p => p.Y > gateGround + 30.7f && Near(p, stachek, 7)),
+                "Нарвские ворота: открытый арочный пролёт и шестёрка коней под фигурой Ники");
+            var narvaLettering = narva.Surfaces.GetValueOrDefault(MapSurface.NarvaInscription);
+            Check(GD.Load<Texture2D>(NarvaGateArt.LetteringPath)?.GetImage().HasMipmaps() == true &&
+                narvaLettering?.UV?.Any(uv => uv.Y < .25f) == true && narvaLettering.UV.Any(uv => uv.Y > .75f),
+                "Нарвские ворота: обе надписи используют текстуру с уровнями детализации");
+
+            var (kazan, kazanCenter) = Build(59.934219, 30.324572);
+            var kazanStone = kazan.Surfaces.GetValueOrDefault(MapSurface.MonumentStone)?.Vertices
+                .Where(p => Near(p, kazanCenter, 100)).ToArray() ?? [];
+            var kazanGround = kazanStone.Select(p => p.Y).DefaultIfEmpty().Min() + .55f;
+            var kazanAxis = new Vector3(.956f, 0, .294f).Normalized();
+            var kazanNorth = Vector3.Up.Cross(kazanAxis);
+            var galleryColumns = new List<Vector3>();
+            var galleryVertices = kazan.Surfaces.GetValueOrDefault(MapSurface.MonumentPlaster)?.Vertices
+                .Where(p => (p - kazanCenter).Dot(kazanNorth) > 18 &&
+                    Math.Abs((p - kazanCenter).Dot(kazanAxis)) > 14 && Math.Abs(p.Y - kazanGround - 8.29f) < .02f) ?? [];
+            foreach (var point in galleryVertices)
+                if (galleryColumns.All(columnCenter => !Near(point, columnCenter, 1.65f))) galleryColumns.Add(point);
+            var cupola = kazan.Surfaces.GetValueOrDefault(MapSurface.RoofCopper)?.Vertices
+                .Where(p => Near(p, kazanCenter, 20)).ToArray() ?? [];
+            var cross = kazan.Surfaces.GetValueOrDefault(MapSurface.RoofGold)?.Vertices
+                .Where(p => Near(p, kazanCenter, 5)).ToArray() ?? [];
+            Check(galleryColumns.Count == 96 && cupola.Any(p => p.Y > kazanGround + 55) &&
+                cross.Any(p => p.Y - kazanGround is > 71.2f and < 71.9f),
+                $"Казанский собор: купол и крест около 71,5 м, раздельных колонн в крыльях {galleryColumns.Count} из 96 " +
+                $"(основание {kazanGround:F2} м, купол {cupola.Select(p => p.Y).DefaultIfEmpty().Max():F2} м, " +
+                $"крест {cross.Select(p => p.Y).DefaultIfEmpty().Max():F2} м)");
+
+            var (staff, staffSquare) = Build(59.93806, 30.31724);
+            var staffStone = staff.Surfaces.GetValueOrDefault(MapSurface.MonumentStone)?.Vertices
+                .Where(p => Near(p, staffSquare, 22)).ToArray() ?? [];
+            var staffGround = staffStone.Select(p => p.Y).DefaultIfEmpty().Min() + .52f;
+            var staffAxis = new Vector3(.815f, 0, -.579f).Normalized();
+            var staffFront = Vector3.Up.Cross(staffAxis);
+            var mainArch = staff.Surfaces.GetValueOrDefault(MapSurface.MonumentPlaster)?.Vertices
+                .Where(p => Near(p, staffSquare, 20)).ToArray() ?? [];
+            var aperture = city.ToLocal(59.9381034, 30.317203) with { Y = staffGround + 4.5f };
+            var throughArch = mainArch.Chunk(3).Where(face => face.Length == 3).All(face =>
+                Geometry3D.SegmentIntersectsTriangle(aperture + staffFront * 5, aperture - staffFront * 13,
+                    face[0], face[1], face[2]).VariantType == Variant.Type.Nil);
+            var staffChariot = staff.Surfaces.GetValueOrDefault(MapSurface.MonumentBronze)?.Vertices
+                .Where(p => Near(p, staffSquare, 13) && p.Y > staffGround + 28.5f).ToArray() ?? [];
+            Check(throughArch && mainArch.Any(p => Near(p, staffSquare, 8) && p.Y - staffGround is > 19.8f and < 20.5f) &&
+                staffChariot.Length > 800 && staffChariot.Max(p => p.Y) > staffGround + 34,
+                "Главный штаб: проход под аркой сохранён, над сводом установлена колесница");
+
+            var (admiralty, _) = Build(59.93746, 30.308646);
+            var admiraltyTower = city.ToLocal(59.937489, 30.308588);
+            var towerGold = admiralty.Surfaces.GetValueOrDefault(MapSurface.RoofGold)?.Vertices
+                .Where(p => Near(p, admiraltyTower, 5)).ToArray() ?? [];
+            var archTower = admiralty.Surfaces.GetValueOrDefault(MapSurface.MonumentPlaster)?.Vertices
+                .Where(p => Near(p, admiraltyTower, 18)).ToArray() ?? [];
+            var admiraltyBase = admiralty.Surfaces.GetValueOrDefault(MapSurface.MonumentStone)?.Vertices
+                .Where(p => Near(p, admiraltyTower, 17)).Select(p => p.Y).DefaultIfEmpty().Min() + .51f ?? 0;
+            var ship = towerGold.Where(p => p.Y > admiraltyBase + 70.45f).ToArray();
+            Check(ship.Length > 90 && ship.Max(p => p.Y) - admiraltyBase is > 71.8f and < 72.65f &&
+                ship.Max(p => p.X) - ship.Min(p => p.X) > 1.55f &&
+                archTower.Any(p => p.Y - admiraltyBase is > 11.6f and < 12.35f),
+                $"Адмиралтейство: арка, шпиль и кораблик (основание {admiraltyBase:F2} м, " +
+                $"кораблик {ship.Select(p => p.Y).DefaultIfEmpty().Max():F2} м, {ship.Length} вершин, " +
+                $"ширина {ship.Select(p => p.X).DefaultIfEmpty().Max() - ship.Select(p => p.X).DefaultIfEmpty().Min():F2} м, " +
+                $"арка {archTower.Length} вершин)");
+
+            var (fortressChurch, _) = Build(59.95020, 30.31650);
+            var bellTower = city.ToLocal(59.9501033, 30.3160346);
+            var bellStone = fortressChurch.Surfaces.GetValueOrDefault(MapSurface.MonumentStone)?.Vertices
+                .Where(p => Near(p, bellTower, 13)).ToArray() ?? [];
+            var bellFloor = bellStone.Select(p => p.Y).DefaultIfEmpty().Min() + .55f;
+            var goldenSpire = fortressChurch.Surfaces.GetValueOrDefault(MapSurface.RoofGold)?.Vertices
+                .Where(p => Near(p, bellTower, 6)).ToArray() ?? [];
+            var belfry = fortressChurch.Surfaces.GetValueOrDefault(MapSurface.FacadeGlass)?.Vertices
+                .Where(p => Near(p, bellTower, 9)).ToArray() ?? [];
+            Check(goldenSpire.Any(p => p.Y - bellFloor is > 122 and < 123) &&
+                goldenSpire.Where(p => p.Y > bellFloor + 118).Any(p => !Near(p, bellTower, 1.15f)) &&
+                belfry.Any(p => p.Y - bellFloor is > 24 and < 37) && belfry.Any(p => p.Y - bellFloor is > 45 and < 58),
+                "Петропавловский собор: многоярусная колокольня, золотой шпиль 122,5 м, ангел и крест");
+
+            var (westFortress, trubetskoy) = Build(59.94810, 30.31270);
+            var (eastFortress, gosudarev) = Build(59.95000, 30.32163);
+            var westFacing = westFortress.Surfaces.GetValueOrDefault(MapSurface.FacadeArchitecture)?.Vertices
+                .Where(p => Near(p, trubetskoy, 31)).ToArray() ?? [];
+            var eastFacing = eastFortress.Surfaces.GetValueOrDefault(MapSurface.FacadeArchitecture)?.Vertices
+                .Where(p => Near(p, gosudarev, 30)).ToArray() ?? [];
+            Check(westFacing.Length > 240 && eastFacing.Length > 220 &&
+                westFacing.Max(p => p.Y) - westFacing.Min(p => p.Y) > 8.5f &&
+                eastFacing.Max(p => p.Y) - eastFacing.Min(p => p.Y) > 8.5f,
+                "Петропавловская крепость: облицовка бастионов загружается в обоих крайних кварталах");
+
+            var (smolny, _) = Build(59.94895, 30.39540);
+            var smolnyCenter = city.ToLocal(59.9488764, 30.395446);
+            var cathedralGold = smolny.Surfaces.GetValueOrDefault(MapSurface.RoofGold)?.Vertices
+                .Where(p => Near(p, smolnyCenter, 19)).ToArray() ?? [];
+            var cathedralsStone = smolny.Surfaces.GetValueOrDefault(MapSurface.MonumentStone)?.Vertices
+                .Where(p => Near(p, smolnyCenter, 38)).ToArray() ?? [];
+            var smolnyBase = cathedralsStone.Select(p => p.Y).DefaultIfEmpty().Min() + .55f;
+            var cornerSpikes = new[] { -1, 1 }.Count(x => new[] { -1, 1 }.All(z => cathedralGold.Any(p =>
+                x * (p.X - smolnyCenter.X) > 8 && z * (p.Z - smolnyCenter.Z) > 6 && p.Y - smolnyBase is > 79 and < 83)));
+            Check(cornerSpikes == 2 && cathedralGold.Any(p => Near(p, smolnyCenter, 3) && p.Y - smolnyBase is > 93 and < 94.2f),
+                $"Смольный собор: четыре звонницы и центральный крест около 94 м (пар звонниц {cornerSpikes}, " +
+                $"отметка креста {cathedralGold.Select(p => p.Y).DefaultIfEmpty().Max() - smolnyBase:F2} м)");
+
+            var (castle, _) = Build(59.940363, 30.337633);
+            var castleGate = city.ToLocal(59.939907, 30.338067);
+            var castleChurch = city.ToLocal(59.940218, 30.336722);
+            var castleBase = castle.Surfaces.GetValueOrDefault(MapSurface.MonumentStone)?.Vertices
+                .Where(p => Near(p, castleGate, 29)).Select(p => p.Y).DefaultIfEmpty().Min() + .55f ?? 0;
+            var castleSpire = castle.Surfaces.GetValueOrDefault(MapSurface.RoofGold)?.Vertices
+                .Where(p => Near(p, castleChurch, 10)).ToArray() ?? [];
+            var castleFront = new Vector3(.326f, 0, .945f).Normalized();
+            var passagePoint = castleGate with { Y = castleBase + 3.2f };
+            var castleFacade = castle.Surfaces.GetValueOrDefault(MapSurface.MonumentPlaster)?.Vertices ?? [];
+            var castlePassage = castleFacade.Chunk(3).Where(face => face.Length == 3 && face.Any(p => Near(p, castleGate, 22)))
+                .All(face => Geometry3D.SegmentIntersectsTriangle(passagePoint + castleFront * 5, passagePoint - castleFront * 12,
+                    face[0], face[1], face[2]).VariantType == Variant.Type.Nil);
+            Check(castlePassage && castleFacade.Any(p => Near(p, castleGate, 13) && p.Y > castleBase + 17) &&
+                castleSpire.Any(p => p.Y - castleBase is > 62 and < 66),
+                "Михайловский замок: южный въезд сохранён, у западной церкви появился шпиль с крестом");
+
+            var (lakhta, towerAnchor) = Build(59.987032, 30.178103);
+            var towerSkin = lakhta.Surfaces.GetValueOrDefault(MapSurface.LakhtaGlazing)?.Vertices ?? [];
+            var lakhtaFoot = towerSkin.Select(p => p.Y).DefaultIfEmpty().Min();
+            var lakhtaPeak = towerSkin.Select(p => p.Y).DefaultIfEmpty().Max();
+            var radiusAtBottom = towerSkin.Where(p => p.Y - lakhtaFoot < 6)
+                .Select(p => new Vector2(p.X - towerAnchor.X, p.Z - towerAnchor.Z).Length()).DefaultIfEmpty().Max();
+            var radiusAboveCrown = towerSkin.Where(p => p.Y - lakhtaFoot is > 429 and < 444)
+                .Select(p => new Vector2(p.X - towerAnchor.X, p.Z - towerAnchor.Z).Length()).DefaultIfEmpty().Max();
+            Check(towerSkin.Length > 2700 && Math.Abs(lakhtaPeak - lakhtaFoot - 462) < .20f &&
+                radiusAtBottom is > 29 and < 42 && radiusAboveCrown > 1 && radiusAboveCrown < radiusAtBottom * .29f,
+                "Лахта Центр: геометрия витого стеклянного фасада с плавным сужением к вершине 462 м");
+
+            var (anichkov, _) = Build(59.93321, 30.34312);
+            var horseGroups = new[] { (59.933479, 30.3430457), (59.9331359, 30.3428715),
+                (59.9330404, 30.3436745), (59.933384, 30.3438784) };
+            foreach (var (lat, lon) in horseGroups)
+            {
+                var pedestalPoint = city.ToLocal(lat, lon);
+                var baseStone = anichkov.Surfaces.GetValueOrDefault(MapSurface.MonumentStone)?.Vertices
+                    .Where(p => Near(p, pedestalPoint, 3.1f)).ToArray() ?? [];
+                var bridgeStatue = anichkov.Surfaces.GetValueOrDefault(MapSurface.MonumentBronze)?.Vertices
+                    .Where(p => Near(p, pedestalPoint, 3.5f)).ToArray() ?? [];
+                var approach = anichkov.Roads.Where(road => road.Bridge && road.Name == "Аничков мост")
+                    .SelectMany(road => road.Points.Skip(1).Select((point, index) =>
+                    {
+                        var a = CityData.Point(road.Points[index]);
+                        var b = CityData.Point(point);
+                        var delta = new Vector2(b.X - a.X, b.Z - a.Z);
+                        var away = new Vector2(pedestalPoint.X - a.X, pedestalPoint.Z - a.Z);
+                        var step = Mathf.Clamp(away.Dot(delta) / Math.Max(.001f, delta.LengthSquared()), 0, 1);
+                        return (Deck: a.Lerp(b, step), road.Width);
+                    })).OrderBy(item => new Vector2(item.Deck.X - pedestalPoint.X, item.Deck.Z - pedestalPoint.Z).LengthSquared())
+                    .FirstOrDefault();
+                var surfaceY = baseStone.Select(p => p.Y).DefaultIfEmpty().Max();
+                Check(baseStone.Length > 30 && bridgeStatue.Length > 550 && Math.Abs(surfaceY - approach.Deck.Y - 1.90f) < .35f &&
+                    bridgeStatue.Max(p => p.Y) - surfaceY is > 3 and < 4.2f &&
+                    approach.Width > 0 && !Near(approach.Deck, pedestalPoint, approach.Width * .5f),
+                    FormattableString.Invariant($"Кони Клодта: группа {lat:F6}, {lon:F7} стоит на уровне моста вне проезжей части"));
+            }
+
+            var (isaac, _) = Build(59.934075, 30.306121);
+            var isaacDome = city.ToLocal(59.934086, 30.306146);
+            var isaacStone = isaac.Surfaces.GetValueOrDefault(MapSurface.MonumentStone)?.Vertices
+                .Where(p => Near(p, isaacDome, 65)).ToArray() ?? [];
+            var cathedralGround = isaacStone.Select(p => p.Y).DefaultIfEmpty().Min() + .55f;
+            var isaacColumns = new List<Vector3>();
+            foreach (var point in isaacStone.Where(p => Math.Abs(p.Y - cathedralGround - 12.35f) < .02f))
+                if (isaacColumns.All(columnCenter => !Near(point, columnCenter, 2.15f))) isaacColumns.Add(point);
+            var isaacGold = isaac.Surfaces.GetValueOrDefault(MapSurface.RoofGold)?.Vertices
+                .Where(p => Near(p, isaacDome, 51)).ToArray() ?? [];
+            var belfries = new List<Vector3>();
+            foreach (var point in isaacGold.Where(p => Math.Abs(p.Y - cathedralGround - 60.53f) < .02f))
+                if (belfries.All(bellCenter => !Near(point, bellCenter, 6))) belfries.Add(point);
+            Check(isaacColumns.Count == 48 && belfries.Count == 4 &&
+                isaacGold.Any(p => Near(p, isaacDome, 3) && p.Y - cathedralGround is > 101.25f and < 101.75f),
+                $"Исаакиевский собор: {isaacColumns.Count} колонн портиков, {belfries.Count} малых главы и крест около 101,5 м");
+
+            var (saviour, churchCenter) = Build(59.94010, 30.32882);
+            var saviourStone = saviour.Surfaces.GetValueOrDefault(MapSurface.MonumentStone)?.Vertices
+                .Where(p => Near(p, churchCenter, 36)).ToArray() ?? [];
+            var churchGround = saviourStone.Select(p => p.Y).DefaultIfEmpty().Min() + .55f;
+            var saviourGold = saviour.Surfaces.GetValueOrDefault(MapSurface.RoofGold)?.Vertices
+                .Where(p => Near(p, churchCenter, 34) && p.Y - churchGround > 20).ToArray() ?? [];
+            float[] crossHeights = [81, 63, 59, 29, 26];
+            var crosses = new List<Vector3>();
+            foreach (var point in saviourGold.Where(p => crossHeights.Any(h => Math.Abs(p.Y - churchGround - h) < .018f))
+                .OrderByDescending(p => p.Y))
+                if (crosses.All(crossCenter => !Near(point, crossCenter, 3.1f))) crosses.Add(point);
+            var enamel = saviour.Surfaces.GetValueOrDefault(MapSurface.RoofTile);
+            var enamelColors = enamel?.Colors ?? [];
+            var coloredDomes = enamel?.Vertices.Where((p, index) => Near(p, churchCenter, 26) &&
+                p.Y - churchGround > 45 && index < enamelColors.Length &&
+                enamelColors[index].G > enamelColors[index].R + .09f).ToArray() ?? [];
+            Check(crosses.Count == 9 && crosses[0].Y - churchGround is > 80.8f and < 81.2f && coloredDomes.Length > 1200,
+                $"Спас на Крови: {crosses.Count} крестов над главами, шатёр с крестом около 81 м и цветная эмаль");
         }
         if (wall == null || wallAtWater == null || tarmac == null)
         {
@@ -74,6 +490,7 @@ public partial class StreamCityDetailsCheck : Node3D
         Add(avenue, wall);
         Add(embankment, wallAtWater);
         Add(square, tarmac);
+        if (obeliskSample is { } sample) Add(sample.Point, sample.Mesh);
         began = Time.GetTicksMsec();
 
         (StreamGeometry Geometry, Vector3 Point) Build(double lat, double lon)
@@ -91,13 +508,23 @@ public partial class StreamCityDetailsCheck : Node3D
             samples.Add(new Sample(stream, point, mesh));
         }
 
-        void CheckColumnShell((StreamGeometry Geometry, Vector3 Point) sample, string name)
+        void CheckRostralColumn((StreamGeometry Geometry, Vector3 Point) sample, string name)
         {
-            var wall = sample.Geometry.Surfaces.GetValueOrDefault(MapSurface.MonumentPlaster);
-            var facets = wall?.Vertices.Chunk(3).Where(face => face.All(p => Near(p, sample.Point, 2.2f)) &&
-                Mathf.IsEqualApprox(face.Max(p => p.Y) - face.Min(p => p.Y), 19.7f)).ToArray() ?? [];
-            var heights = facets.SelectMany(face => face).Select(p => p.Y).Distinct().Count();
-            Check(facets.Length == 40 && heights == 2, name + " собрана из 40 граней на двух общих уровнях");
+            var (geometry, center) = sample;
+            var stone = geometry.Surfaces.GetValueOrDefault(MapSurface.MonumentStone)?.Vertices
+                .Where(p => Near(p, center, 18)).ToArray() ?? [];
+            var ground = stone.Select(p => p.Y).DefaultIfEmpty().Min() + .32f;
+            var copper = geometry.Surfaces.GetValueOrDefault(MapSurface.MonumentBronze)?.Vertices
+                .Where(p => Near(p, center, 5)).ToArray() ?? [];
+            var sculpture = geometry.Surfaces.GetValueOrDefault(MapSurface.FacadeArchitecture)?.Vertices
+                .Where(p => Near(p, center, 8) && !Near(p, center, 3.8f) && p.Y > ground + 4.1f).ToArray() ?? [];
+            var axis = new Vector3(.854f, 0, -.520f);
+            Check(new[] { 5.2f, 11.6f, 17.1f, 23.3f }.All(y =>
+                    copper.Any(p => Math.Abs(p.Y - ground - y) < 1.2f && !Near(p, center, 2.4f))) &&
+                copper.Any(p => p.Y > ground + 31 && Near(p, center, 1.3f)) &&
+                sculpture.Any(p => (p - center).Dot(axis) > 4) &&
+                sculpture.Any(p => (p - center).Dot(axis) < -4),
+                name + " собрана с четырьмя ярусами ростр, чашей и двумя речными аллегориями");
         }
 
         static bool Near(Vector3 a, Vector3 b, float radius) =>
@@ -200,7 +627,7 @@ public partial class StreamCityDetailsCheck : Node3D
 
     public override void _PhysicsProcess(double delta)
     {
-        if (samples.Count != 3) return;
+        if (samples.Count < 3) return;
         if (car != null)
         {
             CheckDrive();
@@ -210,7 +637,7 @@ public partial class StreamCityDetailsCheck : Node3D
         var error = samples.Select(sample => sample.Stream.ErrorMessage).FirstOrDefault(message => message != null);
         if (error != null || Time.GetTicksMsec() - began > 18000)
         {
-            Check(false, error ?? "Три контрольных квартала не загрузились");
+            Check(false, error ?? "Контрольные кварталы не загрузились");
             GetTree().Quit(1);
             return;
         }
@@ -223,6 +650,12 @@ public partial class StreamCityDetailsCheck : Node3D
             "Луч в сторону набережной попадает в стену");
         Check(Hits(samples[2].Mesh, name => name == "junction", .8f),
             "Асфальт в промежутке между улицами даёт физическую опору");
+        if (obeliskStep is { } step)
+        {
+            var hit = Surface(step);
+            Check(hit.Name == "monument-MonumentStone" && Math.Abs(hit.Point.Y - step.Y) < .15f,
+                "Площадь Восстания: коллизия совпадает с гранитной ступенью обелиска");
+        }
         if (!TryPlanDrive())
         {
             FinishDrive(false);

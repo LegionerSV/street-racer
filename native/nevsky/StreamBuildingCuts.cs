@@ -9,7 +9,7 @@ internal sealed class StreamBuildingCuts
     private readonly List<Prism> masks = [];
 
     internal readonly record struct Passage(Vector3 A, Vector3 B, float Width, float Clearance = 5.5f,
-        bool Unpaved = false, bool HasLining = false)
+        bool Unpaved = false, bool HasLining = false, bool Vaulted = false)
     {
         internal Rect2 Bounds => new Rect2(Flat(A), Vector2.Zero).Expand(Flat(B)).Grow(Width / 2);
     }
@@ -65,6 +65,21 @@ internal sealed class StreamBuildingCuts
         var along = new Vector3(line.X, 0, line.Y).Normalized() * approach;
         Add([passage.A - along + side, passage.B + along + side, passage.B + along - side, passage.A - along - side], -1000, clearance,
             passage.A, line * ((passage.B.Y - passage.A.Y) / line.LengthSquared()));
+    }
+
+    internal void AddVaultedPassage(Passage passage, float approach)
+    {
+        const int strips = 12;
+        var axis = (passage.B - passage.A) with { Y = 0 };
+        var across = axis.Normalized().Cross(Vector3.Up);
+        var stripWidth = passage.Width / strips;
+        for (var i = 0; i < strips; i++)
+        {
+            var fraction = (i + .5f) * 2 / strips - 1;
+            var offset = across * (fraction * passage.Width / 2);
+            var height = passage.Clearance - 1.15f * (1 - Mathf.Sqrt(1 - fraction * fraction));
+            AddPassage(passage with { A = passage.A + offset, B = passage.B + offset, Width = stripWidth + .02f }, height, approach);
+        }
     }
 
     internal static void AddLining(Passage passage, MapArea area, float floor, float eaves, MeshTriangles mesh,

@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Godot;
@@ -17,6 +19,7 @@ internal partial class CityStream : Node3D
         internal ulong VisibleFrame { get; set; }
         internal ulong SolidFrame { get; set; }
         internal bool Installed { get; set; }
+        internal bool HasLakhtaTower { get; set; }
         internal Rect2? WaterBounds { get; set; }
         internal StreamWaterSurface? Water { get; set; }
         internal int RainGeometryVersion { get; set; }
@@ -39,6 +42,9 @@ internal partial class CityStream : Node3D
     }
 
     private readonly CityData city;
+    private readonly Vector3 lakhtaLocation;
+    private Node3D? distantLakhta;
+    private bool lakhtaExamined;
     private readonly Dictionary<Vector2I, Block> active = new();
     private readonly CityDecoration decoration;
     private readonly StreamScene scene = new();
@@ -71,6 +77,7 @@ internal partial class CityStream : Node3D
     {
         this.city = city;
         size = city.Size;
+        lakhtaLocation = city.ToLocal(LakhtaTowerArt.Latitude, LakhtaTowerArt.Longitude);
         var cache = city.TileCache ?? throw new InvalidOperationException("Кэш карты Петербурга не открыт.");
         builder = new StreetMapBuilder(cache, city);
         PalaceLook = withPalaceLook ? new PalaceSite(city) : null;
@@ -253,6 +260,7 @@ internal partial class CityStream : Node3D
             city.RemoveGenerated(key);
             ReleasedCount++;
         }
+        UpdateDistantLakhta(position);
         RefreshTrees();
         var frame = Engine.GetPhysicsFrames();
         foreach (var b in active.Values)
@@ -352,6 +360,11 @@ internal partial class CityStream : Node3D
                 part.Bodies.Add(body);
                 if (surface != MapSurface.TreeTrunks) part.Block.RainGeometryVersion = ++rainGeometryVersion;
             }
+            if (surface == MapSurface.LakhtaGlazing && geometry.Vertices.Length > 0)
+            {
+                part.Block.HasLakhtaTower = true;
+                distantLakhta?.Hide();
+            }
             RecordSlice(surface);
             return;
         }
@@ -382,6 +395,40 @@ internal partial class CityStream : Node3D
             part.MaxSliceMs = elapsed;
             part.MaxSlicePart = surface?.ToString() ?? "scenery";
         }
+    }
+
+    private void UpdateDistantLakhta(Vector3 position)
+    {
+        var nearby = new Vector2(position.X - lakhtaLocation.X, position.Z - lakhtaLocation.Z).LengthSquared()
+            < LakhtaTowerArt.ViewDistance * LakhtaTowerArt.ViewDistance;
+        var detailed = active.TryGetValue(Cell(lakhtaLocation), out var block) && block.HasLakhtaTower;
+        if (!nearby || detailed)
+        {
+            distantLakhta?.Hide();
+            return;
+        }
+        if (!lakhtaExamined)
+        {
+            lakhtaExamined = true;
+            SurfaceData? geometry;
+            try
+            {
+                geometry = LakhtaTowerArt.FarSurface(city.TileCache!, lakhtaLocation);
+            }
+            catch (Exception error) when (error is IOException or InvalidDataException or JsonException or
+                KeyNotFoundException or InvalidOperationException or FormatException or ArgumentException)
+            {
+                GD.PushWarning("Не удалось загрузить дальний силуэт Лахта Центра: " + error.Message);
+                return;
+            }
+            if (geometry != null)
+            {
+                distantLakhta = new Node3D { Name = "LakhtaDistance" };
+                scene.AddSurface(distantLakhta, MapSurface.LakhtaGlazing, geometry);
+                AddChild(distantLakhta);
+            }
+        }
+        distantLakhta?.Show();
     }
 
     private void RefreshTrees()

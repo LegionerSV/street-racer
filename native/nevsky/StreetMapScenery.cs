@@ -56,19 +56,22 @@ internal sealed partial class StreetMapBuilder
         return (n ^ n >> 16) / 4294967296.0;
     }
 
-    private static void AddFences(MapArea[] areas, MapArea[] water, List<(MapWay Way, Vector3[] Points)> barriers,
+    internal static void AddFences(MapArea[] areas, MapArea[] water, List<(MapWay Way, Vector3[] Points)> barriers,
         List<(string Id, long Way, Vector3 A, Vector3 B)> bridges, StreamRoadside roadside,
         IReadOnlyDictionary<StreamRoadside.Road, StreamRoadside.Join> joins, Rect2 block,
         Func<Vector3, float> height, List<StreetProp> props, StreamJunctions.Crossing[] crossings,
-        List<(Vector2 A, Vector2 B)> palaceBankEdges, Func<Vector2, bool> onPalaceBank, CancellationToken token)
+        List<(Vector2 A, Vector2 B)> palaceBankEdges, Func<Vector2, bool> onPalaceBank,
+        List<(Vector2 A, Vector2 B)> sinopBankEdges, Rect2 sinopBank,
+        MeshTriangles bridgeRailings, CancellationToken token)
     {
         var explicitFences = new List<(Vector3 A, Vector3 B)>();
         var establishedFences = new StreamRoadside();
-        foreach (var (a, b) in palaceBankEdges.Distinct())
+        foreach (var (a, b) in palaceBankEdges.Concat(sinopBankEdges).Distinct())
         {
             var start = new Vector3(a.X, 0, a.Y);
             var end = new Vector3(b.X, 0, b.Y);
-            var id = FormattableString.Invariant($"palace-bank/{a.X:F2}/{a.Y:F2}");
+            var prefix = sinopBank.HasPoint(a.Lerp(b, .5f)) ? "sinop-bank" : "palace-bank";
+            var id = FormattableString.Invariant($"{prefix}/{a.X:F2}/{a.Y:F2}");
             AddSection(id, start with { Y = height(start) }, end with { Y = height(end) }, "embankment", 0, 0, 0,
                 trimToFences: true);
         }
@@ -104,6 +107,7 @@ internal sealed partial class StreetMapBuilder
         foreach (var road in roadside.Roads.OrderBy(road => road.Way))
         {
             if (road.Bridge || road.Tunnel || !Own(block.Grow(14), road.A.Lerp(road.B, .5f))) continue;
+            if (sinopBank.HasPoint(Flat(road.A.Lerp(road.B, .5f)))) continue;
             var normal = new Vector3(road.Line.Y, 0, -road.Line.X).Normalized();
             var innerSide = joins.GetValueOrDefault(road).Side;
             var left = Bank(road.WalkLeft, 1);
@@ -175,7 +179,8 @@ internal sealed partial class StreetMapBuilder
             var part = 0;
             var width = wide > 0 ? wide : .60f;
             foreach (var (p, q) in roadside.FreeSpans(a, b, skip, bridge: fence == "bridge", crossings: crossings,
-                margin: fence == "embankment" ? .62f : Math.Max(.22f, wide / 2 + .12f), embankment: fence == "embankment"))
+                margin: fence == "embankment" ? .62f : Math.Max(.22f, wide / 2 + .12f), embankment: fence == "embankment",
+                wallTop: fence == "wall" ? (a.Y + tall, b.Y + tall) : null))
             foreach (var (start, end) in trimToFences ? establishedFences.FreeSpans(p, q, explicitSource ? -1 : skip, margin: width / 2) : [(p, q)])
             {
                 var piece = part++;
@@ -189,10 +194,12 @@ internal sealed partial class StreetMapBuilder
                         false, false, false, false, LeftA: left, LeftB: left));
                 }
                 if (!Own(block, center)) continue;
-                var heading = Mathf.Atan2(start.X - end.X, start.Z - end.Z);
-                props.Add(new StreetProp($"{id}/{piece}", fence == "wall" ? "wall" : "fence", fence,
-                    ArrayPoint(center), heading, length, end.Y - start.Y, tall, wide));
                 if (explicitSource) explicitFences.Add((start, end));
+                var heading = Mathf.Atan2(start.X - end.X, start.Z - end.Z);
+                var artisticRailing = fence == "bridge" && NevaBridgeArt.AddRailing(skip, start, end, tall, bridgeRailings);
+                if (!artisticRailing && crossings.Any(crossing => crossing.Covers(center, 1.5f))) continue;
+                props.Add(new StreetProp($"{id}/{piece}", fence == "wall" ? "wall" : "fence", fence,
+                    ArrayPoint(center), heading, length, end.Y - start.Y, tall, wide, artisticRailing));
             }
         }
     }

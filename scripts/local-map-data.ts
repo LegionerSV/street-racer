@@ -30,6 +30,7 @@ const DEM_BASE_URL = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium';
 export const OSMIUM_FILTER_EXPRESSIONS = [
   `w/highway=${ROAD_TYPES.join(',')}`,
   'w/railway=rail,narrow_gauge',
+  'w/railway=tram',
   'nwr/railway=station',
   'nwr/railway=platform',
   'nwr/public_transport=platform',

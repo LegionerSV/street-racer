@@ -10,7 +10,8 @@ internal enum MapSurface
     WoodRecessedFacade, PlasterRecessedFacade, FacadeWindowTrim, FacadeGlass, FacadeArchitecture, BarePlasterFacade,
     Sett, PavingSlab, Curb, Ballast, BridgeStone, BridgeIron, RailEmbankment, BuildingPassage,
     RoofTile, RoofSeam, RoofSlate, RoofFelt, RoofCopper, RoofGold, RoofStone, RoofPlaster,
-    MonumentStone, MonumentPlaster, MonumentBronze, PalaceCollision, PalacePaving, PalaceQuay, PalaceSlabs
+    MonumentStone, MonumentPlaster, MonumentBronze, PalaceCollision, PalacePaving, PalaceQuay, PalaceSlabs, GateInscription,
+    LandmarkGlazing, NarvaInscription, LakhtaGlazing
 }
 
 internal sealed record SurfaceData(Vector3[] Vertices, Vector3[] Normals, Color[]? Colors = null, Vector2[]? UV = null,
