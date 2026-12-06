@@ -22,7 +22,7 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
         ["motorway", "motorway_link", "trunk", "trunk_link", "primary", "primary_link", "secondary", "secondary_link",
             "tertiary", "tertiary_link", "unclassified", "residential", "living_street", "service", "road", "track"];
 
-    internal StreamGeometry Build(Vector2I key, CancellationToken token, StreamFacadeMode facadeMode = StreamFacadeMode.Recessed,
+    internal StreamGeometry Build(Vector2I key, CancellationToken token, StreamFacadeMode facadeMode = StreamFacadeMode.Architecture,
         bool replacePalace = false, bool withPalaceLook = false)
     {
         var length = city.Size;
@@ -1038,7 +1038,7 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
                         surfaceHeight = Math.Min(surfaceHeight, Math.Max(minHeight, shell.Bottom));
             }
             var top = ground + surfaceHeight;
-            var (material, wall) = WallFinish(area, parent);
+            var (material, wall) = StreamFacades.WallFinish(area, parent, (float)Seed((parent ?? area).Id), out var fromMap);
             var mesh = useModel ? role[MapSurface.PalaceCollision] : PaintRoof(area, monument, (material, wall));
             var roofArea = surfaceHeight == height ? area : area with { Tags = new(area.Tags) { ["roof:shape"] = "flat" } };
             var roof = StreamRoof.Read(roofArea, top, surfaceHeight, Number(area.Tag("roof:height"), Math.Min(surfaceHeight * .35f, 2.8f)),
@@ -1046,41 +1046,47 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
             roof.Add(area, mesh, cuts);
             footprints.Add(polygon.Select(ArrayPoint).ToArray());
             if (StreamFacades.RoofOnly(area)) return;
-            if (buildingPassages.Length > 0)
-                AddPassageLining(area, baseY, roof.Eaves, wall.Darkened(.28f), buildingPassages);
             var kind = area.Tag("building");
             var windowed = !useModel && StreamFacades.HasWindows(area, parent);
             var facadeSurface = monument && !windowed && material != "marble"
                 ? StreamMaterials.Monument(material) : StreamFacades.Surface(material, kind, windowed);
+            var styled = facadeMode == StreamFacadeMode.Architecture && !useModel && !monument && kind is not ("construction" or "ruins");
+            if (styled) wall = StreamFacades.RefinedColour(facadeSurface, wall, fromMap);
+            if (buildingPassages.Length > 0)
+                AddPassageLining(area, baseY, roof.Eaves, wall.Darkened(.28f), buildingPassages);
             var facade = useModel ? role[MapSurface.PalaceCollision] : role[facadeSurface];
             var bare = windowed ? role[StreamFacades.Surface(material, kind, false)] : facade;
             var recessedSurface = StreamFacades.Recessed(facadeSurface, material);
-            var classical = facadeMode == StreamFacadeMode.Architecture && StreamFacades.HasClassicalDetails(area, parent);
+            var classical = styled && windowed && StreamFacades.HasClassicalDetails(area, parent);
+            StreamFacades.Profile? profile = styled && windowed ? StreamFacades.WindowProfile(facadeSurface, wall) : null;
             facade.Paint(wall);
             bare.Paint(wall);
             var floorHeight = Math.Max(2.5f, (roof.Eaves - baseY) /
                 Math.Max(1, Number(area.Tag("building:levels"), Mathf.Round((roof.Eaves - baseY) / 3.2f))));
             var hasStoneBase = !useModel && !part && StreamFacades.HasStoneBase(area);
-            var stoneBaseColour = new Color("#626970");
+            var stoneBaseColour = new Color(styled ? "#625d55" : "#626970");
             Func<Vector3, float>? frontageHeight = !part && minHeight < .3f ? MeshHeight : null;
             foreach (var ring in area.Holes.Prepend(polygon))
             {
-                var reverse = (Area(ring) > 0) == (ring == polygon);
-                for (var i = 0; i < ring.Length; i++)
+                var exterior = ring == polygon;
+                var reverse = (Area(ring) > 0) == exterior;
+                var hasCustomFacade = exterior && StreamLandmarkArt.HasCustomFacade(area);
+                var stoneBase = hasStoneBase && exterior;
+                var retail = exterior && profile.HasValue && frontageHeight != null && StreamFacadeWindows.IsRetail(area);
+                foreach (var span in StreamFacadeWindows.WallSpans(ring, profile.HasValue && !hasCustomFacade))
                 {
-                    var a = ring[i]; var b = ring[(i + 1) % ring.Length];
+                    var a = ring[span.Start]; var b = ring[(span.Start + span.Edges) % ring.Length];
                     if (reverse) (a, b) = (b, a);
                     var distance = Flat(a).DistanceTo(Flat(b));
                     if (distance < .01f) continue;
-                    if (ring == polygon && StreamLandmarkArt.TryAddFacade(area, a, b, ground, city, role, cuts)) continue;
-                    var stoneBase = hasStoneBase && ring == polygon;
+                    if (hasCustomFacade && StreamLandmarkArt.TryAddFacade(area, a, b, ground, city, role, cuts)) continue;
                     var recessed = facadeMode != StreamFacadeMode.Flat && windowed && kind is not ("construction" or "ruins") &&
                         StreamFacadeWindows.TryAdd(area, a, b, baseY, roof.Eaves,
                             floorHeight, wall, classical, role[recessedSurface], role[MapSurface.FacadeWindowTrim],
                             role[MapSurface.FacadeGlass], role[MapSurface.FacadeArchitecture], cuts, frontageHeight,
-                            stoneBase ? new(role[MapSurface.StoneRecessedFacade], stoneBaseColour) : null);
+                            stoneBase ? new(role[MapSurface.StoneRecessedFacade], stoneBaseColour) : null,
+                            profile, streetFacing: retail && FacesStreet(a, b));
                     var wallMesh = facade;
-                    var wallFloor = baseY;
                     if (recessed)
                     {
                         if (!facadeCollisions.TryGetValue(recessedSurface, out var hull))
@@ -1090,36 +1096,66 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
                     var lowerFacade = stoneBase && !recessed
                         ? role[windowed ? MapSurface.StoneFacade : MapSurface.BareStoneFacade] : null;
                     lowerFacade?.Paint(stoneBaseColour);
-                    var slices = roof.Raised ? Math.Clamp(Mathf.CeilToInt(distance / 5), 1, 64) : 1;
-                    for (var j = 0; j < slices; j++)
+                    for (var i = 0; i < span.Edges; i++)
                     {
-                        var p = a.Lerp(b, j / (float)slices); var q = a.Lerp(b, (j + 1) / (float)slices);
-                        var topA = roof.At(p);
-                        var topB = roof.At(q);
-                        var from = j * distance / slices;
-                        var to = (j + 1) * distance / slices;
-                        var wallTop = windowed ? Math.Max(baseY, roof.Eaves) : Math.Max(topA, topB);
-                        if (lowerFacade != null)
-                        {
-                            wallFloor = Math.Min(baseY + floorHeight, wallTop);
-                            StreamFacades.AddWall(lowerFacade, p, q, baseY, Math.Min(topA, wallFloor), Math.Min(topB, wallFloor),
-                                from, to, baseY, floorHeight, cuts);
-                        }
-                        StreamFacades.AddWall(wallMesh, p, q, wallFloor, Math.Min(topA, wallTop), Math.Min(topB, wallTop),
-                            from, to, baseY, floorHeight, cuts);
-                        if (windowed)
-                            StreamFacades.AddWall(bare, p, q, wallTop, Math.Max(topA, wallTop), Math.Max(topB, wallTop),
-                                from, to, baseY, floorHeight, cuts);
+                        var index = (span.Start + i) % ring.Length;
+                        var from = ring[index]; var to = ring[(index + 1) % ring.Length];
+                        if (reverse) (from, to) = (to, from);
+                        DrawFacadeEdge(from, to, wallMesh, lowerFacade, stoneBase);
                     }
-                    if (!windowed || part || members.Count() > 1) continue;
-                    var edge = b - a;
-                    var outside = new Vector3(-edge.Z, 0, edge.X) * (.14f / distance);
-                    var trim = role[MapSurface.FacadeTrim];
-                    StreamFacades.AddTrim(trim, a, b, outside, baseY, Math.Min(baseY + .55f, roof.Eaves),
-                        (stoneBase ? stoneBaseColour : wall).Darkened(.35f), cuts);
-                    StreamFacades.AddTrim(trim, a, b, outside, Math.Max(baseY + .55f, roof.Eaves - .2f), roof.Eaves, wall.Lightened(.12f), cuts);
                 }
             }
+
+            void DrawFacadeEdge(Vector3 a, Vector3 b, MeshTriangles wallMesh, MeshTriangles? lowerFacade, bool stoneBase)
+            {
+                var distance = Flat(a).DistanceTo(Flat(b));
+                if (distance < .01f) return;
+                var wallFloor = baseY;
+                var slices = roof.Raised ? Math.Clamp(Mathf.CeilToInt(distance / 5), 1, 64) : 1;
+                for (var j = 0; j < slices; j++)
+                {
+                    var p = a.Lerp(b, j / (float)slices); var q = a.Lerp(b, (j + 1) / (float)slices);
+                    var topA = roof.At(p);
+                    var topB = roof.At(q);
+                    var from = j * distance / slices;
+                    var to = (j + 1) * distance / slices;
+                    var wallTop = windowed ? Math.Max(baseY, roof.Eaves) : Math.Max(topA, topB);
+                    if (lowerFacade != null)
+                    {
+                        wallFloor = Math.Min(baseY + floorHeight, wallTop);
+                        StreamFacades.AddWall(lowerFacade, p, q, baseY, Math.Min(topA, wallFloor), Math.Min(topB, wallFloor),
+                            from, to, baseY, floorHeight, cuts);
+                    }
+                    StreamFacades.AddWall(wallMesh, p, q, wallFloor, Math.Min(topA, wallTop), Math.Min(topB, wallTop),
+                        from, to, baseY, floorHeight, cuts);
+                    if (windowed)
+                        StreamFacades.AddWall(bare, p, q, wallTop, Math.Max(topA, wallTop), Math.Max(topB, wallTop),
+                            from, to, baseY, floorHeight, cuts);
+                }
+                if (!windowed || part || members.Count() > 1) return;
+                var edge = b - a;
+                var outside = new Vector3(-edge.Z, 0, edge.X) * (.14f / distance);
+                var trim = role[MapSurface.FacadeTrim];
+                StreamFacades.AddTrim(trim, a, b, outside, baseY, Math.Min(baseY + .55f, roof.Eaves),
+                    (stoneBase ? stoneBaseColour : wall).Darkened(.35f), cuts);
+                StreamFacades.AddTrim(trim, a, b, outside, Math.Max(baseY + .55f, roof.Eaves - .2f), roof.Eaves, wall.Lightened(.12f), cuts);
+            }
+        }
+
+        bool FacesStreet(Vector3 a, Vector3 b)
+        {
+            var center = a.Lerp(b, .5f);
+            var along = Flat(b - a).Normalized();
+            var outside = new Vector2(-along.Y, along.X);
+            var ground = MeshHeight(center);
+            return roadside.Around(center, 36).Any(road =>
+            {
+                if (road.Tunnel || road.Bridge || Math.Abs(road.Line.Normalized().Dot(along)) < .72f) return false;
+                var nearest = road.Nearest(center);
+                var offset = Flat(nearest - center);
+                return offset.Dot(outside) > .5f && offset.Length() <= road.HalfWidth + 15 &&
+                    Math.Abs(nearest.Y - ground) < 2.5f;
+            });
         }
 
         void AddPassageLining(MapArea area, float floor, float eaves, Color colour, StreamBuildingCuts.Passage[] buildingPassages)

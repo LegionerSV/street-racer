@@ -60,13 +60,47 @@ public partial class StreetRenderCheck : Node
               StreetDaylight.CloudCover(.6f) is > 0 and < 1,
             "Переход между ясным и пасмурным небом плавный");
 
+        CheckSkyPhotoProfile(Check);
         CheckLocalReflections(Check);
+        foreach (var clip in new[] { 850f, 1200f, 1700f })
+        {
+            var transition = StreetHorizon.TowerEnterRange(clip);
+            var visibleUntil = Mathf.Min(clip, LakhtaTowerArt.ViewDistance);
+            Check(transition.X > 0 && transition.X < transition.Y && transition.Y <= visibleUntil,
+                $"Дальний силуэт Лахта Центра готов до отсечения ближнего при дальности камеры {clip:F0} м");
+        }
         GetTree().Quit(failures == 0 ? 0 : 1);
         void Check(bool success, string message)
         {
             if (!success) failures++;
             GD.Print((success ? "PASS: " : "FAIL: ") + message);
         }
+    }
+
+    private static void CheckSkyPhotoProfile(Action<bool, string> check)
+    {
+        var (lat, lon) = (59.9343, 30.3351);
+        var afternoon = StreetDaylight.SunDirection(lat, lon, 16).Y;
+        var night = StreetDaylight.SunDirection(lat, lon, 1).Y;
+        var wetSunset = StreetDaylight.SunDirection(lat, lon, StreetDaylight.WetSunsetHour).Y;
+        check(StreetDaylight.ClearPhotoWeight(afternoon, 0, true) == 1 &&
+              StreetDaylight.ClearPhotoWeight(.34f, 0, true) is > 0 and < 1,
+            "Днём используется HDR-панорама, при низком солнце переход плавный");
+        check(StreetDaylight.ClearPhotoWeight(night, 0, true) == 0 &&
+              StreetDaylight.ClearPhotoWeight(wetSunset, 1, true) == 0 &&
+              StreetDaylight.ClearPhotoWeight(afternoon, 1, true) == 0 &&
+              StreetDaylight.ClearPhotoWeight(afternoon, .5f, true) == .5f &&
+              StreetDaylight.ClearPhotoWeight(afternoon, 0, false) == 0,
+            "Ночью, в мокром закате и при отсутствии текстуры работает прежнее небо");
+
+        var environment = new Godot.Environment();
+        var sky = StreetDaylight.CreateSky(environment, true, out var panoramaAvailable);
+        check(panoramaAvailable &&
+              sky.GetShaderParameter("clear_sky").AsGodotObject() is Texture2D texture &&
+              texture.GetSize() == new Vector2(2048, 1024) &&
+              sky.GetShaderParameter("overcast_sky").AsGodotObject() is Texture2D &&
+              environment.Sky.SkyMaterial == sky,
+            "Ясная и пасмурная панорамы доступны игровому шейдеру");
     }
 
     private void CheckLocalReflections(Action<bool, string> check)

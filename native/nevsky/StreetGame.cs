@@ -208,7 +208,9 @@ public partial class StreetGame : Node3D
         if (stage == Stage.Driving)
         {
             driveAudio?.Pump();
-            weatherEffects?.Follow(View.GetNode<Camera3D>("Chase"), stream);
+            var camera = View.GetNode<Camera3D>("Chase");
+            weatherEffects?.Follow(camera, stream);
+            horizonLayer?.Follow(camera);
             TickReflections();
         }
         if (stage != Stage.Loading || stream == null || lastPose == null) return;

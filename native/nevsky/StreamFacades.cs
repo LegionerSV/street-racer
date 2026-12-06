@@ -24,6 +24,40 @@ internal static class StreamFacades
     private const string Manezhny18 = "way/132212483";
     private const string Nevsky32To34 = "way/66925454";
 
+    internal readonly record struct Profile(float Recess, float ProjectionScale, bool MasonryDetails,
+        Color? Trim = null, Color? Sash = null)
+    {
+        internal const float GroundStoryScale = 1.18f;
+        internal const float GroundSill = 1.15f;
+    }
+
+    internal static Profile WindowProfile(MapSurface facade, Color wall)
+    {
+        var (trim, sash) = facade switch
+        {
+            MapSurface.PlasterFacade => ("#e5dbc6", "#766c5b"),
+            MapSurface.BrickFacade => ("#b0a698", "#57554d"),
+            MapSurface.StoneFacade => ("#c8c0af", "#565650"),
+            MapSurface.MarbleFacade => ("#dcd5c7", "#625c53"),
+            _ => ("", "")
+        };
+        return trim.Length == 0 ? new Profile(.20f, 1, false) : new Profile(.33f, 1.60f, true,
+            wall.Lerp(new Color(trim), .82f), wall.Lerp(new Color(sash), .88f));
+    }
+
+    internal static Color RefinedColour(MapSurface facade, Color wall, bool fromMap)
+    {
+        if (fromMap) return wall;
+        return facade switch
+        {
+            MapSurface.PlasterFacade or MapSurface.BarePlasterFacade => wall.Lerp(new Color("#e0c397"), .35f),
+            MapSurface.BrickFacade or MapSurface.BareBrickFacade => wall.Lerp(new Color("#b7a792"), .33f),
+            MapSurface.StoneFacade or MapSurface.BareStoneFacade => wall.Lerp(new Color("#aaa397"), .30f),
+            MapSurface.MarbleFacade or MapSurface.BareMarbleFacade => wall.Lerp(new Color("#b8b2a7"), .30f),
+            _ => wall
+        };
+    }
+
     internal static bool RoofOnly(MapArea area) => area.Tag("building") == "roof" || area.Tag("building:part") == "roof";
 
     internal static Color OsmColour(string value, Color fallback) => ParseColour(value) ?? fallback;
@@ -50,7 +84,10 @@ internal static class StreamFacades
 
     internal static bool HasStoneBase(MapArea area) => area.Key == Manezhny18;
 
-    internal static (string Material, Color Colour) WallFinish(MapArea area, MapArea? parent, float variation)
+    internal static (string Material, Color Colour) WallFinish(MapArea area, MapArea? parent, float variation) =>
+        WallFinish(area, parent, variation, out _);
+
+    internal static (string Material, Color Colour) WallFinish(MapArea area, MapArea? parent, float variation, out bool fromMap)
     {
         var ownMaterial = VisibleMaterial(area, area.Tags.GetValueOrDefault("building:material", area.Tag("material")));
         var parentMaterial = parent == null ? "" : VisibleMaterial(parent,
@@ -59,6 +96,7 @@ internal static class StreamFacades
         var explicitColour = TaggedWallColour(area);
         if (explicitColour == null && parent != null && (ownMaterial.Length == 0 || ownMaterial == parentMaterial))
             explicitColour = TaggedWallColour(parent);
+        fromMap = explicitColour.HasValue;
         if (explicitColour is { } colour)
         {
             if ((parent ?? area).Tag("wikidata") == "Q2854543" && colour == new Color("#5ac4e2"))

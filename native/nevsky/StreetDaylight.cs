@@ -6,6 +6,7 @@ internal static class StreetDaylight
     internal const float WetSunsetHour = 20.72f;
     private const int SummerDay = 166; // 15 июня
     private const int MoscowUtcOffset = 3;
+    private const string ClearSkyPath = "res://assets/surfaces/clear-sky.hdr";
 
     // Углы по NOAA GML: https://gml.noaa.gov/grad/solcalc/solareqns.PDF
     internal static Vector3 SunDirection(double latitude, double longitude, float hour)
@@ -27,10 +28,16 @@ internal static class StreetDaylight
 
     internal static float CloudCover(float clouds) => Mathf.SmoothStep(.16f, .88f, clouds);
 
-    internal static ShaderMaterial CreateSky(Godot.Environment environment, bool forwardPlus)
+    internal static float ClearPhotoWeight(float sunHeight, float wetSunset, bool panoramaAvailable) =>
+        panoramaAvailable ? Mathf.SmoothStep(.26f, .42f, sunHeight) * (1 - wetSunset) : 0;
+
+    internal static ShaderMaterial CreateSky(Godot.Environment environment, bool forwardPlus, out bool panoramaAvailable)
     {
         var material = new ShaderMaterial { Shader = GD.Load<Shader>("res://StreetSky.gdshader") };
         material.SetShaderParameter("overcast_sky", GD.Load<Texture2D>("res://assets/surfaces/overcast-sky.hdr"));
+        var clearSky = ResourceLoader.Exists(ClearSkyPath) ? GD.Load<Texture2D>(ClearSkyPath) : null;
+        panoramaAvailable = clearSky != null;
+        if (clearSky != null) material.SetShaderParameter("clear_sky", clearSky);
         environment.Sky = new Sky
         {
             SkyMaterial = material, ProcessMode = Sky.ProcessModeEnum.Incremental,

@@ -5,6 +5,7 @@ using Godot;
 
 internal sealed record MapArea(string Key, long Id, Dictionary<string, string> Tags, Vector3[] Outer, Vector3[][] Holes)
 {
+    internal MapEntrance[] Entrances { get; init; } = [];
     internal Rect2 Bounds { get; } = Outer.Aggregate(new Rect2(Flat(Outer[0]), Vector2.Zero), (bounds, p) => bounds.Expand(Flat(p)));
     internal string Tag(string key) => Tags.GetValueOrDefault(key, "");
     internal bool Contains(Vector3 point) => Bounds.HasPoint(Flat(point)) && Inside(Outer, point) && Holes.All(ring => !Inside(ring, point));
@@ -24,8 +25,11 @@ internal sealed record MapArea(string Key, long Id, Dictionary<string, string> T
     private static Vector2 Flat(Vector3 p) => new(p.X, p.Z);
 }
 
+internal readonly record struct MapEntrance(Vector3 Position, bool Shop);
+
 internal static class MapAreas
 {
+    private readonly record struct Ring(Vector3[] Positions, MapEntrance[] Entrances);
     internal static IEnumerable<(Vector3 A, Vector3 B, Vector3 C, Vector3 D)> GroundSlices(MapArea area, Rect2 bounds)
     {
         var edges = new List<(Vector3 A, Vector3 B)>();
@@ -76,33 +80,39 @@ internal static class MapAreas
             for (var i = 0; i < outer.Count; i++)
             {
                 var ring = outer[i];
-                yield return new MapArea($"relation/{relation.Id}/{i}", relation.Id, relation.Tags, ring,
-                    inner.Where(hole => MapArea.Inside(ring, hole[0])).ToArray());
+                var holes = inner.Where(hole => MapArea.Inside(ring.Positions, hole.Positions[0])).ToArray();
+                yield return new MapArea($"relation/{relation.Id}/{i}", relation.Id, relation.Tags, ring.Positions,
+                    holes.Select(hole => hole.Positions).ToArray())
+                    { Entrances = [.. ring.Entrances, .. holes.SelectMany(hole => hole.Entrances)] };
             }
         }
         foreach (var way in ways.Values)
         {
             if (way.Nodes.Length < 4 || way.Nodes[0] != way.Nodes[^1] || members.Contains(way.Id) || !IsArea(way.Tags)) continue;
-            if (Positions(way.Nodes) is { } ring) yield return new MapArea($"way/{way.Id}", way.Id, way.Tags, ring, []);
+            if (Positions(way.Nodes) is { } ring)
+                yield return new MapArea($"way/{way.Id}", way.Id, way.Tags, ring.Positions, []) { Entrances = ring.Entrances };
         }
 
-        Vector3[]? Positions(IReadOnlyList<long> ring)
+        Ring? Positions(IReadOnlyList<long> ring)
         {
             if (ring.Count < 4 || ring[0] != ring[^1]) return null;
             var positions = new Vector3[ring.Count - 1];
+            List<MapEntrance>? entrances = null;
             for (var i = 0; i < positions.Length; i++)
             {
                 if (!points.TryGetValue(ring[i], out var item)) return null;
                 positions[i] = item.Position;
+                if (item.Entrance is { } kind)
+                    (entrances ??= []).Add(new MapEntrance(item.Position, kind is "shop" or "restaurant"));
             }
-            return positions;
+            return new Ring(positions, entrances?.ToArray() ?? []);
         }
 
-        List<Vector3[]> Rings(IEnumerable<MapMember> input)
+        List<Ring> Rings(IEnumerable<MapMember> input)
         {
             var remaining = input.Select(m => ways.GetValueOrDefault(m.Ref)?.Nodes).OfType<long[]>()
                 .Where(row => row.Length >= 2).ToList();
-            var result = new List<Vector3[]>();
+            var result = new List<Ring>();
             while (remaining.Count != 0)
             {
                 var chain = new List<long>(remaining[0]);

@@ -54,6 +54,8 @@ public partial class StreamCityDetailsCheck : Node3D
             "Площадь Братьев Стругацких: единая площадка перекрёстка с опорой сверху");
 
         CheckFacadePolicy();
+        CheckFacadeProfiles();
+        CheckWindowLayouts();
         CheckLandmarkColour();
         CheckJunctionRules();
         CheckWaterfrontRules();
@@ -875,6 +877,124 @@ public partial class StreamCityDetailsCheck : Node3D
             new MeshTriangles(), new MeshTriangles(), remaining, new MeshTriangles(), partial);
         Check(painted && remaining.Count == 24 && remaining.Finish().Vertices.Where(p => p.Y < 4.5f).All(p => p.X > 3.6f),
             "У проезда остаются свободные окна сбоку и над ним");
+    }
+
+    private void CheckFacadeProfiles()
+    {
+        Vector3[] footprint = [new(0, 0, 0), new(7.2f, 0, 0), new(7.2f, 0, 4), new(0, 0, 4)];
+        var house = new MapArea("way/17", 17, new() { ["building"] = "apartments", ["building:cladding"] = "brick" }, footprint, []);
+        var tagged = house with { Tags = new(house.Tags) { ["building:colour"] = "#9ca4a7" } };
+        var unknown = house with { Key = "way/42", Id = 42, Tags = new(house.Tags) { ["building:colour"] = "mixed" } };
+        var (material, colour) = StreamFacades.WallFinish(house, null, .3f, out var fromMap);
+        var (otherMaterial, otherColour) = StreamFacades.WallFinish(unknown, null, .3f, out var otherFromMap);
+        var (_, explicitColour) = StreamFacades.WallFinish(tagged, null, .3f, out var explicitFromMap);
+        var surface = StreamFacades.Surface(material, "apartments", true);
+        var otherSurface = StreamFacades.Surface(otherMaterial, "apartments", true);
+        var wall = StreamFacades.RefinedColour(surface, colour, fromMap);
+        var profile = StreamFacades.WindowProfile(surface, wall);
+        Check(profile == StreamFacades.WindowProfile(otherSurface,
+                  StreamFacades.RefinedColour(otherSurface, otherColour, otherFromMap)) &&
+              profile.Recess == .33f && profile.MasonryDetails,
+            "Кирпичные фасады разных домов получают общий профиль при пустом и неизвестном цвете OSM");
+        Check(wall != colour &&
+              StreamFacades.RefinedColour(surface, explicitColour, explicitFromMap) == new Color("#9ca4a7") &&
+              StreamFacades.RefinedColour(surface, new Color("#ab8977"), true) == new Color("#ab8977"),
+            "Действительный цвет OSM имеет приоритет, запасные оттенки кирпича уточняются");
+        var modern = StreamFacades.WindowProfile(MapSurface.ModernFacade, Colors.White);
+        var wood = StreamFacades.WindowProfile(MapSurface.WoodFacade, Colors.White);
+        Check(!modern.MasonryDetails && modern.Recess < profile.Recess &&
+              !wood.MasonryDetails && wood.Recess < profile.Recess,
+            "Стеклянные и деревянные фасады используют подходящие откосы и обрамления");
+
+        var masonry = new MeshTriangles();
+        var stone = new MeshTriangles();
+        var glass = new MeshTriangles();
+        var ornaments = new MeshTriangles();
+        var applied = StreamFacadeWindows.TryAdd(house, footprint[1], footprint[0], 0, 6.2f, 3.1f, wall,
+            false, masonry, new MeshTriangles(), glass, ornaments, groundHeight: _ => .76f,
+            baseCourse: new(stone, new Color("#625d55")), profile: profile);
+        var floor = 3.1f * 1.18f;
+        var windows = glass.Finish().Vertices;
+        Check(applied && windows.Length == 24 && windows.All(p => Mathf.IsEqualApprox(p.Z, .33f)) &&
+              Mathf.IsEqualApprox(windows.Min(p => p.Y), 1.91f) && ornaments.Finish().Vertices.Any(p => p.Z < -.28f),
+            "Профиль строит откосы 33 см, корректирует первый ряд и усиливает вылет карниза");
+        Check(stone.Count > 0 && masonry.Count > 0 && stone.Finish().Vertices.All(p => p.Y <= floor) &&
+              masonry.Finish().Vertices.All(p => p.Y >= floor && p.Y <= 6.2f),
+            "Камень доходит до нового перекрытия первого этажа внутри прежней высоты дома");
+
+        var thin = house with { Outer = [footprint[0], footprint[1], new(7.2f, 0, .28f), new(0, 0, .28f)] };
+        var empty = new MeshTriangles();
+        Check(!StreamFacadeWindows.TryAdd(thin, footprint[1], footprint[0], 0, 6.2f, 3.1f, Colors.White, false,
+                empty, empty, empty, empty, profile: profile) && empty.Count == 0,
+            "Глубокая ниша за тонкой стеной уступает сплошной геометрии");
+    }
+
+    private void CheckWindowLayouts()
+    {
+        Vector3[] ring = [new(4.5f, 0, 0), new(6, 0, .02f), new(12, 0, 0),
+            new(12, 0, 4), new(0, 0, 4), Vector3.Zero, new(1.9f, 0, 0)];
+        var spans = StreamFacadeWindows.WallSpans(ring, combine: true).ToArray();
+        Check(spans.Length == 4 && spans.Any(span => span.Start == 5 && span.Edges == 4) &&
+              StreamFacadeWindows.WallSpans(ring, combine: false).All(span => span.Edges == 1),
+            "Одна почти прямая сторона получает общую сетку окон через начало контура");
+        var bay = (Vector3[])ring.Clone();
+        bay[1] = bay[1] with { Z = .28f };
+        Check(StreamFacadeWindows.WallSpans(bay, combine: true).All(span => span.Edges < 4),
+            "Выступающий эркер сохраняет отдельные грани");
+
+        var points = ring.Select((point, index) => new MapPoint(index + 1, point, null, null,
+            Entrance: index == 1 ? "shop" : null)).ToDictionary(point => point.Id);
+        var way = new MapWay(10, [.. points.Keys, 1], new() { ["building"] = "apartments", ["building:cladding"] = "brick" });
+        var area = MapAreas.Read(points, new Dictionary<long, MapWay> { [way.Id] = way }, []).Single();
+        Check(area.Entrances is [{ Shop: true }] && area.Entrances[0].Position == ring[1],
+            "Вход магазина принадлежит контуру здания и сохраняет свои координаты");
+
+        var wall = new Color("#b7a792");
+        var house = area with { Entrances = [] };
+        var normalDoor = area with { Entrances = [new(ring[1], false)] };
+        var shopDoor = Generate(area);
+        var solidDoor = Generate(normalDoor);
+        var houseWindows = Generate(house);
+        Check(shopDoor.Glass.Any(p => Math.Abs(p.X - 6) < .75f && Mathf.IsEqualApprox(p.Y, .675f)) &&
+              !solidDoor.Glass.Any(p => Math.Abs(p.X - 6) < .85f && p.Y < 3.2f) &&
+              solidDoor.Glass.Any(p => Math.Abs(p.X - 6) < .85f && p.Y > 3.2f) &&
+              !houseWindows.Glass.Any(p => p.Y < 1.15f),
+            "Вход меняет свой проём первого этажа и оставляет верхние окна на оси");
+
+        var retail = house with { Tags = new(house.Tags) { ["building:use"] = "retail" } };
+        var commercial = house with { Tags = new(house.Tags) { ["building:use"] = "commercial" } };
+        var street = Generate(retail, streetFacing: true);
+        var backyard = Generate(retail);
+        Check(street.Glass.Min(p => p.Y) < 1.1f && backyard.Glass.Min(p => p.Y) > 1.15f &&
+              !StreamFacadeWindows.IsRetail(commercial),
+            "Размеченная торговля получает витрины со стороны улицы");
+
+        var office = house with { Tags = new(house.Tags) { ["building:use"] = "office" } };
+        var officeWindows = Generate(office);
+        Check(Width(officeWindows.Glass) > Width(houseWindows.Glass) && officeWindows.TrimVertices > houseWindows.TrimVertices,
+            "Офисный проём шире жилого и имеет дополнительную вертикальную стойку");
+
+        var cuts = new StreamBuildingCuts();
+        cuts.AddPassage(new StreamBuildingCuts.Passage(new Vector3(6, 0, -2), new Vector3(6, 0, 5), 2), 3.5f);
+        var passage = Generate(area, cuts: cuts);
+        Check(!passage.Glass.Any(p => Math.Abs(p.X - 6) < .75f && p.Y < 3.5f),
+            "Вход и витрины уступают геометрии проезда");
+
+        (Vector3[] Glass, int TrimVertices) Generate(MapArea sample, bool streetFacing = false, StreamBuildingCuts? cuts = null)
+        {
+            var glass = new MeshTriangles();
+            var trim = new MeshTriangles();
+            var profile = StreamFacades.WindowProfile(MapSurface.BrickFacade, wall);
+            StreamFacadeWindows.TryAdd(sample, new Vector3(12, 0, 0), Vector3.Zero, 0, 6.4f, 3.2f, wall, false,
+                new MeshTriangles(), trim, glass, new MeshTriangles(), cuts, _ => .64f, profile: profile, streetFacing: streetFacing);
+            return (glass.Finish().Vertices, trim.Count);
+        }
+
+        static float Width(Vector3[] vertices)
+        {
+            var pane = vertices.Take(6).ToArray();
+            return pane.Max(v => v.X) - pane.Min(v => v.X);
+        }
     }
 
     private void CheckJunctionRules()

@@ -88,11 +88,14 @@ npm exec -- esbuild scripts/bake-native-facades.ts --bundle --platform=node --fo
 node work/bake-native-facades.mjs
 node scripts/build-native-map-preview.mjs
 node --experimental-transform-types scripts/build-native-elevation.mjs
+python scripts/build-native-horizon.py work/SaintPetersburg.srtmap
 ```
 
 Генераторы записывают старты, маршруты, обзорную карту и высоты в `native/nevsky/assets/city`, кузова в `native/nevsky/assets/traffic`, а текстуры фасадов в `native/nevsky/assets/facades`. Модели в `native/vehicle-models` копируются в игровой каталог с габаритами из `dimensions.json`. Остальные кузова генерируются из профилей браузерной игры. Флаги `--models`, `--inspection` и `--reference-variants` записывают результаты в `work/vehicle-preview`. Для другого каталога просмотра задайте `VEHICLE_PREVIEW_DIR`.
 
 Слой Финского залива и Невы включён в проект. Для обновления установите Python-пакеты `osmium` и `shapely` и запустите `python scripts/build-native-hydrography.py ПУТЬ-К-РЕГИОНАЛЬНОЙ-ВЫГРУЗКЕ.osm.pbf`. Текущая версия собрана из объединённой выгрузки Петербурга и Ленинградской области от 11 сентября 2026 года, данные © OpenStreetMap contributors, ODbL 1.0.
+
+Дальний рельеф, силуэты леса и зданий собираются из того же кэша и сетки высот. Для `build-native-horizon.py` нужны Node.js и Python-пакет Pillow. После обновления карты, сетки высот или гидрографии пересоберите слой перед экспортом. Godot включает `horizon.bin` и `horizon-cover.png` в игровые пакеты.
 
 ### Дворцовая площадь и набережная
 

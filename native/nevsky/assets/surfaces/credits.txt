@@ -6,6 +6,8 @@ asphalt-local-data, микрорельеф — Asphalt 04, Jenelle van Heerden �
 https://polyhaven.com/a/asphalt_04
 overcast-sky — Overcast Soil (Pure Sky), Jarod Guest и Sergej Majboroda
 https://polyhaven.com/a/overcast_soil_puresky
+clear-sky — Kloofendal 48d Partly Cloudy (Pure Sky), Greg Zaal и Jarod Guest
+https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky
 street-grass — Leafy Grass, Charlotte Baglioni
 https://polyhaven.com/a/leafy_grass
 facade-plaster — Rough Plasterbrick 05, Rob Tuytel

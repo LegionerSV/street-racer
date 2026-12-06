@@ -22,7 +22,8 @@ internal readonly record struct TileId(int X, int Y)
 }
 
 internal sealed record MapPoint(long Id, Vector3 Position, string? Natural, string? Highway, string? Height = null,
-    string? SignalDirection = null, bool RailStation = false, StreamTreeSpecies TreeSpecies = StreamTreeSpecies.Unknown);
+    string? SignalDirection = null, bool RailStation = false, StreamTreeSpecies TreeSpecies = StreamTreeSpecies.Unknown,
+    string? Entrance = null);
 
 internal sealed record MapWay(long Id, long[] Nodes, Dictionary<string, string> Tags)
 {
@@ -278,7 +279,8 @@ internal sealed class MapTileCache : IDisposable
                         natural, Text(tags, "highway"), Text(tags, "height"), Text(tags, "traffic_signals:direction"),
                         Text(tags, "railway") == "station" && Text(tags, "subway") != "yes" &&
                         Text(tags, "station") is not ("subway" or "light_rail" or "tram" or "monorail"),
-                        natural == "tree" ? StreamTrees.KnownSpecies(Text(tags, "species"), Text(tags, "genus")) : StreamTreeSpecies.Unknown);
+                        natural == "tree" ? StreamTrees.KnownSpecies(Text(tags, "species"), Text(tags, "genus")) : StreamTreeSpecies.Unknown,
+                        GroundEntrance(tags));
                 }
                 if (type == "way" && element.TryGetProperty("nodes", out var nodes))
                 {
@@ -324,6 +326,18 @@ internal sealed class MapTileCache : IDisposable
             parsed.Clear();
             file.Dispose();
         }
+    }
+
+    private static string? GroundEntrance(JsonElement tags)
+    {
+        var entrance = Text(tags, "entrance");
+        if (entrance == null && Text(tags, "building") == "entrance") entrance = "yes";
+        if (entrance is not ("yes" or "main" or "staircase" or "home" or "shop" or "restaurant" or "service" or "exit" or "emergency")
+            || Text(tags, "location") == "underground") return null;
+        var level = Text(tags, "level");
+        return level == null || level.Split(';', StringSplitOptions.TrimEntries)
+            .Any(part => float.TryParse(part, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) && value == 0)
+            ? entrance : null;
     }
 
     private static string? Text(JsonElement dict, string key) =>

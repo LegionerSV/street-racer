@@ -84,6 +84,8 @@ internal static class StreamLandmarkArt
         return true;
     }
 
+    internal static bool HasCustomFacade(MapArea area) => area.Id is 1453436 or 309796655 or 3229957 or 3229959;
+
     internal static bool TryAddFacade(MapArea area, Vector3 a, Vector3 b, float ground, CityData city,
         IReadOnlyDictionary<MapSurface, MeshTriangles> surfaces, StreamBuildingCuts cuts) => area.Id switch
     {
