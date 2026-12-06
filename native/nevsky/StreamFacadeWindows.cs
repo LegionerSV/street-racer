@@ -4,11 +4,13 @@ using Godot;
 internal static class StreamFacadeWindows
 {
     private const float Depth = .20f;
+    private const float MinWindowHeight = .85f;
     private static readonly Color Glass = new("#566b78");
+    internal readonly record struct BaseCourse(MeshTriangles Mesh, Color Colour);
 
     internal static bool TryAdd(MapArea area, Vector3 a, Vector3 b, float floor, float eaves, float floorHeight,
         Color wall, bool classical, MeshTriangles masonry, MeshTriangles trim, MeshTriangles glass, MeshTriangles architecture,
-        StreamBuildingCuts? cuts = null)
+        StreamBuildingCuts? cuts = null, Func<Vector3, float>? groundHeight = null, BaseCourse? baseCourse = null)
     {
         var along = new Vector3(b.X - a.X, 0, b.Z - a.Z);
         var length = along.Length();
@@ -23,9 +25,17 @@ internal static class StreamFacadeWindows
         var storyHeight = height / stories;
         if (storyHeight < 2.45f || stories > 20) return false;
         var width = Math.Clamp(bayWidth * (classical ? .41f : .45f), .92f, 1.77f);
+        var kind = area.Tag("building:use");
+        if (kind.Length == 0) kind = area.Tag("building");
+        var storefront = kind is "retail" or "commercial";
+        var baseTop = floor + storyHeight;
+        var grades = groundHeight == null ? null : new float[bays];
+        if (grades != null)
+            for (var bay = 0; bay < bays; bay++)
+                grades[bay] = groundHeight!(Point(bayWidth * (bay + .5f), floor, .25f));
         var cutEdge = cuts?.TouchesFacade(a, b, floor, eaves) == true;
         var openings = cutEdge ? new bool[bays, stories] : null;
-        var hasOpening = !cutEdge;
+        var keepMasonry = !cutEdge;
         for (var bay = 0; bay < bays; bay++)
         {
             var center = bayWidth * (bay + .5f);
@@ -36,15 +46,18 @@ internal static class StreamFacadeWindows
             if (openings == null) continue;
             for (var story = 0; story < stories; story++)
             {
-                var (low, high) = Opening(story);
-                var enabled = !cuts!.TouchesFacade(Point(left - .26f, low), Point(right + .26f, low), low - .102f, high + .27f);
+                var (low, high) = Opening(bay, story);
+                var fits = high - low >= MinWindowHeight;
+                var enabled = fits &&
+                    !cuts!.TouchesFacade(Point(left - .26f, low), Point(right + .26f, low), low - .102f, high + .27f);
                 openings[bay, story] = enabled;
-                hasOpening |= enabled;
+                keepMasonry |= enabled || !fits;
             }
         }
-        if (!hasOpening) return false;
+        if (!keepMasonry) return false;
 
         masonry.Paint(wall);
+        if (baseCourse is { } course) course.Mesh.Paint(course.Colour);
         var limestone = wall.Lerp(new Color("#d1c5af"), .52f).Lightened(.06f);
         var sash = wall.Lerp(new Color("#77736d"), .67f);
         var reveal = wall.Darkened(.09f);
@@ -59,11 +72,12 @@ internal static class StreamFacadeWindows
             for (var story = 0; story < stories; story++)
             {
                 if (openings != null && !openings[bay, story]) continue;
-                var (low, high) = Opening(story);
+                var (low, high) = Opening(bay, story);
+                if (high - low < MinWindowHeight) continue;
                 Wall(left, right, bottom, low);
                 bottom = high;
 
-                trim.Paint(reveal);
+                trim.Paint(story == 0 && baseCourse is { } lower ? lower.Colour.Darkened(.09f) : reveal);
                 trim.Quad(Point(left, low), Point(left, high), Point(left, high, -Depth), Point(left, low, -Depth));
                 trim.Quad(Point(right, high), Point(right, low), Point(right, low, -Depth), Point(right, high, -Depth));
                 trim.Quad(Point(left, low), Point(left, low, -Depth), Point(right, low, -Depth), Point(right, low), true);
@@ -111,22 +125,38 @@ internal static class StreamFacadeWindows
 
         Vector3 Point(float x, float y, float offset = 0) => (a + along * x + outside * offset) with { Y = y };
 
-        (float Low, float High) Opening(int story)
+        (float Low, float High) Opening(int bay, int story)
         {
             var baseY = floor + story * storyHeight;
-            return (baseY + storyHeight * (story != 0 ? .255f : classical ? .38f : .29f),
-                baseY + storyHeight * (classical ? .80f : .78f));
+            var low = baseY + storyHeight * (story != 0 ? .255f : classical ? .38f : .29f);
+            var high = baseY + storyHeight * (classical ? .80f : .78f);
+            if (story == 0 && grades != null)
+            {
+                low = Math.Max(low, grades[bay] + (storefront ? .46f : .98f));
+                high = Math.Max(high, Math.Min(low + 1.02f, baseTop - (classical ? .19f : .12f)));
+            }
+            return (low, high);
         }
 
         void Wall(float left, float right, float low, float high)
+        {
+            if (baseCourse is { } course && low < baseTop)
+            {
+                DrawWall(course.Mesh, left, right, low, Math.Min(high, baseTop));
+                low = baseTop;
+            }
+            if (high > low) DrawWall(masonry, left, right, low, high);
+        }
+
+        void DrawWall(MeshTriangles mesh, float left, float right, float low, float high)
         {
             var a0 = Point(left, low);
             var a1 = Point(left, high);
             var b1 = Point(right, high);
             var b0 = Point(right, low);
             Vector2 Uv(Vector3 point) => new((point - a).Dot(along) / 7.2f, (point.Y - floor) / (2 * floorHeight));
-            if (cutEdge) cuts!.Draw(masonry, [a0, a1, b1, b0], uv: Uv);
-            else masonry.Polygon([a0, a1, b1, b0], false, Uv);
+            if (cutEdge) cuts!.Draw(mesh, [a0, a1, b1, b0], uv: Uv);
+            else mesh.Polygon([a0, a1, b1, b0], false, Uv);
         }
 
         void Face(MeshTriangles mesh, float left, float right, float low, float high, float depth) =>

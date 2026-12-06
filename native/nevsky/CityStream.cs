@@ -70,6 +70,7 @@ internal partial class CityStream : Node3D
     internal int SolidCount => active.Values.Count(HasSolid);
     internal int ReleasedCount { get; private set; }
     internal int GeneratedCount { get; private set; }
+    internal int LastInstallRenderFrame { get; private set; } = -1;
     internal int DetailedTrees { get; private set; }
     internal bool IsGeneratedAt(Vector3 p) => IsReady(p);
 
@@ -234,6 +235,20 @@ internal partial class CityStream : Node3D
     internal bool IsReady(Vector3 p) => active.TryGetValue(Cell(p), out var b) && HasSolid(b);
     internal bool IsVisibleAt(Vector3 p) => active.TryGetValue(Cell(p), out var b) && b.Scene != null;
 
+    internal bool IsReflectionAreaReady(Vector3 point, float range)
+    {
+        if (!InBounds(point) || ErrorMessage != null) return false;
+        var min = Cell(point + new Vector3(-range, 0, range));
+        var max = Cell(point + new Vector3(range, 0, -range));
+        for (var x = min.X; x <= max.X; x++)
+        for (var z = min.Y; z <= max.Y; z++)
+        {
+            var key = new Vector2I(x, z);
+            if (HasSource(key) && (!active.TryGetValue(key, out var block) || !block.Installed)) return false;
+        }
+        return true;
+    }
+
     internal void UpdateAround(Vector3 position, Vector3 lookAhead)
     {
         if (ErrorMessage != null) return;
@@ -339,6 +354,7 @@ internal partial class CityStream : Node3D
 
     private void InstallSlice(ulong frame)
     {
+        LastInstallRenderFrame = Engine.GetFramesDrawn();
         var part = installation!;
         var data = part.Source.Geometry;
         var node = part.Block.Scene!;

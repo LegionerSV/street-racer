@@ -643,9 +643,10 @@ public partial class StreamCityDetailsCheck : Node3D
         }
         if (!samples.All(sample => sample.Stream.IsReady(sample.Point)) || ++settled < 10) return;
         var facade = samples[0].Stream.FindChildren("facade-*", "MeshInstance3D", true, false).OfType<MeshInstance3D>();
-        Check(facade.Any(mesh => mesh.MaterialOverride is StandardMaterial3D { AlbedoTexture: not null }) &&
+        Check(facade.Any(mesh => mesh.MaterialOverride is ShaderMaterial material &&
+                material.GetShaderParameter("scan_color").AsGodotObject() is Texture2D) &&
             Hits(samples[0].Mesh, name => name.StartsWith("facade-", StringComparison.Ordinal), WallRayReach),
-            "Фасад виден с исходной текстурой и участвует в физике");
+            "Фасад получает текстуру отделки и участвует в физике");
         Check(Hits(samples[1].Mesh, name => name == "quay", WallRayReach),
             "Луч в сторону набережной попадает в стену");
         Check(Hits(samples[2].Mesh, name => name == "junction", .8f),
@@ -790,6 +791,24 @@ public partial class StreamCityDetailsCheck : Node3D
             StreamFacades.Surface("", "office", true) == MapSurface.ModernFacade,
             "Явная облицовка офиса имеет приоритет над назначением здания на стенах с окнами и без окон");
 
+        var colouredBrick = apartments with { Tags = new() {
+            ["building"] = "apartments", ["building:cladding"] = "brick", ["building:colour"] = "lightgrey"
+        } };
+        var paintedPart = area with { Tags = new() {
+            ["building:part"] = "yes", ["building:color"] = "white", ["facade:colour"] = "unknown; #CFC7B8"
+        } };
+        var invalidPart = area with { Tags = new() { ["building:colour"] = "mixed", ["building:color"] = "" } };
+        var stonePart = area with { Tags = new() { ["building:cladding"] = "stone" } };
+        Check(StreamFacades.WallFinish(colouredBrick, null, .3f) == ("brick", new Color("#d3d3d3")) &&
+            StreamFacades.WallFinish(paintedPart, colouredBrick, .3f) == ("brick", new Color("#cfc7b8")) &&
+            StreamFacades.WallFinish(invalidPart, colouredBrick, .3f) == ("brick", new Color("#d3d3d3")) &&
+            StreamFacades.WallFinish(area, null, .3f) == StreamFacades.WallFinish(invalidPart, null, .3f) &&
+            StreamFacades.WallFinish(stonePart, colouredBrick, .3f).Colour != new Color("#d3d3d3"),
+            "Цвет кладки из OSM, отдельный цвет части, наследование, пустая и неизвестная отделка");
+        Check(StreamFacades.Surface("marble", "office", false) == MapSurface.BareMarbleFacade &&
+            StreamFacades.Recessed(StreamFacades.Surface("marble", "office", true), "marble") == MapSurface.MarbleRecessedFacade,
+            "Явная мраморная облицовка сохраняется на глухой стене и возле окон");
+
         var wall = new MeshTriangles();
         var trim = new MeshTriangles();
         var glass = new MeshTriangles();
@@ -800,6 +819,20 @@ public partial class StreamCityDetailsCheck : Node3D
         Check(painted && wall.Count > 6 && trim.Count > 0 && ornaments.Count == 0 && glass.Count == 24 &&
             glass.Finish().Vertices.All(p => Mathf.IsEqualApprox(p.Z, .2f)) && wall.Finish().Vertices.All(p => p.Z == 0),
             "Два этажа с двумя секциями: стекло на 20 см глубже стены без архитектурного декора");
+        var raisedGlass = new MeshTriangles();
+        var stoneBase = new MeshTriangles();
+        var upperBrick = new MeshTriangles();
+        var stepped = StreamFacadeWindows.TryAdd(apartments, a, b, 0, 6.2f, 3.1f, Colors.White, false, upperBrick,
+            new MeshTriangles(), raisedGlass, new MeshTriangles(), groundHeight: _ => .76f,
+            baseCourse: new(stoneBase, new Color("#606469")));
+        Check(stepped && Mathf.IsEqualApprox(raisedGlass.Finish().Vertices.Min(p => p.Y), 1.74f) &&
+            stoneBase.Finish().Vertices.All(p => p.Y <= 3.1f) && upperBrick.Finish().Vertices.All(p => p.Y >= 3.1f),
+            "Жилой подоконник поднимается над тротуаром, камень и кирпич встречаются на границе первого этажа");
+        var steepGlass = new MeshTriangles();
+        StreamFacadeWindows.TryAdd(apartments, a, b, 0, 6.2f, 3.1f, Colors.White, false, new MeshTriangles(),
+            new MeshTriangles(), steepGlass, new MeshTriangles(), groundHeight: _ => 1.9f);
+        Check(steepGlass.Finish().Vertices.All(p => p.Y > 3.1f),
+            "На высоком тротуаре верхние окна остаются, а у первого этажа хватает высоты для стены");
         var indexedTrim = new MeshTriangles(indexQuads: true);
         StreamFacadeWindows.TryAdd(area, a, b, 0, 6.2f, 3.1f, Colors.White, false,
             new MeshTriangles(), indexedTrim, new MeshTriangles(), new MeshTriangles());
@@ -824,6 +857,12 @@ public partial class StreamCityDetailsCheck : Node3D
         masks.AddPassage(passage);
         Check(masks.TouchesFacade(a, b, 0, 6.2f) && !masks.TouchesFacade(a, b, 6, 9.1f) &&
             !masks.TouchesFacade(a, a.Lerp(b, .15f), 0, 6.2f), "Проезд блокирует ниши только на пересекающейся стене и высоте");
+        var cutWall = new MeshTriangles();
+        var cutGlass = new MeshTriangles();
+        var keptWall = StreamFacadeWindows.TryAdd(apartments, a, b, 0, 3.1f, 3.1f, Colors.White, false,
+            cutWall, new MeshTriangles(), cutGlass, new MeshTriangles(), masks, _ => 1.9f);
+        Check(keptWall && cutWall.Count > 0 && cutGlass.Count == 0,
+            "На одноэтажной стене у высокого тротуара проезд не возвращает нарисованные окна");
         var diagonal = new StreamBuildingCuts();
         diagonal.AddPassage(new StreamBuildingCuts.Passage(new Vector3(0, 0, 0), new Vector3(10, 0, 10), 2));
         Check(diagonal.TouchesFacade(new Vector3(0, 0, 1), new Vector3(10, 0, 11), 0, 6) &&

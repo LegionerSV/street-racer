@@ -10,7 +10,7 @@ internal static class IsaacCathedralArt
     internal const string AreaKey = "relation/3229838/0";
     private static readonly Vector3 Axis = new Vector3(.807f, 0, -.590f).Normalized();
     private static readonly Vector3 South = Axis.Cross(Vector3.Up);
-    private static readonly Color Marble = new("#ada799");
+    private static readonly Color Marble = new("#b4b0a7");
     private static readonly Color Cornice = new("#c5bcab");
     private static readonly Color Granite = new("#886758");
     private static readonly Color Bronze = new("#506b57");
@@ -23,18 +23,19 @@ internal static class IsaacCathedralArt
         var limits = area.Bounds.GetCenter();
         var center = new Vector3(limits.X - .55f, ground.Y, limits.Y - .27f);
         var stone = surfaces[MapSurface.MonumentStone];
-        var wall = surfaces[MapSurface.MonumentPlaster];
+        var wall = surfaces[MapSurface.MonumentMarble];
         var trim = surfaces[MapSurface.FacadeArchitecture];
         var bronze = surfaces[MapSurface.MonumentBronze];
         var gold = surfaces[MapSurface.RoofGold];
         var roof = surfaces[MapSurface.RoofCopper];
-        var facade = new LandmarkFacade(surfaces, Marble, Cornice);
+        var marble = StreamFacades.TaggedWallColour(area) ?? Marble;
+        var facade = new LandmarkFacade(surfaces, marble, Cornice, MapSurface.MonumentMarble);
         var outline = new[] { At(-32.68f, 0, -32.40f), At(31.19f, 0, -32.40f), At(31.19f, 0, 33.25f), At(-32.68f, 0, 33.25f) };
         var winding = Winding(outline, center);
         LandmarkFacade.Storey[] floors = [new(.78f, 24.79f, 5.51f, 16.91f, 2.92f)];
         for (var edge = 0; edge < 4; edge++)
             facade.Wall(outline[edge], outline[(edge + 1) % 4], winding, 10.61f, floors);
-        wall.Paint(Marble);
+        wall.Paint(marble);
         Box(wall, center + Vector3.Up * 24.76f, Axis, South, 31.91f, 32.79f, 11.77f);
         trim.Paint(Cornice);
         Box(trim, center + Vector3.Up * 24.68f, Axis, South, 32.28f, 33.02f, .52f);

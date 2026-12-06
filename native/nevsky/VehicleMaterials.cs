@@ -11,6 +11,7 @@ internal static class VehicleMaterials
         foreach (var node in model.FindChildren("*", "MeshInstance3D", true, false))
         {
             if (node is not MeshInstance3D mesh || mesh.Mesh == null) continue;
+            mesh.Layers = (mesh.Layers & ~1u) | StreetReflections.VehicleLayer;
             for (var index = 0; index < mesh.Mesh.GetSurfaceCount(); index++)
             {
                 if (mesh.GetActiveMaterial(index) is not BaseMaterial3D source) continue;
@@ -43,7 +44,7 @@ internal static class VehicleMaterials
         if (Finishes.TryGetValue(source, out var material)) return material;
         (float Roughness, float EmissionEnergy, Color Emission) finish = role switch
         {
-            "glass" => (.13f, 0, default),
+            "glass" => (.07f, 0, default),
             "lens" => (.18f, 0, default),
             "rubber" => (.89f, 0, default),
             "rear" => (.23f, .42f, new Color("#de1610")),
@@ -56,6 +57,13 @@ internal static class VehicleMaterials
 
         material = (BaseMaterial3D)source.Duplicate();
         material.Roughness = finish.Roughness;
+        if (role == "glass")
+        {
+            material.AlbedoColor *= new Color(.72f, .80f, .85f, 1);
+            material.Metallic = 0;
+            material.MetallicSpecular = .73f;
+            material.ClearcoatEnabled = false;
+        }
         if (finish.EmissionEnergy > 0)
         {
             material.EmissionEnabled = true;

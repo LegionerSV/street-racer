@@ -779,7 +779,7 @@ func check_wet_sunset() -> bool:
 	var environment: Environment = get_parent().get_node("Day").environment
 	var sun: DirectionalLight3D = get_parent().get_node("Sun")
 	var reflections: bool = DisplayServer.get_name() != "headless" and RenderingServer.get_current_rendering_method() == "forward_plus"
-	if environment.ssr_enabled != reflections or absf(sun.rotation.x + .14) > .001:
+	if environment.ssr_enabled != reflections or sun.basis.z.x >= 0.0 or sun.basis.z.y < .10 or sun.basis.z.y > .18:
 		return false
 	for mesh in game.get_node("City").find_children("road", "MeshInstance3D", true, false):
 		var material := (mesh as MeshInstance3D).material_override as ShaderMaterial
@@ -803,15 +803,20 @@ func check_vehicle_materials(vehicle: Node) -> bool:
 	var paint := false
 	var glass := false
 	var brake := false
+	const vehicle_reflection_layer := 2
+	const city_capture_layer := 1
 	for mesh in vehicle.find_children("*", "MeshInstance3D", true, false):
 		var material := (mesh as MeshInstance3D).get_active_material(0) as BaseMaterial3D
 		if material == null:
 			continue
 		var material_name := material.resource_name
+		var receives_probe: bool = (mesh.layers & vehicle_reflection_layer) != 0 and (mesh.layers & city_capture_layer) == 0
 		if material_name.ends_with("-paint"):
-			paint = material.clearcoat_enabled
+			paint = material.clearcoat_enabled and receives_probe
 		elif material_name.ends_with("-glass"):
-			glass = material.roughness <= 0.17
+			glass = (is_equal_approx(material.roughness, 0.07) and is_zero_approx(material.metallic)
+				and is_equal_approx(material.metallic_specular, 0.73) and not material.clearcoat_enabled
+				and receives_probe)
 		elif material_name.ends_with("-brake"):
 			brake = material.emission_enabled and material.emission_energy_multiplier > 1.0
 		if paint and glass and brake:
@@ -979,8 +984,14 @@ func check_weather() -> void:
 		key(KEY_ESCAPE)
 		stage = 1
 	elif stage == 1:
-		var resume := find_button(game,"Продолжить поездку")
-		if resume == null:
+		var settings := find_button(game,"Настройки")
+		if settings == null:
+			return
+		settings.pressed.emit()
+		stage = 2
+	elif stage == 2:
+		var back := find_button(game,"Назад к паузе")
+		if back == null:
 			return
 		for control in game.find_children("*","OptionButton",true,false):
 			if control.is_visible_in_tree() and control.item_count > 3 and control.get_item_text(3) == "Дождь":
@@ -989,9 +1000,15 @@ func check_weather() -> void:
 		for clock in game.find_children("*","SpinBox",true,false):
 			if clock.is_visible_in_tree():
 				clock.value = 2
-		click_button(resume)
-		stage = 2
-	elif stage == 2:
+		back.pressed.emit()
+		stage = 3
+	elif stage == 3:
+		var resume := find_button(game,"Продолжить")
+		if resume == null:
+			return
+		resume.pressed.emit()
+		stage = 4
+	elif stage == 4:
 		var rain := game.find_children("*","GPUParticles3D",true,false)
 		var light := car.get_node_or_null("Headlight") as SpotLight3D
 		var sound := game.find_children("*","AudioStreamPlayer",true,false)
@@ -1022,11 +1039,15 @@ func check_weather() -> void:
 		if environment.ssr_enabled != (RenderingServer.get_current_rendering_method() == "forward_plus"):
 			finish("FAIL: экранные отражения дождя не соответствуют выбранному рендереру",1)
 			return
-		stage = 3
+		var sun: DirectionalLight3D = get_parent().get_node("Sun")
+		if sun.basis.z.y >= 0.0 or not is_zero_approx(sun.light_energy):
+			finish("FAIL: ночью солнце освещает дорогу",1)
+			return
+		stage = 5
 		Input.action_press("accelerate")
 		Input.action_press("boost")
-	elif stage == 3:
-		var jets := car.get_node_or_null("NitroJets") as Node3D
+	elif stage == 5:
+		var jets := car.get_node_or_null("ExhaustOutlet/NitroJets") as Node3D
 		if jets == null or jets.get_child_count() != 2:
 			finish("FAIL: не найдены две струи нитро",1)
 			return
@@ -1035,20 +1056,20 @@ func check_weather() -> void:
 		Input.action_release("boost")
 		Input.action_release("accelerate")
 		key(KEY_ESCAPE)
-		stage = 4
-	elif stage == 4:
-		var jets := car.get_node("NitroJets") as Node3D
+		stage = 6
+	elif stage == 6:
+		var jets := car.get_node("ExhaustOutlet/NitroJets") as Node3D
 		if not car.freeze or not find_label(game,"Пауза"):
 			return
 		if jets.visible:
 			finish("FAIL: при паузе нитро осталось видимым",1)
 			return
 		key(KEY_ESCAPE)
-		stage = 5
-	elif stage == 5:
+		stage = 7
+	elif stage == 7:
 		if car.freeze or find_label(game,"Пауза"):
 			return
-		stage = 6
+		stage = 8
 		finish_weather.call_deferred()
 
 func finish_weather() -> void:

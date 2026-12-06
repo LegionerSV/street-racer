@@ -76,12 +76,12 @@
 
 В `city.json` хранятся точки старта, подборка маршрутов центра и данные обзорной карты. За пределами района с готовыми маршрутами заезды строятся в фоне из локальной дорожной сети. У старта появляются маркеры доступных форматов. Кольцевой заезд появляется при наличии подходящей замкнутой трассы.
 
-Из корня репозитория установите зависимости через `npm ci`. Для чистого клона подготовьте тайлы Петербурга в `work/map-full/saint-petersburg` по инструкции [«Полное покрытие»](../../docs/map-full-coverage-report.md#воспроизведение), указав `--region saint-petersburg` и путь к `osmium.exe`. Затем сгенерируйте игровые данные:
+Из корня репозитория установите зависимости через `npm ci`. Для чистого клона подготовьте тайлы Петербурга в `work/map-full/saint-petersburg` по инструкции [«Полное покрытие»](../../docs/map-full-coverage-report.md#воспроизведение), указав `--region saint-petersburg` и путь к `osmium.exe`. При упаковке передайте через `--sidewalk-pbf` путь к исходному региональному снимку OSM из `work/map-data`, чтобы включить отдельные линии тротуаров.
 
 ```powershell
 npm exec -- esbuild scripts/bake-street-racer.ts --bundle --platform=node --format=esm --packages=external --outfile=work/bake-street-racer.mjs
 node --max-old-space-size=8192 work/bake-street-racer.mjs
-python scripts/package-native-map.py work/SaintPetersburg.srtmap
+python scripts/package-native-map.py work/SaintPetersburg.srtmap --sidewalk-pbf work/map-data/saint-petersburg-2026-09-11.osm.pbf --osmium C:\path\to\osmium.exe
 npm exec -- esbuild scripts/bake-native-vehicles.ts --bundle --platform=node --format=esm --packages=external --outfile=work/bake-native-vehicles.mjs
 node work/bake-native-vehicles.mjs
 npm exec -- esbuild scripts/bake-native-facades.ts --bundle --platform=node --format=esm --packages=external --outfile=work/bake-native-facades.mjs

@@ -44,8 +44,6 @@ internal sealed class PalaceSite(CityData city)
         var weight = influence * Mathf.SmoothStep(.35f, .8f, daylight);
         sun.DirectionalShadowMaxDistance = Mathf.Lerp(130, quality == 0 ? 245 : 175, influence);
         if (weight <= 0) return;
-        var direction = new Vector3(-.57f, 1.64f, 0).Lerp(new Vector3(-.25f, 1.9f, 0), sunset);
-        sun.Rotation = sun.Rotation.Lerp(direction, weight * (1 - clouds * .45f));
         sun.LightColor = sun.LightColor.Lerp(new Color("#fff1da"), weight * (1 - sunset) * .66f);
         sky.AmbientLightEnergy *= 1 - weight * (1 - clouds * .66f) * .25f;
         sky.FogDensity *= 1 - weight * .32f;

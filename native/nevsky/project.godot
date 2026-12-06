@@ -23,5 +23,7 @@ common/physics_ticks_per_second=60
 [rendering]
 renderer/rendering_method="forward_plus"
 renderer/rendering_method.mobile="mobile"
+reflections/reflection_atlas/reflection_count=2
+reflections/reflection_atlas/reflection_size=128
 textures/vram_compression/import_etc2_astc=true
 anti_aliasing/quality/msaa_3d=1

@@ -14,19 +14,71 @@ internal static class StreamFacades
         RegexOptions.CultureInvariant);
     private static readonly HashSet<string> Bearing =
         ["apartments", "commercial", "dormitory", "hotel", "house", "hospital", "office", "residential", "retail", "school"];
+    private static readonly string[] WallColourTags =
+        ["building:cladding:colour", "building:cladding:color", "facade:colour", "facade:color", "building:colour", "building:color", "colour", "color"];
+    private static readonly Color[] PlasterPalette = [new("#e7debe"), new("#f0e4d0"), new("#c2bfb0"), new("#e6d3c5"), new("#f1dbb6")];
+    private static readonly Color[] BrickPalette = [new("#a4715e"), new("#b79f85"), new("#cfc7b8"), new("#bab2a7"), new("#ae9e82")];
+    private static readonly Color[] StonePalette = [new("#b6b3ab"), new("#b39c8e"), new("#bbb1a8"), new("#b0a594")];
+    private static readonly Color[] WoodPalette = [new("#706052"), new("#85552e"), new("#b9b779"), new("#725c58")];
+    private static readonly Color[] ConcretePalette = [new("#969291"), new("#878e96"), new("#a59aa0"), new("#9c7c6a")];
+    private const string Manezhny18 = "way/132212483";
+    private const string Nevsky32To34 = "way/66925454";
 
     internal static bool RoofOnly(MapArea area) => area.Tag("building") == "roof" || area.Tag("building:part") == "roof";
 
-    internal static Color OsmColour(string value, Color fallback)
+    internal static Color OsmColour(string value, Color fallback) => ParseColour(value) ?? fallback;
+
+    private static Color? ParseColour(string value)
     {
-        if (string.IsNullOrWhiteSpace(value)) return fallback;
+        if (string.IsNullOrWhiteSpace(value)) return null;
         var invalid = new Color(0, 0, 0, 0);
         foreach (var paint in value.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
         {
-            var parsed = Color.FromString(paint, invalid);
-            if (parsed != invalid) return parsed;
+            var name = paint.ToLowerInvariant().Replace("grey", "gray", StringComparison.Ordinal);
+            var parsed = Color.FromString(name, invalid);
+            if (parsed.A == 1) return parsed;
         }
-        return fallback;
+        return null;
+    }
+
+    internal static Color? TaggedWallColour(MapArea area)
+    {
+        foreach (var tag in WallColourTags)
+            if (ParseColour(area.Tag(tag)) is { } colour) return colour;
+        return null;
+    }
+
+    internal static bool HasStoneBase(MapArea area) => area.Key == Manezhny18;
+
+    internal static (string Material, Color Colour) WallFinish(MapArea area, MapArea? parent, float variation)
+    {
+        var ownMaterial = VisibleMaterial(area, area.Tags.GetValueOrDefault("building:material", area.Tag("material")));
+        var parentMaterial = parent == null ? "" : VisibleMaterial(parent,
+            parent.Tags.GetValueOrDefault("building:material", parent.Tag("material")));
+        var material = HasStoneBase(area) ? "brick" : ownMaterial.Length > 0 ? ownMaterial : parentMaterial;
+        var explicitColour = TaggedWallColour(area);
+        if (explicitColour == null && parent != null && (ownMaterial.Length == 0 || ownMaterial == parentMaterial))
+            explicitColour = TaggedWallColour(parent);
+        if (explicitColour is { } colour)
+        {
+            if ((parent ?? area).Tag("wikidata") == "Q2854543" && colour == new Color("#5ac4e2"))
+                colour = new Color("#70a9c1");
+            return (material, colour);
+        }
+        if (HasStoneBase(area)) return (material, new Color("#c7b08e"));
+        if (area.Key == Nevsky32To34) return (material, new Color("#ded2a1"));
+        if (material == "marble") return (material, new Color("#b4b1a9"));
+        if (material is "glass" or "metal" or "steel") return (material, new Color("#9faeaf"));
+
+        var palette = material switch
+        {
+            "brick" => BrickPalette,
+            "stone" or "block" or "masonry" => StonePalette,
+            "wood" or "timber" or "logs" => WoodPalette,
+            "concrete" => ConcretePalette,
+            _ => PlasterPalette
+        };
+        return (material, palette[Math.Clamp((int)(variation * palette.Length), 0, palette.Length - 1)]);
     }
 
     internal static Color RoofColour(MapArea area, Color wall)
@@ -80,10 +132,11 @@ internal static class StreamFacades
         "brick" => windows ? MapSurface.BrickFacade : MapSurface.BareBrickFacade,
         "wood" or "timber" or "logs" => windows ? MapSurface.WoodFacade : MapSurface.BareWoodFacade,
         "stone" or "block" or "masonry" => windows ? MapSurface.StoneFacade : MapSurface.BareStoneFacade,
-        "plaster" or "stucco" => windows ? MapSurface.StoneFacade : MapSurface.BarePlasterFacade,
+        "plaster" or "stucco" => windows ? MapSurface.PlasterFacade : MapSurface.BarePlasterFacade,
+        "marble" => windows ? MapSurface.MarbleFacade : MapSurface.BareMarbleFacade,
         _ when material is "glass" or "metal" or "steel" || kind is "office" or "commercial" or "industrial" =>
             windows ? MapSurface.ModernFacade : MapSurface.BareModernFacade,
-        _ => windows ? MapSurface.StoneFacade : MapSurface.BareStoneFacade
+        _ => windows ? MapSurface.PlasterFacade : MapSurface.BarePlasterFacade
     };
 
     internal static string? Texture(MapSurface surface) => surface switch
@@ -96,13 +149,15 @@ internal static class StreamFacades
         MapSurface.BareStoneFacade or MapSurface.StoneRecessedFacade => "bare-stone",
         MapSurface.BareModernFacade or MapSurface.ModernRecessedFacade => "bare-modern",
         MapSurface.BareWoodFacade or MapSurface.WoodRecessedFacade => "bare-wood",
-        MapSurface.BarePlasterFacade or MapSurface.PlasterRecessedFacade => "plaster",
+        MapSurface.PlasterFacade or MapSurface.BarePlasterFacade or MapSurface.PlasterRecessedFacade => "plaster",
+        MapSurface.MarbleFacade or MapSurface.BareMarbleFacade or MapSurface.MarbleRecessedFacade => "marble",
         _ => null
     };
 
     internal static MapSurface Recessed(MapSurface windowed, string material) => windowed switch
     {
         MapSurface.BrickFacade => MapSurface.BrickRecessedFacade,
+        MapSurface.MarbleFacade => MapSurface.MarbleRecessedFacade,
         MapSurface.ModernFacade => MapSurface.ModernRecessedFacade,
         MapSurface.WoodFacade => MapSurface.WoodRecessedFacade,
         _ when material is "stone" or "block" or "masonry" => MapSurface.StoneRecessedFacade,
@@ -111,9 +166,9 @@ internal static class StreamFacades
 
     internal static string VisibleMaterial(MapArea area, string fallback)
     {
-        var cladding = area.Tag("building:cladding");
+        var cladding = area.Tag("building:cladding").Trim().ToLowerInvariant();
         return cladding is "brick" or "wood" or "timber" or "logs" or "stone" or "glass" or "metal" or "steel"
-            or "block" or "masonry" or "concrete" or "plaster" or "stucco" ? cladding : fallback;
+            or "block" or "masonry" or "concrete" or "plaster" or "stucco" or "marble" ? cladding : fallback.Trim().ToLowerInvariant();
     }
 
     internal static bool HasClassicalDetails(MapArea area, MapArea? parent)

@@ -31,12 +31,17 @@ internal sealed record MapWay(long Id, long[] Nodes, Dictionary<string, string> 
 
 internal sealed record MapMember(string Type, long Ref, string Role);
 internal sealed record MapRelation(long Id, MapMember[] Members, Dictionary<string, string> Tags);
+internal sealed record MapSidewalk(long Id, Vector3[] Points, Dictionary<string, string> Tags)
+{
+    internal string Tag(string key) => Tags.GetValueOrDefault(key, "");
+}
 
 internal sealed class MapTile
 {
     internal required Dictionary<long, MapPoint> Points { get; init; }
     internal required MapWay[] Ways { get; init; }
     internal required MapRelation[] Relations { get; init; }
+    internal MapSidewalk[] Sidewalks { get; init; } = [];
     internal required float[] Heights { get; init; }
     internal required int Width { get; init; }
     internal required float ExtentX { get; init; }
@@ -289,7 +294,8 @@ internal sealed class MapTileCache : IDisposable
             if (!(extentX > 0 && extentZ > 0)) throw new InvalidDataException("Размер сетки высот повреждён.");
             var tile = new MapTile
             {
-                Points = points, Ways = ways.ToArray(), Relations = relations.ToArray(), Heights = heights, Width = width,
+                Points = points, Ways = ways.ToArray(), Relations = relations.ToArray(), Sidewalks = ReadSidewalks(id),
+                Heights = heights, Width = width,
                 ExtentX = extentX, ExtentZ = extentZ,
                 Center = Local(center.Lat, center.Lon) + new Vector3(Number(elevation, "offsetX", 0), 0, -Number(elevation, "offsetZ", 0))
             };
@@ -297,6 +303,18 @@ internal sealed class MapTileCache : IDisposable
             parsed[id] = (tile, ++sequence);
             return tile;
         }
+    }
+
+    private MapSidewalk[] ReadSidewalks(TileId id)
+    {
+        var entry = file.GetEntry($"sidewalks/15/{id.X}/{id.Y}.json");
+        if (entry == null) return [];
+        using var source = entry.Open();
+        using var json = JsonDocument.Parse(source);
+        return json.RootElement.EnumerateArray().Select(way => new MapSidewalk(
+            way.GetProperty("id").GetInt64(), way.GetProperty("points").EnumerateArray()
+                .Select(point => Local(point[0].GetDouble(), point[1].GetDouble())).ToArray(),
+            Tags(way.GetProperty("tags")))).ToArray();
     }
 
     public void Dispose()

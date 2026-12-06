@@ -1,0 +1,21 @@
+Все исходные текстуры Poly Haven опубликованы под CC0.
+
+asphalt-main — Clean Asphalt, Dimitrios Savva
+https://polyhaven.com/a/clean_asphalt
+asphalt-local-data, микрорельеф — Asphalt 04, Jenelle van Heerden и Sergej Majboroda
+https://polyhaven.com/a/asphalt_04
+overcast-sky — Overcast Soil (Pure Sky), Jarod Guest и Sergej Majboroda
+https://polyhaven.com/a/overcast_soil_puresky
+street-grass — Leafy Grass, Charlotte Baglioni
+https://polyhaven.com/a/leafy_grass
+facade-plaster — Rough Plasterbrick 05, Rob Tuytel
+https://polyhaven.com/a/rough_plasterbrick_05
+facade-brick — Patterned Brick Wall, Poly Haven
+https://polyhaven.com/a/patterned_brick_wall
+facade-stone — Stone Brick Wall 001, Poly Haven
+https://polyhaven.com/a/stone_brick_wall_001
+facade-marble — White veined marble, Meshy / ambientCG, CC0
+https://www.meshy.ai/textures/marble/white-veined-marble
+
+В файлах *-data красный и зелёный каналы хранят компоненты карты
+нормалей OpenGL, синий — шероховатость.

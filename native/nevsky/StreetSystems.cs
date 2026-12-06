@@ -43,8 +43,11 @@ public partial class StreetGame
     private float lastSystems;
     private float nextSpawn;
     private StreetWeatherEffects? weatherEffects;
-    private Color baseFog = new(.78f, .84f, .85f);
-    private const float BaseSun = 1.15f;
+    private StreetReflections? reflections;
+    private (Vector3 Sun, float Clouds, float Wetness) reflectionLight;
+    private int lastSkyRenderFrame;
+    private ShaderMaterial? streetSky;
+    private float lastSkyUpdate;
     private DirectionalLight3D Sun => View.GetNode<DirectionalLight3D>("Sun");
     private Godot.Environment Sky => View.GetNode<WorldEnvironment>("Day").Environment;
 
@@ -60,9 +63,13 @@ public partial class StreetGame
         {
             weatherEffects = new StreetWeatherEffects { Name = "WeatherEffects" };
             AddChild(weatherEffects);
+            if (forwardPlus)
+                reflections = new StreetReflections(this, stream!.IsReflectionAreaReady);
         }
         ApplyQuality();
         Sky.TonemapMode = Godot.Environment.ToneMapper.Agx;
+        streetSky ??= StreetDaylight.CreateSky(Sky, forwardPlus);
+        lastSkyUpdate = float.NegativeInfinity;
         AdjustWeather();
         if (visualDisplay) driveAudio = new StreetDriveAudio(this, city);
     }
@@ -70,6 +77,8 @@ public partial class StreetGame
     private void EndCitySystems()
     {
         if (forwardPlus) Sky.SsrEnabled = false;
+        reflections?.Reset();
+        reflections = null;
         ResetStreamedRaceStarts();
         EndRace();
         raceMarkers?.QueueFree();
@@ -466,6 +475,7 @@ public partial class StreetGame
         View.GetNode<Camera3D>("Chase").Far = quality == 3 ? 850 : quality == 2 ? 1200 : 1700;
         stream?.SetMaterialQuality(quality);
         stream?.SetWaterQuality(quality);
+        if (quality >= 2) reflections?.Reset();
     }
 
     private void AdjustWeather()
@@ -474,43 +484,59 @@ public partial class StreetGame
         car!.Wetness = conditions.Wetness;
         car.RainIntensity = conditions.Rain;
         weatherLine.Text = conditions.Caption;
-        var daylight = conditions.Daylight;
         var showcase = wetSunset?.Strength(car.Position) ?? 0;
-        var sunset = Mathf.Lerp(conditions.Sunset, 1, showcase);
         var wetness = Mathf.Lerp(conditions.Wetness, 1, showcase);
         stream?.SetRoadWetness(wetness, conditions.Rain);
-        car.SetHeadlight(daylight < .52f || road?.Tunnel == true, quality < 2);
-        Sun.LightEnergy = Mathf.Lerp(BaseSun * (.18f + daylight * .82f) * (1 - conditions.Clouds * .64f), .82f, sunset);
-        Sky.AmbientLightEnergy = Mathf.Lerp(.25f + daylight * .42f, .46f, sunset);
-        var fog = baseFog.Lerp(new Color(.16f, .23f, .34f), (1 - daylight) * .70f + conditions.Clouds * .20f);
-        Sky.FogLightColor = fog.Lerp(new Color("#b7a9a5"), sunset);
-        Sky.FogDensity = Mathf.Lerp(.00055f + conditions.Rain * .0031f, .00072f, sunset);
-        AdjustCityLight(sunset, wetness, daylight, conditions.Clouds);
-        if (Sky.Sky.SkyMaterial is ProceduralSkyMaterial skyMaterial)
-        {
-            var skyTop = new Color(.03f, .05f, .13f).Lerp(new Color(.31f, .57f, .79f), daylight * (1 - conditions.Clouds * .7f));
-            var top = skyTop.Lerp(new Color("#536e9d"), sunset);
-            var horizon = fog.Lerp(new Color("#f0a877"), sunset);
-            var ground = fog.Lerp(new Color("#d6a686"), sunset);
-            if (!skyMaterial.SkyTopColor.IsEqualApprox(top)) skyMaterial.SkyTopColor = top;
-            if (!skyMaterial.SkyHorizonColor.IsEqualApprox(horizon)) skyMaterial.SkyHorizonColor = horizon;
-            if (!skyMaterial.GroundHorizonColor.IsEqualApprox(ground)) skyMaterial.GroundHorizonColor = ground;
-            stream?.SetWaterLight(horizon, .08f + .72f * daylight);
-        }
+        car.SetHeadlight(conditions.Daylight < .52f || road?.Tunnel == true, quality < 2);
+        AdjustCityLight(conditions, showcase, wetness);
         weatherEffects?.SetRain(conditions.Rain, quality, View.GetNode<Camera3D>("Chase"), stream);
     }
 
-    private void AdjustCityLight(float strength, float wetness, float daylight, float clouds)
+    private void AdjustCityLight(CityWeather conditions, float showcase, float wetness)
     {
         var localWater = quality == 0 && stream?.HasNearbyWater(car!.Position) == true;
         var useReflections = visualDisplay && forwardPlus && quality < 2 && (wetness > .07f || localWater);
         if (Sky.SsrEnabled != useReflections) Sky.SsrEnabled = useReflections;
-        Sun.Rotation = new Vector3(-.96f, -.63f, 0).Lerp(new Vector3(-.14f, -2.76f, 0), strength);
-        Sun.LightColor = new Color(1, .94f, .83f).Lerp(new Color("#ffb982"), strength);
-        Sky.AmbientLightColor = new Color(.87f, .92f, 1).Lerp(new Color("#bacce7"), strength);
-        Sky.AmbientLightSkyContribution = Mathf.Lerp(.24f, .62f, strength);
-        Sky.FogSkyAffect = Mathf.Lerp(.72f, .12f, strength);
-        PalaceSite.Light(Sun, Sky, stream?.PalaceLook?.Influence(car!.Position) ?? 0, daylight, clouds, strength, quality);
+        var location = city!.Center;
+        var visualHour = Mathf.Lerp(conditions.Hour, StreetDaylight.WetSunsetHour, showcase);
+        var direction = StreetDaylight.SunDirection(location.Lat, location.Lon, visualHour);
+        var clouds = StreetDaylight.CloudCover(conditions.Clouds) * (1 - showcase);
+        var daylight = Mathf.SmoothStep(-.105f, .18f, direction.Y);
+        var directLight = Mathf.SmoothStep(0, .26f, direction.Y);
+        var twilight = (1 - Mathf.SmoothStep(.06f, .28f, direction.Y)) * daylight;
+
+        Sun.Basis = Basis.LookingAt(-direction, Vector3.Up);
+        Sun.LightEnergy = 1.24f * directLight * Mathf.Lerp(1, .14f, clouds);
+        Sun.LightColor = new Color("#fff1da").Lerp(new Color("#ffb982"), twilight * (1 - clouds))
+            .Lerp(new Color("#e5e9f2"), clouds);
+        Sky.AmbientLightSource = Godot.Environment.AmbientSource.Bg;
+        Sky.AmbientLightColor = new Color("#a8b7c8");
+        Sky.AmbientLightEnergy = Mathf.Lerp(.09f, .72f, daylight);
+        Sky.AmbientLightSkyContribution = Mathf.Lerp(.62f, .87f, clouds);
+        var horizon = new Color("#343d56").Lerp(new Color("#bed0e1").Lerp(new Color("#aaaeb4"), clouds), daylight)
+            .Lerp(new Color("#ddac91"), twilight * (1 - clouds) * .42f);
+        Sky.FogLightColor = horizon;
+        Sky.FogDensity = Mathf.Lerp(.00055f + conditions.Rain * .0031f, .00072f, showcase);
+        Sky.FogSkyAffect = .52f;
+        PalaceSite.Light(Sun, Sky, stream?.PalaceLook?.Influence(car!.Position) ?? 0, daylight, clouds, twilight, quality);
+        stream?.SetWaterLight(horizon, .08f + .72f * daylight);
+        if (streetSky == null || seconds >= lastSkyUpdate && seconds - lastSkyUpdate < .32f) return;
+        lastSkyUpdate = seconds;
+        streetSky.SetShaderParameter("sun_direction", direction);
+        streetSky.SetShaderParameter("daylight", daylight);
+        streetSky.SetShaderParameter("twilight", twilight);
+        streetSky.SetShaderParameter("cloud_cover", clouds);
+        reflectionLight = (direction, clouds, wetness);
+        lastSkyRenderFrame = Engine.GetFramesDrawn();
+    }
+
+    private void TickReflections()
+    {
+        if (reflections == null || quality >= 2 || car == null || stream == null) return;
+        var frame = Engine.GetFramesDrawn();
+        var (sun, clouds, wetness) = reflectionLight;
+        reflections.Update(car.GlobalPosition, car.LinearVelocity, sun, clouds, wetness, frame,
+            frame != lastSkyRenderFrame && frame != stream.LastInstallRenderFrame);
     }
 
     private void MuteAudio(bool mute) => driveAudio?.Pause(mute);

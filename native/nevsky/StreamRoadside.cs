@@ -55,6 +55,22 @@ internal sealed class StreamRoadside
         static bool Walkable(string value) => value is not ("no" or "none" or "separate");
     }
 
+    internal static bool Shoulder(MapWay way, bool left)
+    {
+        var side = way.Tag(left ? "shoulder:left" : "shoulder:right");
+        if (side.Length != 0) return side is not ("no" or "none");
+        var both = way.Tag("shoulder:both");
+        if (both.Length != 0) return both is not ("no" or "none");
+        return way.Tag("shoulder") switch
+        {
+            "left" => left,
+            "right" => !left,
+            "no" or "none" => false,
+            "" => way.Tag("highway") is not ("motorway" or "motorway_link"),
+            _ => true
+        };
+    }
+
     internal Join? JoinCarriageways(Road road, IReadOnlyDictionary<long, MapWay> ways)
     {
         var way = ways[road.Way];

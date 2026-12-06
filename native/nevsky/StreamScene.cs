@@ -6,6 +6,7 @@ internal sealed class StreamScene
     internal StreamMaterials Finishes { get; } = new();
     private readonly System.Collections.Generic.Dictionary<(MapSurface Surface, bool Colored, bool PalaceRiver), Material> materials = new();
     private readonly System.Collections.Generic.Dictionary<(Color Color, bool VertexColors), ShaderMaterial> asphalt = new();
+    private Texture2D[]? roadTextures;
     private float wetness;
     private float rain;
     private ShaderMaterial? water;
@@ -81,6 +82,12 @@ internal sealed class StreamScene
         material = new ShaderMaterial { Shader = GD.Load<Shader>("res://WetAsphalt.gdshader") };
         material.SetShaderParameter("base_color", color);
         material.SetShaderParameter("vertex_colors", vertexColors);
+        roadTextures ??= [GD.Load<Texture2D>("res://assets/surfaces/asphalt-main.jpg"),
+            GD.Load<Texture2D>("res://assets/surfaces/asphalt-main-data.png"),
+            GD.Load<Texture2D>("res://assets/surfaces/asphalt-local-data.png")];
+        material.SetShaderParameter("main_color", roadTextures[0]);
+        material.SetShaderParameter("main_data", roadTextures[1]);
+        material.SetShaderParameter("local_data", roadTextures[2]);
         SetAsphaltWeather(material);
         asphalt.Add((color, vertexColors), material);
         return material;
@@ -116,6 +123,10 @@ internal sealed class StreamScene
             MapSurface.Road => ("road", new Color("#777d80"), true),
             MapSurface.Junction => ("junction", new Color("#777d80"), true),
             MapSurface.Sidewalk => ("sidewalk", new Color("#999994"), true),
+            MapSurface.BridgeSidewalk => ("bridge-sidewalk", new Color("#999994"), true),
+            MapSurface.BridgeSidewalkPaved => ("bridge-sidewalk-paved", new Color("#858178"), true),
+            MapSurface.BridgeSidewalkSett => ("bridge-sidewalk-sett", new Color("#918478"), true),
+            MapSurface.BridgeSidewalkSlab => ("bridge-sidewalk-slab", new Color("#a7a29a"), true),
             MapSurface.Markings => ("markings", new Color("#dbdbcc"), false),
             MapSurface.Buildings => ("buildings", new Color("#ada99b"), true),
             MapSurface.Water => ("water", new Color("#36697a"), false),
@@ -133,9 +144,10 @@ internal sealed class StreamScene
             MapSurface.RailEmbankment => ("rail-embankment", new Color("#696653"), true),
             MapSurface.BuildingPassage => ("building-passage", new Color("#ada99b"), true),
             MapSurface.Curb => ("curbs", new Color("#a99e91"), false),
+            MapSurface.RoadShoulder => ("shoulder", new Color("#80796d"), false),
             MapSurface.Sett => ("paved-sett", new Color("#918478"), true),
             MapSurface.PavingSlab => ("paved-slab", new Color("#a7a29a"), true),
-            MapSurface.MonumentBronze or MapSurface.MonumentPlaster or MapSurface.MonumentStone =>
+            MapSurface.MonumentBronze or MapSurface.MonumentPlaster or MapSurface.MonumentStone or MapSurface.MonumentMarble =>
                 ("monument-" + surface, new Color("#a59789"), true),
             MapSurface.GateInscription => ("gate-inscription", new Color("#c9a464"), false),
             MapSurface.NarvaInscription => ("narva-inscription", new Color("#c5a666"), false),
@@ -152,6 +164,7 @@ internal sealed class StreamScene
             _ => ("rail", new Color("#51565a"), false)
         };
         var mesh = UploadSurface(data);
+        var glazing = surface is MapSurface.FacadeGlass or MapSurface.LandmarkGlazing or MapSurface.LakhtaGlazing;
         var surfaceKey = (surface, data.Colors != null, palaceRiver);
         if (!materials.TryGetValue(surfaceKey, out var mat))
         {
@@ -161,7 +174,12 @@ internal sealed class StreamScene
             else if (surface is MapSurface.PalacePaving or MapSurface.PalaceQuay or MapSurface.PalaceSlabs)
                 mat = PalaceSurface(surface);
             else if (StreamMaterials.Finish(surface) is { } finish)
-                mat = Finishes.Surface(finish, color, data.Colors != null, surface == MapSurface.Quay);
+                mat = Finishes.Surface(finish, color, data.Colors != null, surface == MapSurface.Quay, surface switch
+                {
+                    MapSurface.BrickFacade => "brick",
+                    MapSurface.StoneFacade or MapSurface.PlasterFacade or MapSurface.MarbleFacade => "stone",
+                    _ => null
+                });
             else
             {
                 var baseMaterial = Material(color);
@@ -175,7 +193,7 @@ internal sealed class StreamScene
                 }
                 if (data.CollisionVertices != null)
                     baseMaterial.Roughness = texture switch { "bare-brick" => .94f, "bare-modern" => .66f, _ => .86f };
-                if (surface is MapSurface.FacadeGlass or MapSurface.LandmarkGlazing or MapSurface.LakhtaGlazing)
+                if (glazing)
                 {
                     baseMaterial.Roughness = .2f;
                     baseMaterial.Metallic = .25f;
@@ -199,11 +217,12 @@ internal sealed class StreamScene
         }
         var detailedStructure = StreamMaterials.IsRoof(surface) || surface is MapSurface.BridgeStone or MapSurface.BridgeIron or
             MapSurface.RailEmbankment or MapSurface.BuildingPassage or MapSurface.MonumentStone or
-            MapSurface.MonumentPlaster or MapSurface.MonumentBronze;
+            MapSurface.MonumentPlaster or MapSurface.MonumentBronze or MapSurface.MonumentMarble;
         var visual = new MeshInstance3D
         {
             Name = palaceRiver ? "palace-river" : layer.Item1, Mesh = mesh, MaterialOverride = mat,
             Layers = (layer.Item3 ? 1u | StreetWeatherEffects.RainOccluderLayer : 1u) |
+                (glazing ? StreetReflections.BuildingGlassLayer : 0) |
                 (surface == MapSurface.PalaceQuay ? PalaceSite.ReflectionLayer : 0),
             CastShadow = texture != null || detailedStructure || surface is MapSurface.Buildings or MapSurface.Structures or MapSurface.Wagons or
                 MapSurface.Vessels or MapSurface.FacadeTrim or MapSurface.FacadeWindowTrim or MapSurface.FacadeArchitecture or MapSurface.LakhtaGlazing or

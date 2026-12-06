@@ -209,6 +209,7 @@ public partial class StreetGame : Node3D
         {
             driveAudio?.Pump();
             weatherEffects?.Follow(View.GetNode<Camera3D>("Chase"), stream);
+            TickReflections();
         }
         if (stage != Stage.Loading || stream == null || lastPose == null) return;
         var spawn = CityData.Point(lastPose);

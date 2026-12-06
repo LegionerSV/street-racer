@@ -3,11 +3,12 @@ using System.Collections.Generic;
 using Godot;
 using static LandmarkMesh;
 
-internal sealed class LandmarkFacade(IReadOnlyDictionary<MapSurface, MeshTriangles> surfaces, Color plaster, Color trimColor)
+internal sealed class LandmarkFacade(IReadOnlyDictionary<MapSurface, MeshTriangles> surfaces, Color plaster, Color trimColor,
+    MapSurface wallSurface = MapSurface.MonumentPlaster)
 {
     internal readonly record struct Storey(float Bottom, float Top, float Sill, float Lintel, float Arch = 0);
 
-    private readonly MeshTriangles wall = surfaces[MapSurface.MonumentPlaster];
+    private readonly MeshTriangles wall = surfaces[wallSurface];
     private readonly MeshTriangles trim = surfaces[MapSurface.FacadeArchitecture];
     private readonly MeshTriangles stone = surfaces[MapSurface.MonumentStone];
     private readonly MeshTriangles glass = surfaces[MapSurface.FacadeGlass];
