@@ -5,6 +5,8 @@ using Godot;
 
 public partial class StreetGame
 {
+    private const float GateBarThickness = .24f;
+    private const float GateBeaconHeight = 3.25f;
     private sealed class Racer
     {
         internal required PlayerCar Vehicle;
@@ -70,13 +72,14 @@ public partial class StreetGame
         raceGate = new Node3D { Name = "RaceCheckpoint" };
         var material = new StandardMaterial3D
         {
-            AlbedoColor = new Color("#cbffe6"),
-            EmissionEnabled = true, Emission = new Color("#8afdc5"),
+            AlbedoColor = new Color("#53f5ae"),
+            EmissionEnabled = true, Emission = new Color("#5af9ae"), EmissionEnergyMultiplier = 1.35f,
+            DisableFog = true,
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded
         };
-        gateBar = Part(new Vector3(1, .05f, .36f));
-        gateLeft = Part(new Vector3(.19f, .74f, .23f));
-        gateRight = Part(new Vector3(.19f, .74f, .23f));
+        gateBar = Part(new Vector3(1, GateBarThickness, 1.45f));
+        gateLeft = Part(new Vector3(.42f, GateBeaconHeight, .55f));
+        gateRight = Part(new Vector3(.42f, GateBeaconHeight, .55f));
         raceMarkers.AddChild(raceGate);
         raceGate.Hide();
 
@@ -101,11 +104,11 @@ public partial class StreetGame
             checkpoint = RaceCheckpoint.At(previous, point, city.Near(point, 1)) ?? RaceCheckpoint.Unmapped(previous, point);
             if (checkpoint is { } span)
             {
-                raceGate!.Position = span.Center + Vector3.Up * .065f;
+                raceGate!.Position = span.Center + Vector3.Up * (GateBarThickness * .5f + .025f);
                 raceGate.Rotation = new Vector3(0, Mathf.Atan2(-span.Forward.X, -span.Forward.Z), 0);
                 gateBar.Scale = new Vector3(span.Width, 1, 1);
-                gateLeft.Position = new Vector3(-span.Width / 2, .37f, 0);
-                gateRight.Position = new Vector3(span.Width / 2, .37f, 0);
+                gateLeft.Position = new Vector3(-span.Width / 2, GateBeaconHeight / 2, 0);
+                gateRight.Position = new Vector3(span.Width / 2, GateBeaconHeight / 2, 0);
             }
         }
         raceGate!.Visible = checkpoint.HasValue && race.Countdown <= 0;
