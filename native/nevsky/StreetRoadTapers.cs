@@ -16,7 +16,8 @@ internal sealed partial class StreetMapBuilder
             internal Vector3 Inward => Last ? Road.Points[^2] - Road.Points[^1] : Road.Points[1] - Road.Points[0];
         }
 
-        internal sealed record Taper(long Other, StreamLanes Lanes, float Reach, int[] Boundaries, bool ForwardLeft, bool BackwardLeft);
+        internal sealed record Taper(long Other, StreamLanes Lanes, float Reach, int[] Boundaries,
+            bool ForwardLeft, bool BackwardLeft, bool LaneMerge = true);
 
         internal static RoadTapers Find(IEnumerable<RoadPlan> plans, Func<RoadPlan, bool, float> height)
         {
@@ -30,12 +31,23 @@ internal sealed partial class StreetMapBuilder
                 var matches = group.Where(other => Continues(wide, other, group.Count() == 2)).Take(2).ToArray();
                 if (matches.Length != 1) continue;
                 var narrow = matches[0];
-                if (wide.Road.Lanes.Total <= narrow.Road.Lanes.Total || wide.Road.Lanes.Estimated || narrow.Road.Lanes.Estimated ||
-                    wide.Road.Lanes.Shared || narrow.Road.Lanes.Shared ||
-                    group.Count(other => Continues(narrow, other, group.Count() == 2)) != 1 ||
-                    Math.Abs(height(wide.Road, wide.Last) - height(narrow.Road, narrow.Last)) > .25f) continue;
                 var source = wide.Road.Lanes;
                 var target = narrow.Road.Lanes;
+                if (source.SingleOneWay && target.SingleOneWay)
+                {
+                    var difference = target.PavedWidth - source.PavedWidth;
+                    if (source.CanVaryPavedWidth && Math.Abs(difference) > .05f &&
+                        (difference > 0 || !target.CanVaryPavedWidth) && ConnectedAtSameLevel())
+                    {
+                        var span = Math.Min(wide.Road.Station[^1], Math.Clamp(10 * Math.Abs(difference), 20, 72));
+                        result.tapers[(wide.Road.Way.Id, wide.Last)] = new Taper(narrow.Road.Way.Id,
+                            source with { PavedWidth = target.PavedWidth }, span, [], false, false, LaneMerge: false);
+                        result.SetNormals(wide, narrow);
+                    }
+                    continue;
+                }
+                if (source.Total <= target.Total || source.Estimated || target.Estimated || source.Shared || target.Shared) continue;
+                if (!ConnectedAtSameLevel()) continue;
                 if (wide.Last == narrow.Last)
                     target = target with { Forward = target.Backward, Backward = target.Forward, OneWay = -target.OneWay };
                 if (source.OneWay != target.OneWay || source.Forward < target.Forward || source.Backward < target.Backward ||
@@ -47,12 +59,10 @@ internal sealed partial class StreetMapBuilder
                 var reach = Math.Min(wide.Road.Station[^1], Math.Clamp(12f * (source.Total - target.Total) + 22, 34, 72));
                 result.tapers[(wide.Road.Way.Id, wide.Last)] = new Taper(narrow.Road.Way.Id, target, reach, boundaries, forwardLeft, backwardLeft);
 
-                var wideSide = Lateral(Vector3.Zero, wide.Inward) * (wide.Last ? -1 : 1);
-                var narrowSide = Lateral(Vector3.Zero, narrow.Inward) * (wide.Last ? 1 : -1);
-                var shared = (wideSide + narrowSide).Normalized();
-                shared /= Math.Max(.7f, shared.Dot(wideSide));
-                result.normals[(wide.Road.Way.Id, wide.Last)] = shared;
-                result.normals[(narrow.Road.Way.Id, narrow.Last)] = wide.Last == narrow.Last ? -shared : shared;
+                result.SetNormals(wide, narrow);
+
+                bool ConnectedAtSameLevel() => group.Count(other => Continues(narrow, other, group.Count() == 2)) == 1 &&
+                    Math.Abs(height(wide.Road, wide.Last) - height(narrow.Road, narrow.Last)) <= .25f;
 
                 int MapBoundary(int i)
                 {
@@ -78,6 +88,16 @@ internal sealed partial class StreetMapBuilder
             return result;
         }
 
+        private void SetNormals(End first, End second)
+        {
+            var firstSide = Lateral(Vector3.Zero, first.Inward) * (first.Last ? -1 : 1);
+            var secondSide = Lateral(Vector3.Zero, second.Inward) * (first.Last ? 1 : -1);
+            var shared = (firstSide + secondSide).Normalized();
+            shared /= Math.Max(.7f, shared.Dot(firstSide));
+            normals[(first.Road.Way.Id, first.Last)] = shared;
+            normals[(second.Road.Way.Id, second.Last)] = first.Last == second.Last ? -shared : shared;
+        }
+
         private static bool Continues(End a, End b, bool onlyPair)
         {
             if (a.Road == b.Road) return false;
@@ -86,8 +106,10 @@ internal sealed partial class StreetMapBuilder
             var flipped = a.Last == b.Last;
             var sameName = (name.Length > 0 || onlyPair) && b.Road.Way.Tag("name") == name;
             var sameRoute = route.Length > 0 && b.Road.Way.Tag("ref") == route;
-            return (sameName || sameRoute) &&
-                a.Road.Way.Tag("highway") == b.Road.Way.Tag("highway") &&
+            var sameClass = a.Road.Way.Tag("highway") == b.Road.Way.Tag("highway");
+            var single = a.Road.Lanes.SingleOneWay && b.Road.Lanes.SingleOneWay;
+            var portal = onlyPair && single && a.Road.Tunnel != b.Road.Tunnel;
+            return ((sameName || sameRoute) && (sameClass || single) || portal) &&
                 a.Road.Lanes.Travels(false) == b.Road.Lanes.Travels(flipped) &&
                 a.Road.Lanes.Travels(true) == b.Road.Lanes.Travels(!flipped) &&
                 Flat(a.Inward).Normalized().Dot(Flat(b.Inward).Normalized()) < -.92f;
@@ -102,9 +124,9 @@ internal sealed partial class StreetMapBuilder
 
         internal Taper? AtEnd(RoadPlan road, bool end) => tapers.GetValueOrDefault((road.Way.Id, end));
 
-        internal bool Covers(RoadPlan road, int index) =>
-            (AtEnd(road, false) is { } start && road.Station[index - 1] < start.Reach) ||
-            (AtEnd(road, true) is { } end && road.Station[^1] - road.Station[index] < end.Reach);
+        internal bool Covers(RoadPlan road, int index, bool laneMergesOnly = false) =>
+            (AtEnd(road, false) is { } start && (!laneMergesOnly || start.LaneMerge) && road.Station[index - 1] < start.Reach) ||
+            (AtEnd(road, true) is { } end && (!laneMergesOnly || end.LaneMerge) && road.Station[^1] - road.Station[index] < end.Reach);
 
         internal (Taper? Taper, float Blend) At(RoadPlan road, float station)
         {
@@ -113,6 +135,12 @@ internal sealed partial class StreetMapBuilder
             var remaining = road.Station[^1] - station;
             return AtEnd(road, true) is { } end && remaining < end.Reach
                 ? (end, Smoother(1 - remaining / end.Reach)) : (null, 0);
+        }
+
+        internal float PavementWidth(RoadPlan road, float station)
+        {
+            var (taper, blend) = At(road, station);
+            return taper == null ? road.Lanes.PavedWidth : Mathf.Lerp(road.Lanes.PavedWidth, taper.Lanes.PavedWidth, blend);
         }
 
         internal Vector3 Normal(RoadPlan road, int index, Vector3 normal)

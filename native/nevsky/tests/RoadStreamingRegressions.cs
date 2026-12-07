@@ -88,6 +88,7 @@ public partial class RoadStreamingRegressions : Node3D
             AddRoadCollision(tunnel.Build(new Vector2I(cellX, cellZ), CancellationToken.None), 4);
         }
         finally { File.Delete(fixturePath); }
+        CheckPavementTransitions(city);
         CheckLinkedStructures(city);
         deadline = Time.GetTicksMsec() + 30000;
     }
@@ -220,7 +221,10 @@ public partial class RoadStreamingRegressions : Node3D
             }
             return 6;
         }).ToArray();
-        Check(entry.Next.Contains(exit.Id) && widths[1] > widths[2] + .25f && widths[2] > widths[3] + .20f &&
+        var taperMatchesWidth = Math.Abs(entry.Width - exit.Width) < .15f
+            ? widths.Take(4).All(width => Math.Abs(width - exit.Width / 2) < .25f)
+            : widths[1] > widths[2] + .25f && widths[2] > widths[3] + .20f;
+        Check(entry.Next.Contains(exit.Id) && taperMatchesWidth &&
             Math.Abs(widths[3] - exit.Width / 2) < .35f && (sideStreet || Math.Abs(widths[^2] - widths[^1]) < .3f),
             $"{entry.Name}: переход {entry.Lanes}→{exit.Lanes}, правый край в метрах: {string.Join(", ", widths.Select(w => $"{w:F2}"))}");
 
@@ -241,12 +245,69 @@ public partial class RoadStreamingRegressions : Node3D
 
     private void WriteTunnelFixture(string path, CityData city)
     {
-        var metersPerLongitude = 111320 * Math.Cos(city.Center.Lat * Math.PI / 180);
         var coordinates = new[] { -170, -30, 500, 880 }.Select(x => new Vector3(SeamX + x, 0, SeamZ)).ToArray();
+        var tunnel = new Dictionary<string, string> { ["highway"] = "tertiary", ["tunnel"] = "yes" };
+        var ways = Enumerable.Range(0, coordinates.Length - 1)
+            .Select(i => (Id: 100 + i, From: i, To: i + 1, Tags: tunnel)).ToArray();
+        WriteRoadFixture(path, city, coordinates, ways);
+    }
+
+    private void CheckPavementTransitions(CityData city)
+    {
+        var coordinates = new[] { -60, 0, 20, 60, 120 }.Select(x => new Vector3(SeamX + x, 0, SeamZ)).ToArray();
+        var estimated = new Dictionary<string, string> { ["highway"] = "tertiary", ["oneway"] = "yes" };
+        var wide = new Dictionary<string, string>(estimated) { ["lanes"] = "1" };
+        var fixedWidth = new Dictionary<string, string>(wide) { ["width"] = "4.2" };
+        var path = ProjectSettings.GlobalizePath("user://road-width-" + Guid.NewGuid().ToString("N") + ".srtmap");
+        try
+        {
+            WriteRoadFixture(path, city, coordinates, [(101, 0, 1, estimated), (102, 1, 3, wide), (103, 3, 4, fixedWidth)],
+                crossingNode: 2);
+            using var fixture = new MapTileCache(path, city.Center);
+            var builder = new StreetMapBuilder(fixture, city);
+            var blocks = coordinates.Select(Cell).Distinct().ToDictionary(cell => cell, cell => builder.Build(cell, CancellationToken.None));
+            var cells = blocks.ToDictionary(pair => pair.Key, pair => pair.Value.Surfaces[MapSurface.Road].Vertices.Chunk(3)
+                .Select(face => face.Select(point => new Vector2(point.X, point.Z)).ToArray()).ToArray());
+            var widths = new[] { -50, -17, -1, 1, 30, 46, 59, 61, 110 }.Select(Width).ToArray();
+            var expected = new[] { 1.7f, 2.55f, 3.4f, 3.4f, 3.4f, 2.85f, 2.1f, 2.1f, 2.1f };
+            Check(widths.Zip(expected).All(pair => Math.Abs(pair.First - pair.Second) < .16f),
+                $"Однополосная дорога: ширина от оси на подходе, широком и явно узком участке: {string.Join(", ", widths.Select(w => $"{w:F2}"))} м");
+            var crossing = coordinates[2];
+            var surfaces = blocks[Cell(crossing)].Surfaces;
+            var stripes = Offsets(MapSurface.Markings);
+            var signs = Offsets(MapSurface.RoadSigns);
+            Check(stripes.Any(side => side > 3) && stripes.Any(side => side < -3) &&
+                signs.Any(side => side > 3.65f) && signs.Any(side => side < -3.65f),
+                "Переход на уширенной однополосной дороге: зебра покрывает полотно, оба знака за его краем");
+
+            float[] Offsets(MapSurface surface) => surfaces.TryGetValue(surface, out var mesh)
+                ? mesh.Vertices.Where(point => Math.Abs(point.X - crossing.X) < 3.5f).Select(point => point.Z - crossing.Z).ToArray()
+                : [];
+
+            float Width(int x)
+            {
+                var location = new Vector3(SeamX + x, 0, SeamZ);
+                var faces = cells[Cell(location)];
+                for (var step = 1; step <= 80; step++)
+                    if (!faces.Any(face => Geometry2D.IsPointInPolygon(new Vector2(location.X, location.Z + .05f * step), face)))
+                        return .05f * (step - 1);
+                return 4;
+            }
+        }
+        finally { File.Delete(path); }
+
+        Vector2I Cell(Vector3 point) => new(Mathf.FloorToInt(point.X / city.Size), Mathf.FloorToInt(-point.Z / city.Size));
+    }
+
+    private void WriteRoadFixture(string path, CityData city, Vector3[] coordinates,
+        (int Id, int From, int To, Dictionary<string, string> Tags)[] ways, int crossingNode = -1)
+    {
+        var metersPerLongitude = 111320 * Math.Cos(city.Center.Lat * Math.PI / 180);
         var nodes = coordinates.Select((point, index) => new
         {
             type = "node", id = index + 1, lat = city.Center.Lat - point.Z / 111320d,
-            lon = city.Center.Lon + point.X / metersPerLongitude
+            lon = city.Center.Lon + point.X / metersPerLongitude,
+            tags = index == crossingNode ? new { highway = "crossing" } : null
         }).ToArray();
         var sources = coordinates.Select(cache.Source).ToArray();
         using var archive = ZipFile.Open(path, ZipArchiveMode.Create);
@@ -256,10 +317,9 @@ public partial class RoadStreamingRegressions : Node3D
         for (var y = sources[0].Y - 1; y <= sources[0].Y + 1; y++)
         {
             var elements = nodes.Cast<object>().ToList();
-            for (var i = 0; i < sources.Length - 1; i++)
-                if (y == sources[0].Y && sources[i].X <= x && sources[i + 1].X >= x)
-                    elements.Add(new { type = "way", id = 100 + i, nodes = new[] { i + 1, i + 2 },
-                        tags = new { highway = "tertiary", tunnel = "yes" } });
+            foreach (var (id, from, to, tags) in ways)
+                if (y == sources[0].Y && sources[from].X <= x && sources[to].X >= x)
+                    elements.Add(new { type = "way", id, nodes = Enumerable.Range(from + 1, to - from + 1).ToArray(), tags });
             using var target = archive.CreateEntry($"15/{x}/{y}.tile.json.br").Open();
             using var compressed = new BrotliStream(target, CompressionLevel.Fastest);
             JsonSerializer.Serialize(compressed, new

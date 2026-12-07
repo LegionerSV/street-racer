@@ -41,7 +41,7 @@ internal sealed partial class StreetMapBuilder
     }
 
     private static void AddStreetSigns(List<RoadSegment> roads, IEnumerable<MapWay> ways,
-        IReadOnlyDictionary<long, MapPoint> points, Rect2 block, StreamRoadside roadside, Func<Vector3, float> ground,
+        IReadOnlyDictionary<long, MapPoint> points, Rect2 block, StreamRoadside roadside, RoadTapers tapers, Func<Vector3, float> ground,
         MeshTriangles markings, MeshTriangles signs)
     {
         var paths = ways.Where(way => way.Tag("footway") == "crossing" && way.Tag("crossing") is not ("no" or "unmarked") &&
@@ -57,25 +57,28 @@ internal sealed partial class StreetMapBuilder
             void Crossing(int index, Vector3 center, Vector3 heading)
             {
                 var id = plan.Way.Nodes[index];
-                if (!points.TryGetValue(id, out var node) || !IsMarkedCrossing(node, paths.Contains(id)) ||
-                    !block.Grow(plan.Lanes.Width / 2 + 3).HasPoint(Flat(center)) || !visited.Add((plan.Way.Id, id))) return;
+                if (!points.TryGetValue(id, out var node) || !IsMarkedCrossing(node, paths.Contains(id))) return;
+                var station = plan.Station[index];
+                var width = tapers.PavementWidth(plan, station);
+                if (!block.Grow(width / 2 + 3).HasPoint(Flat(center)) || !visited.Add((plan.Way.Id, id))) return;
                 var along = (heading with { Y = 0 }).Normalized();
                 if (along == Vector3.Zero) return;
                 var across = along.Cross(Vector3.Up);
-                var half = plan.Lanes.Width / 2;
-                var stripes = Mathf.Max(3, Mathf.RoundToInt(plan.Lanes.Width));
+                var half = width / 2;
+                var stripes = Mathf.Max(3, Mathf.RoundToInt(width));
                 for (var stripe = 0; stripe < stripes; stripe++)
                 {
-                    var side = -half + plan.Lanes.Width * (stripe + .5f) / stripes;
+                    var side = -half + width * (stripe + .5f) / stripes;
                     var at = center + across * side;
-                    var offset = across * (plan.Lanes.Width / stripes * .24f);
+                    var offset = across * (width / stripes * .24f);
                     var length = along * 1.8f;
                     markings.ClipQuad(OnRoad(at - offset - length), OnRoad(at + offset - length),
                         OnRoad(at + offset + length), OnRoad(at - offset + length), block);
                 }
                 foreach (var direction in new[] { along, -along })
                 {
-                    var roadsidePoint = center + direction.Cross(Vector3.Up) * (half + .69f) - direction * 2.45f;
+                    var signWidth = tapers.PavementWidth(plan, station - direction.Dot(along) * 2.45f);
+                    var roadsidePoint = center + direction.Cross(Vector3.Up) * (signWidth / 2 + .69f) - direction * 2.45f;
                     if (!Own(block, roadsidePoint) || roadside.Occupied(roadsidePoint, .27f)) continue;
                     var face = Signpost(roadsidePoint, direction, .66f, .66f, bridge: plan.Bridge);
                     var forward = -direction;
@@ -135,7 +138,7 @@ internal sealed partial class StreetMapBuilder
                         var lane = center + across * offsets[i];
                         Arrow(markings, turns[i], lane + Vector3.Up * .045f, across, slope, Vector3.Up, .68f);
                     }
-                    var signPoint = center + across * (plan.Lanes.Width / 2 + .75f);
+                    var signPoint = center + across * (tapers.PavementWidth(plan, station) / 2 + .75f);
                     if (turns.Length >= 2 && turns.All(turn => turn != LaneTurn.None) && !roadside.Occupied(signPoint, .3f))
                     {
                         var face = Signpost(signPoint, along, turns.Length * .32f + .18f, .64f, plan.Bridge);

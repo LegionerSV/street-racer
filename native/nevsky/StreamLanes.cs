@@ -10,6 +10,9 @@ internal sealed record StreamLanes(int Total, int Forward, int Backward, int Bot
 {
     private static readonly Regex WidthNumber = new(@"^[+-]?\d+(?:[.,]\d+)?", RegexOptions.CultureInvariant);
     internal float PavedWidth { get; init; } = Width;
+    internal bool CanVaryPavedWidth { get; init; }
+    internal bool SingleOneWay => Total == 1 && (OneWay == 1 && Forward == 1 && Backward == 0 ||
+        OneWay == -1 && Backward == 1 && Forward == 0);
 
     internal bool Travels(bool reverse) => reverse ? OneWay != 1 && Backward > 0 : OneWay != -1 && Forward > 0;
 
@@ -94,23 +97,27 @@ internal sealed record StreamLanes(int Total, int Forward, int Backward, int Bot
             total = forward.Value + back.Value + both;
         }
         total = Math.Max(1, total);
-        var width = ReadWidth(way.Tag("width")) ?? total * 3.4f;
+        var widthTag = way.Tag("width");
+        var width = ReadWidth(widthTag) ?? total * 3.4f;
         width = Math.Clamp(width, 3, 40);
         var shared = oneWay == 0 && forward > 0 && back > 0 && (total == 1 || estimated && width < 5.3f);
-        var ramp = tunnel is "" or "no" && way.Tag("highway") is "motorway_link" or "trunk_link" or "primary_link";
-        var passingRoom = total == 1 && oneWay != 0 && (ramp || tunnel == "yes") &&
-            way.Tag("junction") is not ("roundabout" or "circular");
-        var pavedWidth = passingRoom ? Math.Max(width, Math.Min(6.8f, ReadWidth(way.Tag("maxwidth:physical")) ?? 6.8f)) : width;
-        return new StreamLanes(total, forward.Value, back.Value, oneWay == 0 ? both : 0, oneWay, width, estimated, shared)
+        var lanes = new StreamLanes(total, forward.Value, back.Value, oneWay == 0 ? both : 0, oneWay, width, estimated, shared);
+        var legacyPassingRoom = way.Tag("junction") is not ("roundabout" or "circular") && (tunnel == "yes" ||
+            tunnel is "" or "no" && way.Tag("highway") is "motorway_link" or "trunk_link" or "primary_link");
+        var physicalWidth = ReadWidth(way.Tag("maxwidth:physical"));
+        var unspecifiedWidth = string.IsNullOrWhiteSpace(widthTag);
+        var passingRoom = unspecifiedWidth && lanes.SingleOneWay && both == 0 && (!estimated || legacyPassingRoom);
+        return lanes with
         {
-            PavedWidth = pavedWidth
+            PavedWidth = passingRoom ? Math.Min(6.8f, physicalWidth ?? 6.8f) : width,
+            CanVaryPavedWidth = unspecifiedWidth && physicalWidth == null && both == 0
         };
     }
 
     private static float? ReadWidth(string tag)
     {
         var number = WidthNumber.Match(tag.Trim()).Value.Replace(',', '.');
-        return float.TryParse(number, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) && float.IsFinite(parsed)
+        return float.TryParse(number, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) && float.IsFinite(parsed) && parsed > 0
             ? parsed * (tag.Contains("ft", StringComparison.OrdinalIgnoreCase) || tag.Contains('\'') ? .3048f : 1) : null;
     }
 }

@@ -103,6 +103,12 @@ public partial class RaceRules : Node
             !gate.Crossed(new(10, 4, 4), new(10, 4, -4)) &&
             !gate.Crossed(new(10, .8f, -4), new(10, .8f, 4)),
             "Проезд по обеим сторонам засчитывается только внутри линии, в направлении гонки и на её высоте.");
+        var taper = own with { Width = 3.4f, PavementWidths = [3.4f, 6.8f] };
+        var taperedGate = RaceCheckpoint.At(start, point, [taper]);
+        Require(taperedGate is { } section && Mathf.IsEqualApprox(section.Width, 5.1f) &&
+            section.Crossed(new(2.4f, .8f, 4), new(2.4f, .8f, -4)) &&
+            !section.Crossed(new(2.7f, .8f, 4), new(2.7f, .8f, -4)),
+            "Контрольная линия следует за фактической шириной покрытия на плавном уширении.");
         GD.Print("PASS: ширина контрольной точки, второй поток, частичная загрузка и другой уровень");
 
         static RoadInfo Road(string id, long way, float x, float y, bool reverse) => new(id, "Улица", 8, 2, false,

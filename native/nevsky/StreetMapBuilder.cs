@@ -288,7 +288,7 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
         AddFences(areas, waterAreas, barriers, bridgeEdges, roadside, joins, block, DryMeshHeight,
             props, pavingMasks, palaceBankEdges, palaceSite.IsQuay, sinopBankEdges, sinopBank,
             role[MapSurface.FacadeArchitecture], token, TramClearance());
-        AddStreetSigns(roads, ways.Values, points, block, roadside, DryMeshHeight,
+        AddStreetSigns(roads, ways.Values, points, block, roadside, tapers, DryMeshHeight,
             role[MapSurface.Markings], role[MapSurface.RoadSigns]);
         if (crossings.Length != 0)
             trees.RemoveAll(tree => crossings.Any(c => c.Covers(tree.Point, 1.5f)));
@@ -409,8 +409,8 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
                 var right = tapers.Normal(plan, i, roadLevels.PortalNormal(way.Id, nodes[i].Id, RoadNormal(heights, i)));
                 var distance = Flat(a).DistanceTo(Flat(b));
                 var profile = Profile(plan, i, RoadHeight, roadLevels, dense: tapers.Covers(plan, i));
-                var startWidth = RoadWidth(plan, station[i - 1]);
-                var endWidth = RoadWidth(plan, station[i]);
+                var startWidth = tapers.PavementWidth(plan, station[i - 1]);
+                var endWidth = tapers.PavementWidth(plan, station[i]);
                 if (mergeJunction && !roadLevels.OpenCut(plan, i, .5f))
                     junctionLinks.Add(new StreamJunctions.Link(nodes[i - 1].Id, nodes[i].Id, profile[0], profile[^1], Math.Max(startWidth, endWidth), distance));
                 if (!extent.Intersects(bounds)) continue;
@@ -433,8 +433,8 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
                     var to = station[i - 1] + distance * t;
                     var fromTaper = tapers.At(plan, from);
                     var toTaper = tapers.At(plan, to);
-                    var widthA = RoadWidth(plan, from);
-                    var widthB = RoadWidth(plan, to);
+                    var widthA = tapers.PavementWidth(plan, from);
+                    var widthB = tapers.PavementWidth(plan, to);
                     var normalA = left.Lerp(right, u);
                     var normalB = left.Lerp(right, t);
                     var l = normalA * widthA / 2;
@@ -451,7 +451,7 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
                     var roadPolygon = new List<Vector3>
                         { q - l - seamOverlap, q + l - seamOverlap, p + r + seamOverlap, p - r + seamOverlap };
                     var localAsphalt = !bridge && !tunnel && !openCut && IsLocalAsphalt(way, lanes);
-                    var trackable = !lanes.Shared && fromTaper.Taper == null && toTaper.Taper == null;
+                    var trackable = !lanes.Shared && fromTaper.Taper?.LaneMerge != true && toTaper.Taper?.LaneMerge != true;
                     role[MapSurface.Road].ClipPolygon(roadPolygon, block, texture: point =>
                     {
                         if (!localAsphalt && !trackable) return Vector2.Zero;
@@ -480,12 +480,6 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
                         side == 1 ? walkLeft : walkRight);
                 }
             }
-        }
-
-        float RoadWidth(RoadPlan plan, float station)
-        {
-            var (taper, blend) = tapers.At(plan, station);
-            return taper == null ? plan.Lanes.PavedWidth : Mathf.Lerp(plan.Lanes.PavedWidth, taper.Lanes.PavedWidth, blend);
         }
 
         float LaneWidth(RoadPlan plan, float station)
@@ -853,7 +847,7 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
                 var fraction = t / meters;
                 var station = fraction * (profile.Length - 1);
                 var i = Math.Min(Mathf.FloorToInt(station), profile.Length - 2);
-                var side = left.Lerp(right, fraction) * RoadWidth(plan, traveled + t) / 2;
+                var side = left.Lerp(right, fraction) * tapers.PavementWidth(plan, traveled + t) / 2;
                 var outward = side.Normalized();
                 var p = profile[i].Lerp(profile[i + 1], station - i) + side +
                     outward * (bridge && !walk ? .30f : 1.1f) + Vector3.Up * (bridge && walk ? .10f : 0);
@@ -1396,8 +1390,8 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
             speed = Math.Clamp(speed * (speedTag.Contains("mph", StringComparison.OrdinalIgnoreCase) ? 1.609344f : 1), 5, 36);
             var name = way.Tag("name");
             var offsets = plan.Lanes.Offsets(back);
-            var before = s.Index == 0 ? tapers.AtEnd(plan, false)?.Other ?? 0 : 0;
-            var after = s.Index + 1 == plan.Points.Length - 1 ? tapers.AtEnd(plan, true)?.Other ?? 0 : 0;
+            var before = s.Index == 0 && tapers.AtEnd(plan, false) is { LaneMerge: true } start ? start.Other : 0;
+            var after = s.Index + 1 == plan.Points.Length - 1 && tapers.AtEnd(plan, true) is { LaneMerge: true } end ? end.Other : 0;
             edges.Add(new RoadInfo($"{way.Id}/{from}/{to}/{s.Index}", name.Length == 0 ? "Безымянная улица" : name,
                 plan.Lanes.PavedWidth, plan.Lanes.Total, plan.Lanes.Estimated, offsets, speed, plan.Bridge, plan.Tunnel,
                 (back ? s.Profile.Reverse() : s.Profile).Select(ArrayPoint).ToArray(), signal, [], from, to, way.Id, way.Tag("highway"),
@@ -1406,8 +1400,21 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
                 Reverse = back,
                 TaperFrom = back ? after : before,
                 TaperTo = back ? before : after,
-                LaneVariation = tapers.Covers(plan, s.Index + 1) ? LaneVariation(s, offsets, back) : null
+                LaneVariation = tapers.Covers(plan, s.Index + 1, laneMergesOnly: true) ? LaneVariation(s, offsets, back) : null,
+                PavementWidths = tapers.Covers(plan, s.Index + 1) ? PavementWidths(s, back) : null
             });
+        }
+
+        float[] PavementWidths(RoadSegment segment, bool reverse)
+        {
+            var plan = segment.Plan;
+            var stations = plan.Station;
+            return Enumerable.Range(0, segment.Profile.Length).Select(i =>
+            {
+                var fraction = i / (float)(segment.Profile.Length - 1);
+                var station = Mathf.Lerp(stations[segment.Index], stations[segment.Index + 1], reverse ? 1 - fraction : fraction);
+                return tapers.PavementWidth(plan, station);
+            }).ToArray();
         }
 
         float[][] LaneVariation(RoadSegment segment, float[] offsets, bool reverse)

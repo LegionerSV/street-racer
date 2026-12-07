@@ -18,6 +18,7 @@ internal sealed record RoadInfo(string Id, string Name, float Width, int Lanes, 
     internal long TaperTo { get; init; }
     internal bool Reverse { get; init; }
     internal float[][]? LaneVariation { get; init; }
+    internal float[]? PavementWidths { get; init; }
     internal TravelPath TrafficPath => TrafficPaths.GetValue(this, static road => new TravelPath(road.Points));
 
     internal float NominalLaneOffset(int lane) => Offsets.Length > 0 ? Offsets[lane % Offsets.Length] : 0;

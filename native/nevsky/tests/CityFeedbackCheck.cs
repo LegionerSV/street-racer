@@ -33,6 +33,7 @@ public partial class CityFeedbackCheck : Node3D
         CheckNevskyApproach();
         CheckTramways();
         CheckTunnelRims();
+        CheckLiteynyApproach();
         CheckQuay();
         CheckLamps();
         AddChild(stream = new CityStream(city) { Radius = 2 });
@@ -159,6 +160,25 @@ public partial class CityFeedbackCheck : Node3D
         Check(nearby.Length > 0 && nearby.All(prop => prop.Fence == "bridge" && prop.GraniteParapet &&
             prop.Height >= 1 && prop.Width >= .5f),
             $"Воскресенская набережная у Литейного моста: {nearby.Length} секций гранитного парапета у открытой выемки");
+    }
+
+    private void CheckLiteynyApproach()
+    {
+        var anchor = city.ToLocal(59.94991, 30.34905);
+        var roads = builder.RoadNetwork(anchor, 200, CancellationToken.None).Roads;
+        var tunnel = roads.Single(road => road.Way == 551694473);
+        var approach = roads.Single(road => road.Way == 240691032 && road.To == tunnel.From);
+        var entryPath = approach.TrafficPath;
+        var tunnelPath = tunnel.TrafficPath;
+        var sections = new[] { -15f, -10f, -6f, -3f, -1f, 1f, 3f };
+        var onPavement = sections.Count(distance =>
+        {
+            var (point, heading) = distance < 0 ? entryPath.Sample(entryPath.Length + distance) : tunnelPath.Sample(distance);
+            var right = heading.Cross(Vector3.Up) * 2.85f;
+            return Math.Abs(point.Y - RoadHeight(point + right)) < .35f;
+        });
+        Check(approach.Next.Contains(tunnel.Id) && approach.Offsets.Length == 1 && approach.Width >= 6.7f && onPavement == sections.Length,
+            $"Литейный мост: ширина подхода {approach.Width:F2} м · боковая часть полотна в {onPavement}/{sections.Length} сечениях у портала");
     }
 
     private void CheckQuay()

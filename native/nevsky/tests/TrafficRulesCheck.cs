@@ -63,6 +63,7 @@ public partial class TrafficRulesCheck : Node
         Check(StreetGame.CheckTrafficGraph(),
             "При подгрузке перекрёстка водитель сохраняет выбранный выезд и обновляет число доступных направлений");
         CheckRamp();
+        CheckSingleLaneWidth();
         CheckStreetSigns();
         CheckPassageWidth();
         CheckReuse();
@@ -79,7 +80,6 @@ public partial class TrafficRulesCheck : Node
         var tunnelMainRoad = tunnel with { Tags = new(tunnel.Tags) { ["highway"] = "primary", ["oneway"] = "-1" } };
         var tunnelLimited = tunnel with { Tags = new(tunnel.Tags) { ["maxwidth:physical"] = "4.5" } };
         var tunnelTwoWay = tunnel with { Tags = new(tunnel.Tags) { ["oneway"] = "no" } };
-        var passage = tunnel with { Tags = new(tunnel.Tags) { ["tunnel"] = "building_passage" } };
         var lanes = StreamLanes.Read(ramp);
         Check(lanes.Offsets(false).SequenceEqual(new[] { 0f }) && lanes.PavedWidth / 2 >= 1.2f + 1.88f &&
             StreamLanes.Read(constrained).PavedWidth == 4.5f,
@@ -88,9 +88,41 @@ public partial class TrafficRulesCheck : Node
         var reverseLanes = StreamLanes.Read(tunnelMainRoad);
         Check(tunnelLanes.Offsets(false).SequenceEqual(new[] { 0f }) && tunnelLanes.PavedWidth == 6.8f &&
             reverseLanes.Offsets(true).SequenceEqual(new[] { 0f }) && reverseLanes.PavedWidth == 6.8f &&
-            StreamLanes.Read(tunnelLimited).PavedWidth == 4.5f && StreamLanes.Read(tunnelTwoWay).PavedWidth == 3.4f &&
-            StreamLanes.Read(passage).PavedWidth == 3.4f,
-            "Однополосный тоннель оставляет боковой габарит, учитывает ограничение и не расширяет проезд под домом");
+            StreamLanes.Read(tunnelLimited).PavedWidth == 4.5f && StreamLanes.Read(tunnelTwoWay).PavedWidth == 3.4f,
+            "Однополосный тоннель оставляет боковой габарит и учитывает физическое ограничение");
+    }
+
+    private void CheckSingleLaneWidth()
+    {
+        var street = new MapWay(10, [1, 2], new() { ["highway"] = "residential", ["lanes"] = "1", ["oneway"] = "yes" });
+        StreamLanes With(params (string Key, string Value)[] changes)
+        {
+            var tags = new System.Collections.Generic.Dictionary<string, string>(street.Tags);
+            foreach (var (key, value) in changes) tags[key] = value;
+            return StreamLanes.Read(street with { Tags = tags });
+        }
+
+        var known = StreamLanes.Read(street);
+        var reverse = With(("oneway", "-1"));
+        var estimated = With(("lanes", ""));
+        var shared = With(("oneway", "no"));
+        var contradictory = With(("lanes:both_ways", "1"));
+        Check(known.Total == 1 && known.PavedWidth == 6.8f && known.Offsets(false).SequenceEqual(new[] { 0f }) &&
+            reverse.PavedWidth == 6.8f && reverse.Offsets(true).SequenceEqual(new[] { 0f }) &&
+            With(("highway", "service"), ("tunnel", "building_passage")).PavedWidth == 6.8f &&
+            With(("junction", "roundabout")).PavedWidth == 6.8f &&
+            With(("lanes", ""), ("lanes:forward", "1")).PavedWidth == 6.8f &&
+            estimated.Estimated && estimated.PavedWidth == 3.4f && shared.Shared && shared.PavedWidth == 3.4f &&
+            contradictory.PavedWidth == 3.4f && With(("lanes", "2")).Offsets(false).Length == 2,
+            "Боковое место получают явно размеченные однополосные дороги без встречного движения");
+
+        Check(With(("width", "4.2")).PavedWidth == 4.2f &&
+            With(("highway", "motorway_link"), ("width", "4.5")).PavedWidth == 4.5f &&
+            With(("tunnel", "yes"), ("width", "4")).PavedWidth == 4f &&
+            With(("maxwidth:physical", "4.8")).PavedWidth == 4.8f &&
+            With(("maxwidth:physical", "2.8")).PavedWidth == 2.8f &&
+            With(("width", "narrow")).PavedWidth == 3.4f,
+            "Явная ширина и физические ограничения имеют приоритет перед уширением");
     }
 
     private void CheckReuse()

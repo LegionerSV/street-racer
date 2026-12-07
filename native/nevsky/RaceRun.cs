@@ -44,7 +44,7 @@ internal readonly record struct RaceCheckpoint(Vector3 Point, Vector3 Forward, f
         var forward = ((point - start) with { Y = 0 }).Normalized();
         if (forward == Vector3.Zero) return null;
         var across = forward.Cross(Vector3.Up);
-        var sections = new List<(RoadInfo Road, float Side, float Height, float Heading)>();
+        var sections = new List<(RoadInfo Road, float Side, float Height, float Heading, float Width)>();
         foreach (var road in roads)
         for (var i = 1; i < road.Points.Length; i++)
         {
@@ -55,23 +55,28 @@ internal readonly record struct RaceCheckpoint(Vector3 Point, Vector3 Forward, f
             if (Mathf.Abs(heading) < .75f) continue;
             var fraction = -a.Dot(forward) / vector.Dot(forward);
             if (fraction < -.001f || fraction > 1.001f) continue;
-            var cross = a.Lerp(b, Mathf.Clamp(fraction, 0, 1));
+            fraction = Mathf.Clamp(fraction, 0, 1);
+            var cross = a.Lerp(b, fraction);
             var side = cross.Dot(across);
             if (Mathf.Abs(side) <= 24 && Mathf.Abs(cross.Y) <= 2.5f)
-                sections.Add((road, side, cross.Y, heading));
+            {
+                var width = road.PavementWidths is { Length: var count } widths && count == road.Points.Length
+                    ? Mathf.Lerp(widths[i - 1], widths[i], fraction) : road.Width;
+                sections.Add((road, side, cross.Y, heading, width));
+            }
         }
-        var closest = sections.Where(section => Mathf.Abs(section.Side) <= section.Road.Width * .5f + 3)
+        var closest = sections.Where(section => Mathf.Abs(section.Side) <= section.Width * .5f + 3)
             .OrderBy(section => Mathf.Abs(section.Side) + Mathf.Abs(section.Height) * 2 + (section.Heading < 0 ? 2 : 0))
             .FirstOrDefault();
         if (closest.Road == null) return null;
-        var left = closest.Side - closest.Road.Width * .5f;
-        var right = closest.Side + closest.Road.Width * .5f;
+        var left = closest.Side - closest.Width * .5f;
+        var right = closest.Side + closest.Width * .5f;
         foreach (var section in sections)
         {
             var sameWay = section.Road.Way != 0 && section.Road.Way == closest.Road.Way;
             var sameStreet = section.Road.Name == closest.Road.Name && section.Road.Name != "Безымянная улица";
-            var a = section.Side - section.Road.Width * .5f;
-            var b = section.Side + section.Road.Width * .5f;
+            var a = section.Side - section.Width * .5f;
+            var b = section.Side + section.Width * .5f;
             var unnamedPair = section.Road.Name == "Безымянная улица" && section.Road.Name == closest.Road.Name &&
                 section.Road.Category == closest.Road.Category && section.Road.Category is "motorway" or "trunk" or "primary" &&
                 section.Road.Lanes == section.Road.Offsets.Length && closest.Road.Lanes == closest.Road.Offsets.Length &&
