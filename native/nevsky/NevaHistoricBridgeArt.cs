@@ -12,14 +12,16 @@ internal static partial class NevaBridgeArt
     private static readonly Color LiteynySteel = new("#657871");
     private static readonly Color GraniteBand = new("#aea294");
 
+    internal static bool UsesCustomRailing(long way) =>
+        SharedDecks.Value.Any(site => site.Ways.Contains(way)) || Obukhovsky.Ways.Contains(way);
+
     internal static bool AddRailing(long way, Vector3 start, Vector3 end, float height, MeshTriangles mesh)
     {
         var liteyny = Liteyny.Ways.Contains(way);
         var blagoveshchensky = Blagoveshchensky.Ways.Contains(way);
         var obukhovsky = Obukhovsky.Ways.Contains(way);
         var modern = obukhovsky || Nevsky.Ways.Contains(way) || Volodarsky.Ways.Contains(way);
-        if (!liteyny && !blagoveshchensky && !Palace.Ways.Contains(way) && !Trinity.Ways.Contains(way) &&
-            !Bolsheokhtinsky.Ways.Contains(way) && !modern) return false;
+        if (!UsesCustomRailing(way)) return false;
         var length = Flat(end - start).Length();
         if (length < .17f) return false;
         var normal = (end - start).Cross(Vector3.Up).Normalized();

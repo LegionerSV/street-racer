@@ -10,6 +10,7 @@ internal partial class TownMap : Control
 {
     internal CityData? City { get; set; }
     internal bool Mini { get; set; }
+    internal bool Region { get; set; }
     internal bool TouchLayout { get; init; }
     internal Vector3 PositionOnMap { get; set; }
     internal Vector3 PlayerHeading { get; set; } = Vector3.Forward;
@@ -60,9 +61,11 @@ internal partial class TownMap : Control
     private const float TapSlop = 10;
     private HBoxContainer? tools;
     private Vector2 MapMiddle => new(Size.X * .64f, Size.Y * .52f);
-    private float ScaleOnMap => Mini ? .46f : Mathf.Max(.0001f,
-        Mathf.Min(Size.X * .69f / citySpan.X, Size.Y * .80f / citySpan.Y)) * zoom;
-    private Vector2 Origin => Mini ? Size * .5f : MapMiddle - cityCenter * ScaleOnMap + pan;
+    private float ScaleOnMap => Mini ? .46f : Region ? Mathf.Max(.01f, Mathf.Min(Size.X / 1150, Size.Y / 680)) :
+        Mathf.Max(.0001f, Mathf.Min(Size.X * .69f / citySpan.X, Size.Y * .80f / citySpan.Y)) * zoom;
+    private Vector2 Origin => Mini ? Size * .5f : Region
+        ? Size * .5f - new Vector2(PositionOnMap.X, PositionOnMap.Z) * ScaleOnMap
+        : MapMiddle - cityCenter * ScaleOnMap + pan;
 
     public override void _Ready()
     {
@@ -74,6 +77,7 @@ internal partial class TownMap : Control
             CancelDetails();
             CancelGestures();
         };
+        if (Region) return;
         GetWindow().FocusExited += CancelGestures;
         Resized += CancelGestures;
         tools = new HBoxContainer { Visible = false, MouseFilter = MouseFilterEnum.Ignore, GrowHorizontal = GrowDirection.Begin };
@@ -97,7 +101,7 @@ internal partial class TownMap : Control
 
     public override void _ExitTree()
     {
-        if (!Mini) GetWindow().FocusExited -= CancelGestures;
+        if (!Mini && !Region) GetWindow().FocusExited -= CancelGestures;
         detailCancellation?.Cancel();
         detailCancellation?.Dispose();
         detailCancellation = null;
@@ -246,6 +250,7 @@ internal partial class TownMap : Control
         if (!Mini && overview != null)
         {
             DrawOverview(overview);
+            if (Region) DrawActiveRoute(new Rect2(Vector2.Zero, Size));
             DrawMarker(ScreenPosition(PositionOnMap), City.HasCoverage(PositionOnMap) ? Marker : Colors.LightSalmon);
             DrawAttribution();
             return;
@@ -290,22 +295,7 @@ internal partial class TownMap : Control
                 DrawCircle(start, 3.4f, new Color(.55f, .94f, .59f), antialiased: true);
             }
         }
-        if (Route != null && Mini)
-        {
-            for (int i = 1; i < Route.Points.Length; i++)
-            {
-                var a = ScreenPosition(CityData.Point(Route.Points[i - 1]));
-                var b = ScreenPosition(CityData.Point(Route.Points[i]));
-                if (area.HasPoint(a) && area.HasPoint(b)) DrawLine(a, b, new Color(1, .78f, .31f), 3, true);
-            }
-            var gate = ScreenPosition(CityData.Point(Route.Points[Mathf.Clamp(NextGate, 0, Route.Points.Length - 1)]));
-            if (area.HasPoint(gate)) DrawCircle(gate, 5, new Color(1, .9f, .5f));
-            foreach (var opponent in Opponents)
-            {
-                var point = ScreenPosition(opponent.Point);
-                if (area.HasPoint(point)) DrawCircle(point, 3.5f, opponent.Color);
-            }
-        }
+        if (Mini || Region) DrawActiveRoute(area);
         DrawMarker(ScreenPosition(PositionOnMap), Marker);
         if (Mini)
         {
@@ -346,9 +336,27 @@ internal partial class TownMap : Control
         }
     }
 
+    private void DrawActiveRoute(Rect2 area)
+    {
+        if (Route == null) return;
+        for (int i = 1; i < Route.Points.Length; i++)
+        {
+            var a = ScreenPosition(CityData.Point(Route.Points[i - 1]));
+            var b = ScreenPosition(CityData.Point(Route.Points[i]));
+            if (area.HasPoint(a) && area.HasPoint(b)) DrawLine(a, b, new Color(1, .78f, .31f), 3, true);
+        }
+        var gate = ScreenPosition(CityData.Point(Route.Points[Mathf.Clamp(NextGate, 0, Route.Points.Length - 1)]));
+        if (area.HasPoint(gate)) DrawCircle(gate, 5, new Color(1, .9f, .5f));
+        foreach (var opponent in Opponents)
+        {
+            var point = ScreenPosition(opponent.Point);
+            if (area.HasPoint(point)) DrawCircle(point, 3.5f, opponent.Color);
+        }
+    }
+
     private void DrawMarker(Vector2 center, Color color)
     {
-        var heading = Mini ? new Vector2(PlayerHeading.X, PlayerHeading.Z).Normalized() : Vector2.Up;
+        var heading = Mini || Region ? new Vector2(PlayerHeading.X, PlayerHeading.Z).Normalized() : Vector2.Up;
         if (heading == Vector2.Zero) heading = Vector2.Up;
         var normal = heading.Orthogonal();
         DrawCircle(center, Mini ? 11 : 10, MarkerEdge, antialiased: true);

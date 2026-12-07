@@ -12,6 +12,9 @@ public partial class RaceRules : Node
             var sprint = city.Routes.First(r => r.Kind == "sprint");
             var circuit = city.Routes.Where(r => r.Kind == "circuit").OrderBy(r => r.Length).First();
             CheckCheckpoints(sprint);
+            CheckRoadWidthCheckpoint();
+            CheckCornerCheckpoint();
+            CheckNavigation();
             CheckLaps(circuit);
             CheckStartWithSprintOnly(city);
             CheckCoverageBetweenCheckpoints();
@@ -45,7 +48,7 @@ public partial class RaceRules : Node
     {
         var run = new RaceRun(route);
         Vector3 Point(int i) => CityData.Point(route.Points[i]);
-        run.Step(Point(0), Point(1), 3);
+        run.Step(Point(0), Point(1), RaceRun.StartCountdown);
         run.Step(Point(0), Point(1) + Vector3.Up * 8, .016f);
         Require(run.Next == 1, "Контрольная точка засчитана с другого уровня.");
         run.Step(Point(2), Point(3), .016f);
@@ -63,7 +66,7 @@ public partial class RaceRules : Node
         var start = CityData.Point(route.Points[0]);
         Require(route.Laps == 3 && start.DistanceTo(CityData.Point(route.Points[^1])) < .3f,
             "Кольцевой маршрут должен замыкаться и требовать трёх кругов.");
-        run.Step(start, start, 3);
+        run.Step(start, start, RaceRun.StartCountdown);
         for (int lap = 1; lap <= 3; lap++)
         {
             for (int i = 1; i < route.Points.Length; i++)
@@ -72,6 +75,91 @@ public partial class RaceRules : Node
                 "Неверная смена круга или досрочный финиш.");
         }
         GD.Print("PASS: три круга реального маршрута, финиш только после третьего круга");
+    }
+
+    private static void CheckRoadWidthCheckpoint()
+    {
+        var start = new Vector3(0, 0, 30);
+        var point = Vector3.Zero;
+        var own = Road("own", 1, 0, 0, false);
+        var oncoming = Road("oncoming", 2, 10, 0, true);
+        var upper = Road("upper", 3, 10, 5, true);
+        var other = Road("other", 4, -10, 0, true) with { Name = "Соседняя улица" };
+        var partial = RaceCheckpoint.At(start, point, [own, upper, other]);
+        var full = RaceCheckpoint.At(start, point, [own, upper, other, oncoming]);
+        var unknown = RaceCheckpoint.At(start, point, [upper]);
+        var unnamed = RaceCheckpoint.At(start, point, [
+            own with { Name = "Безымянная улица", Category = "primary", Offsets = [0, 3.4f] },
+            Road("unnamed", 5, -10, 0, true) with { Name = "Безымянная улица", Category = "primary", Offsets = [0, 3.4f] }
+        ]);
+
+        Require(partial is { Left: -4, Right: 4 } && full is { Left: -4, Right: 14 } && unknown == null &&
+            unnamed is { Left: -14, Right: 4 },
+            "Контрольная линия строится по известным полосам на своём уровне и расширяется после загрузки встречной стороны.");
+        var gate = full!.Value;
+        Require(gate.Crossed(new(0, .8f, 4), new(0, .8f, -4)) &&
+            gate.Crossed(new(13.5f, .8f, 4), new(13.5f, .8f, -4)) &&
+            !gate.Crossed(new(14.5f, .8f, 4), new(14.5f, .8f, -4)) &&
+            !gate.Crossed(new(10, 4, 4), new(10, 4, -4)) &&
+            !gate.Crossed(new(10, .8f, -4), new(10, .8f, 4)),
+            "Проезд по обеим сторонам засчитывается только внутри линии, в направлении гонки и на её высоте.");
+        GD.Print("PASS: ширина контрольной точки, второй поток, частичная загрузка и другой уровень");
+
+        static RoadInfo Road(string id, long way, float x, float y, bool reverse) => new(id, "Улица", 8, 2, false,
+            [0], 15, false, false, [[x, y, reverse ? -20 : 20], [x, y, reverse ? 20 : -20]], -1, [], Way: way);
+    }
+
+    private static void CheckNavigation()
+    {
+        float[][] points = [[0, 0, 250], [0, 0, 160], [0, 0, 95], [0, 0, 0], [120, 0, 0], [120, 0, -100]];
+        var route = new RaceInfo("nav", "sprint", "Проверка", 1, 470, points, []);
+        var path = new TravelPath(points);
+        var turns = RaceTurn.Along(path, route);
+        var first = RaceTurn.Ahead(turns, 80, path.Length, false);
+        var second = RaceTurn.Ahead(turns, 260, path.Length, false);
+        var finish = RaceTurn.Ahead(turns, path.Length - 25, path.Length, false);
+        var start = new RaceRun(route);
+        for (var seconds = 5; seconds > 0; seconds--)
+        {
+            Require(start.Countdown == seconds && start.Seconds == 0, "Отсчёт гонки должен идти от пяти без запуска таймера.");
+            start.Step(Vector3.Zero, Vector3.Zero, 1);
+        }
+        Require(start.Countdown == 0 && first == ("↱", 170) && second == ("↰", 110) && finish == ("↑", 25),
+            "Подсказка находит поворот за промежуточными точками и меняет направление после его проезда.");
+        GD.Print("PASS: отсчёт 5–1, поворот за следующими точками и смена направления");
+    }
+
+    private static void CheckCornerCheckpoint()
+    {
+        float[][] points = [[-30, 0, 0], [0, 0, 0], [0, 0, 30]];
+        var route = new RaceInfo("corner", "sprint", "Поворот", 1, 60, points, []);
+        var lap = new RaceRun(route);
+        var from = new Vector3(-8, .8f, 2);
+        var afterGate = new Vector3(-4, .8f, 2.4f);
+
+        lap.Step(from, from, RaceRun.StartCountdown);
+        lap.Step(from, afterGate, .016f);
+        var position = new TravelPath(points).ProgressNear(afterGate, lap.Next);
+
+        Require(lap.Next == 2 && position < 30,
+            "Точка на подходе засчитывается до правого поворота, а подсказка видна до вершины.");
+        float[][] loopPoints = [[0, 0, 0], [0, 0, 30], [-30, 0, 30], [-30, 0, 0], [0, 0, 0]];
+        var loop = new RaceInfo("loop", "circuit", "Кольцо", 3, 120, loopPoints, []);
+        var loopPath = new TravelPath(loopPoints);
+        var loopRun = new RaceRun(loop);
+        loopRun.Step(Vector3.Zero, Vector3.Zero, RaceRun.StartCountdown);
+        for (var i = 1; i < loopPoints.Length - 1; i++)
+            loopRun.Step(CityData.Point(loopPoints[i - 1]), CityData.Point(loopPoints[i]), .016f);
+        loopRun.Step(from, afterGate, .016f);
+        var approach = loopPath.ProgressNear(afterGate, loopRun.Next, wrapping: true);
+        var departure = loopPath.ProgressNear(new Vector3(-2, .8f, 9), loopRun.Next, wrapping: true);
+        Require(loopRun.Lap == 2 && approach is < -3 and > -5 && departure > 0 &&
+            RaceTurn.Ahead(RaceTurn.Along(loopPath, loop), approach, loopPath.Length, true).Arrow == "↱",
+            "Круг засчитывается до замыкающего поворота, а подсказка сохраняется до выхода на следующий круг.");
+        Require(Math.Abs(RaceCheckpoint.FinishStation(loop, loopPath.Length) - 113) < .001f &&
+            RaceCheckpoint.FinishStation(route, 60) == 60,
+            "Финишная отметка для сравнения с соперниками совпадает с линией кольца и спринта.");
+        GD.Print("PASS: правый поворот по своей полосе после контрольной линии");
     }
 
     private static void CheckStartWithSprintOnly(CityData city)

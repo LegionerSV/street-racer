@@ -64,8 +64,10 @@ internal sealed record StreamLanes(int Total, int Forward, int Backward, int Bot
         var forward = DirectionalCount("lanes:forward", 1);
         var back = DirectionalCount("lanes:backward", -1);
         var estimated = tagged == null && forward == null && back == null;
+        var tunnel = way.Tag("tunnel");
         var total = tagged is > 0 ? tagged.Value : forward.HasValue || back.HasValue
-            ? (forward ?? (oneWay == 0 ? 1 : 0)) + (back ?? (oneWay == 0 ? 1 : 0)) + both : oneWay == 0 ? 2 : 1;
+            ? (forward ?? (oneWay == 0 ? 1 : 0)) + (back ?? (oneWay == 0 ? 1 : 0)) + both
+            : oneWay == 0 && tunnel != "building_passage" ? 2 : 1;
         if (oneWay == 1)
         {
             forward ??= Math.Max(0, total - (back ?? 0));
@@ -95,9 +97,10 @@ internal sealed record StreamLanes(int Total, int Forward, int Backward, int Bot
         var width = ReadWidth(way.Tag("width")) ?? total * 3.4f;
         width = Math.Clamp(width, 3, 40);
         var shared = oneWay == 0 && forward > 0 && back > 0 && (total == 1 || estimated && width < 5.3f);
-        var ramp = total == 1 && oneWay != 0 && way.Tag("highway") is "motorway_link" or "trunk_link" or "primary_link" &&
-            way.Tag("tunnel") is "" or "no" && way.Tag("junction") is not ("roundabout" or "circular");
-        var pavedWidth = ramp ? Math.Max(width, Math.Min(6.8f, ReadWidth(way.Tag("maxwidth:physical")) ?? 6.8f)) : width;
+        var ramp = tunnel is "" or "no" && way.Tag("highway") is "motorway_link" or "trunk_link" or "primary_link";
+        var passingRoom = total == 1 && oneWay != 0 && (ramp || tunnel == "yes") &&
+            way.Tag("junction") is not ("roundabout" or "circular");
+        var pavedWidth = passingRoom ? Math.Max(width, Math.Min(6.8f, ReadWidth(way.Tag("maxwidth:physical")) ?? 6.8f)) : width;
         return new StreamLanes(total, forward.Value, back.Value, oneWay == 0 ? both : 0, oneWay, width, estimated, shared)
         {
             PavedWidth = pavedWidth

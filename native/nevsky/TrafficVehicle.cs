@@ -244,6 +244,21 @@ internal partial class TrafficVehicle : RigidBody3D
             if (!Freeze) Freeze = true;
             if (CollisionLayer != 0) CollisionLayer = 0;
             if (CollisionMask != 0) CollisionMask = 0;
+            if (point.DistanceSquaredTo(observer) < 150 * 150)
+            {
+                groundAge += dt;
+                if (!VisualOnly || !placed || groundAge >= .10f || groundPoint.DistanceSquaredTo(point) > 3 * 3)
+                {
+                    var (grounded, supports) = GroundedPose(point, forward, .95f, above: 1.6f);
+                    groundPoint = point;
+                    groundAge = 0;
+                    groundUp = supports >= 2 ? grounded.Basis.Y : Vector3.Zero;
+                    groundLift = grounded.Origin.Y - point.Y;
+                }
+                if (groundUp != Vector3.Zero)
+                    roadPose = new Transform3D(Basis.LookingAt(forward.Slide(groundUp), groundUp), point + Vector3.Up * groundLift);
+            }
+            else groundUp = Vector3.Zero;
             if (VisualOnly && placed)
             {
                 renderFrom = Transform;
@@ -279,7 +294,7 @@ internal partial class TrafficVehicle : RigidBody3D
                     groundAge > .085f || point.DistanceSquaredTo(groundPoint) > 1.55f * 1.55f ||
                     groundHeading.Dot(forward) < .998f)
                 {
-                    var (grounded, supports) = GroundedPose(point, forward, enterPhysics ? 1.7f : .95f);
+                    var (grounded, supports) = GroundedPose(point, forward, enterPhysics ? 1.7f : .95f, above: 1.6f);
                     if (enterPhysics && supports < 2)
                     {
                         Visible = false;
@@ -369,7 +384,7 @@ internal partial class TrafficVehicle : RigidBody3D
         }
     }
 
-    private (Transform3D Pose, int Supports) GroundedPose(Vector3 point, Vector3 forward, float depth)
+    private (Transform3D Pose, int Supports) GroundedPose(Vector3 point, Vector3 forward, float depth, float above = .65f)
     {
         forward.Y = 0;
         forward = forward.Normalized();
@@ -379,7 +394,7 @@ internal partial class TrafficVehicle : RigidBody3D
         var sum = 0f;
         float Height(Vector3 p)
         {
-            using var query = PhysicsRayQueryParameters3D.Create(p + Vector3.Up * .65f, p - Vector3.Up * depth, 1);
+            using var query = PhysicsRayQueryParameters3D.Create(p + Vector3.Up * above, p - Vector3.Up * depth, 1);
             var hit = space.IntersectRay(query);
             if (hit.Count == 0 || ((Vector3)hit["normal"]).Y < .6f) return p.Y;
             var height = ((Vector3)hit["position"]).Y;

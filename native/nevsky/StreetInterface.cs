@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Godot;
@@ -11,12 +12,18 @@ public partial class StreetGame
     private Control screen = null!;
     private TownMap map = null!;
     private TownMap mini = null!;
+    private TownMap regionMap = null!;
+    private PanelContainer regionPanel = null!;
+    private Label regionStreet = null!;
     private VBoxContainer menu = null!;
     private PanelContainer menuPanel = null!;
     private ColorRect tint = null!;
     private Label meter = null!;
     private Label street = null!;
     private Label timing = null!;
+    private Label raceCountdown = null!;
+    private Label maneuver = null!;
+    private Label checkpointNotice = null!;
     private Label weatherLine = null!;
     private PanelContainer roster = null!;
     private Label rosterTitle = null!;
@@ -69,6 +76,9 @@ public partial class StreetGame
         Pin(mini, 0, 1, 24, -192, 239, -28);
         street = HudLabel(0, 0, 24, 22, 370, 70, 18);
         timing = HudLabel(.5f, 0, -230, 22, 230, 90, 19);
+        raceCountdown = RaceText("RaceCountdown", .5f, .43f, -300, -70, 300, 70, 104);
+        maneuver = RaceText("RaceManeuver", .5f, 0, -220, 105, 220, 166, 35);
+        checkpointNotice = RaceText("RaceCheckpointNotice", .5f, 0, -250, 105, 250, 156, 23);
         invitation = HudLabel(.5f, 1, -270, -124, 270, -70, 18);
         roadWait = HudLabel(.5f, .5f, -240, -19, 240, 26, 20);
         roadWait.Text = "Подготовка дороги…";
@@ -86,6 +96,7 @@ public partial class StreetGame
         tint = new ColorRect { Color = new Color(.024f, .047f, .057f, .52f) };
         screen.AddChild(tint);
         tint.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+        BuildRegionMap();
         menuPanel = new PanelContainer { Name = "Menu" };
         var panelStyle = Plate(new Color("#112428fa"), 17);
         panelStyle.BorderColor = new Color("#365358");
@@ -101,6 +112,43 @@ public partial class StreetGame
         menuScroll.AddChild(menu);
         screen.Resized += LayoutMenu;
         menu.MinimumSizeChanged += LayoutMenu;
+    }
+
+    private Label RaceText(string name, float x, float y, float l, float t, float r, float b, int font)
+    {
+        var label = new Label { Name = name, MouseFilter = Control.MouseFilterEnum.Ignore, Visible = false,
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        label.AddThemeColorOverride("font_color", new Color("#b1ffe2"));
+        label.AddThemeColorOverride("font_outline_color", new Color("#142823d9"));
+        label.AddThemeConstantOverride("outline_size", font >= 100 ? 10 : 6);
+        label.AddThemeFontSizeOverride("font_size", font);
+        screen.AddChild(label);
+        Pin(label, x, y, l, t, r, b);
+        return label;
+    }
+
+    private void BuildRegionMap()
+    {
+        regionPanel = new PanelContainer { Name = "RegionMap", Visible = false };
+        regionPanel.AddThemeStyleboxOverride("panel", Plate(new Color("#102028fa"), 12));
+        screen.AddChild(regionPanel);
+        regionPanel.AnchorLeft = .17f;
+        regionPanel.AnchorRight = .83f;
+        regionPanel.AnchorTop = .10f;
+        regionPanel.AnchorBottom = .90f;
+        var contents = new VBoxContainer();
+        regionPanel.AddChild(contents);
+        var header = new HBoxContainer();
+        contents.AddChild(header);
+        var title = LabelFor("Карта", 22);
+        title.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        header.AddChild(title);
+        header.AddChild(ButtonFor("M · Закрыть", CloseRegionMap));
+        regionMap = new TownMap { Region = true, ClipContents = true, SizeFlagsVertical = Control.SizeFlags.ExpandFill };
+        regionMap.SetInteraction(false);
+        contents.AddChild(regionMap);
+        regionStreet = LabelFor("");
+        contents.AddChild(regionStreet);
     }
 
     private void BuildRaceRoster()
@@ -205,14 +253,15 @@ public partial class StreetGame
 
     private Button MenuButton(string text, Action action, bool primary = false)
     {
-        var button = ButtonFor(text, action, primary);
+        var button = ButtonFor(text, action, AndroidMenu && primary);
         button.CustomMinimumSize = new Vector2(0, AndroidMenu ? 46 : 39);
-        if (!primary)
+        if (!AndroidMenu || !primary)
         {
             button.AddThemeStyleboxOverride("normal", MenuButtonPlate(new Color("#1a3033")));
             button.AddThemeStyleboxOverride("hover", MenuButtonPlate(new Color("#234449")));
             button.AddThemeStyleboxOverride("pressed", MenuButtonPlate(new Color("#193236")));
         }
+        StyleMenuFocus(button);
         menu.AddChild(button);
         return button;
 
@@ -224,6 +273,47 @@ public partial class StreetGame
             style.BorderColor = new Color("#365358");
             return style;
         }
+    }
+
+    private void StyleMenuFocus(BaseButton button)
+    {
+        if (AndroidMenu) return;
+        var style = Plate(accent, 8);
+        style.SetCornerRadiusAll(7);
+        button.AddThemeStyleboxOverride("focus", style);
+        button.AddThemeColorOverride("font_focus_color", new Color("#11251f"));
+    }
+
+    private IEnumerable<Control> MenuRows(Control parent)
+    {
+        foreach (var child in parent.GetChildren().OfType<Control>())
+        {
+            if (!child.Visible || child is BaseButton { Disabled: true }) continue;
+            if (child.FocusMode == Control.FocusModeEnum.All) yield return child;
+            else
+                foreach (var item in MenuRows(child)) yield return item;
+        }
+    }
+
+    private void FocusFirstMenuRow()
+    {
+        if (!AndroidMenu && menuPanel.IsVisibleInTree())
+            MenuRows(menu).FirstOrDefault()?.GrabFocus();
+    }
+
+    private bool MoveMenuFocus(InputEventKey key)
+    {
+        var direction = key.Keycode == Key.Down ? 1 : key.Keycode == Key.Up ? -1 : 0;
+        if (AndroidMenu || !key.Pressed || direction == 0 || !menuPanel.IsVisibleInTree()) return false;
+        var current = GetViewport().GuiGetFocusOwner();
+        if (current is OptionButton option && option.GetPopup().Visible) return false;
+        var rows = MenuRows(menu).ToArray();
+        if (rows.Length == 0) return false;
+        var index = Array.IndexOf(rows, current);
+        var target = rows[index < 0 ? direction > 0 ? 0 : rows.Length - 1 : (index + direction + rows.Length) % rows.Length];
+        target.GrabFocus();
+        menuScroll.EnsureControlVisible(target);
+        return true;
     }
 
     private Label LabelFor(string text, int font = 16)
@@ -243,6 +333,7 @@ public partial class StreetGame
         menuScroll.ScrollVertical = 0;
         menu.AddChild(LabelFor(title, left ? 27 : 26));
         LayoutMenu();
+        Callable.From(FocusFirstMenuRow).CallDeferred();
     }
 
     private void LayoutMenu()
@@ -265,6 +356,9 @@ public partial class StreetGame
         mini.Visible = street.Visible = meter.Visible = nitro.Visible = pauseButton.Visible = weatherLine.Visible = show;
         roster.Hide();
         timing.Hide();
+        raceCountdown.Hide();
+        maneuver.Hide();
+        checkpointNotice.Hide();
         invitation.Hide();
         roadWait.Hide();
     }
@@ -375,6 +469,38 @@ public partial class StreetGame
         ShowPauseMenu();
     }
 
+    private void OpenRegionMap()
+    {
+        if (stage != Stage.Driving || car == null) return;
+        HoldPlayerForMenu();
+        ReleaseDrivingInput();
+        stage = Stage.RegionMap;
+        SetTouchVisible(false);
+        MuteAudio(true);
+        mini.Hide();
+        invitation.Hide();
+        roadWait.Hide();
+        tint.Show();
+        regionMap.City = city;
+        regionMap.PositionOnMap = car.Position;
+        regionMap.PlayerHeading = -car.GlobalBasis.Z;
+        regionMap.Route = race?.Route;
+        regionMap.NextGate = race?.Next ?? 0;
+        regionMap.Opponents = mini.Opponents;
+        regionStreet.Text = string.IsNullOrWhiteSpace(road?.Name) ? "Санкт-Петербург" : road.Name;
+        regionPanel.Show();
+        regionMap.QueueRedraw();
+    }
+
+    private void CloseRegionMap()
+    {
+        if (stage != Stage.RegionMap || !focus) return;
+        regionPanel.Hide();
+        regionMap.Route = null;
+        regionMap.Opponents = [];
+        Resume();
+    }
+
     private void HoldPlayerForMenu()
     {
         pauseMotion = !streamHolding && !RaceHoldsCar ? (car!.LinearVelocity, car.AngularVelocity) : null;
@@ -391,6 +517,7 @@ public partial class StreetGame
         MenuButton(AndroidMenu ? "Восстановить машину" : "Восстановить машину (R)", RecoverFromMenu);
         if (race != null) MenuButton("Покинуть заезд", () => { EndRace(); Resume(); });
         MenuButton("К карте", () => { SaveProfile(); ReturnToDistricts(); });
+        if (!AndroidMenu) menu.AddChild(LabelFor("↑ ↓ · Выбор   Enter · Открыть", 14));
     }
 
     private void RecoverFromMenu()
@@ -462,6 +589,7 @@ public partial class StreetGame
     private void Setting(string title, string[] items, int selectedIndex, Action<int> change)
     {
         var choice = new OptionButton();
+        StyleMenuFocus(choice);
         foreach (var name in items) choice.AddItem(name);
         choice.Select(selectedIndex);
         choice.ItemSelected += index => change((int)index);

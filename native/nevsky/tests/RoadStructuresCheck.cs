@@ -30,6 +30,7 @@ public partial class RoadStructuresCheck : Node3D
         }
 
         CheckRampFenceClipping();
+        CheckUnderBridgeGround();
         CheckRampContinuation("Большой Обуховский мост, стык с КАД", 59.8536055, 30.4877705, 890618277, 1244744475, 31396432, 1400);
         CheckRampContinuation("ЗСД, ответвление от эстакады к Канонерскому острову", 59.93163, 30.2114785, 1838328929, 688149995, 172999969);
         CheckRampContinuation("Володарский, съезд на Октябрьскую набережную", 59.87849, 30.45613, 1677903999, 23236533, 1047372247);
@@ -643,6 +644,29 @@ public partial class RoadStructuresCheck : Node3D
 
         Vector2I Cell(Vector3 point) =>
             new(Mathf.FloorToInt(point.X / city.Size), Mathf.FloorToInt(-point.Z / city.Size));
+    }
+
+    private void CheckUnderBridgeGround()
+    {
+        var roadside = new StreamRoadside();
+        var surface = new StreamRoadside.Road(new(-18, 0, 0), new(18, 0, 0), 4, 1, false, false, true, true,
+            LeftA: Vector3.Back * 4, LeftB: Vector3.Back * 4);
+        var bridge = new StreamRoadside.Road(new(0, 6, 18), new(0, 6, -18), 4, 2, true, false, false, false,
+            LeftA: Vector3.Left * 4, LeftB: Vector3.Left * 4);
+        roadside.Add(surface);
+        var beforeBridge = roadside.ClearGroundUnderBridge(new Vector3(0, 0, 5), 4);
+        roadside.Add(bridge);
+        var under = roadside.ClearGroundUnderBridge(new Vector3(0, 0, 5), 4);
+        var beyond = roadside.ClearGroundUnderBridge(new Vector3(15, 0, 5), 4);
+        var offWalk = roadside.ClearGroundUnderBridge(new Vector3(0, 0, 11), 4);
+        Check(beforeBridge == 4 && Math.Abs(under - .08f) < .001f && beyond == 4 && offWalk == 4,
+            "Под настилом грунт остаётся на уровне нижнего тротуара, соседний склон сохраняется");
+        var covered = new StreamRoadside();
+        covered.Add(surface with { Covered = true, OpenCut = true, Tunnel = true });
+        var median = covered.ClearGroundUnderBridge(new Vector3(0, 0, 11), 4);
+        var outer = covered.ClearGroundUnderBridge(new Vector3(0, 0, 21), 4);
+        Check(Math.Abs(median - .08f) < .001f && outer == 4,
+            "У размеченного крытого проезда выровнена полоса у проезжей части, дальний склон сохраняется");
     }
 
     public override void _PhysicsProcess(double delta)

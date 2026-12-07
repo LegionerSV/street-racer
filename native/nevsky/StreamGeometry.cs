@@ -13,7 +13,7 @@ internal enum MapSurface
     MonumentStone, MonumentPlaster, MonumentBronze, PalaceCollision, PalacePaving, PalaceQuay, PalaceSlabs, GateInscription,
     LandmarkGlazing, NarvaInscription, LakhtaGlazing, RoadShoulder,
     BridgeSidewalk, BridgeSidewalkPaved, BridgeSidewalkSett, BridgeSidewalkSlab,
-    PlasterFacade, MarbleFacade, BareMarbleFacade, MarbleRecessedFacade, MonumentMarble
+    PlasterFacade, MarbleFacade, BareMarbleFacade, MarbleRecessedFacade, MonumentMarble, RoadSigns
 }
 
 internal sealed record SurfaceData(Vector3[] Vertices, Vector3[] Normals, Color[]? Colors = null, Vector2[]? UV = null,

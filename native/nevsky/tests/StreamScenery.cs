@@ -157,6 +157,18 @@ public partial class StreamScenery : Node3D
             "У судна есть нижняя часть корпуса, палуба, рубка и мачты над водой");
         Check(ship != null && !StreamShips.Add(ship with { Outer = Square(0, .5f) }, Vector3.Zero, 2, new MeshTriangles()),
             "Неполная геометрия без размеров судна пропускается");
+
+        var aurora = new MapArea("relation/3272566/0", 3272566, new() { ["historic"] = "ship", ["wikidata"] = "Q168713" },
+            [new(63, 0, 0), new(30, 0, 8), new(-48, 0, 8), new(-63, 0, 0), new(-48, 0, -8), new(30, 0, -8)], []);
+        var cruiser = new MeshTriangles();
+        var built = StreamShips.Add(aurora, Vector3.Zero, 0, cruiser);
+        var cruiserGeometry = cruiser.Finish();
+        var funnels = cruiserGeometry.Colors is { } colors ? cruiserGeometry.Vertices
+            .Where((point, index) => colors[index] == new Color("#333b3d") && point.Y > 16)
+            .Select(point => point.X).Order().ToArray() : [];
+        Check(built && funnels.Zip(funnels.Skip(1), (a, b) => b - a).Count(gap => gap > 4) == 2 &&
+            cruiserGeometry.Vertices.Max(point => point.Y) > 28,
+            "Крейсер «Аврора»: три раздельные дымовые трубы и высокие мачты над корпусом");
     }
 
     private static System.Collections.Generic.IEnumerable<CityObstacle> Obstacles(Node root) =>

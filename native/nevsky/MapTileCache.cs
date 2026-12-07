@@ -23,7 +23,7 @@ internal readonly record struct TileId(int X, int Y)
 
 internal sealed record MapPoint(long Id, Vector3 Position, string? Natural, string? Highway, string? Height = null,
     string? SignalDirection = null, bool RailStation = false, StreamTreeSpecies TreeSpecies = StreamTreeSpecies.Unknown,
-    string? Entrance = null);
+    string? Entrance = null, string? Crossing = null, string? CrossingMarkings = null);
 
 internal sealed record MapWay(long Id, long[] Nodes, Dictionary<string, string> Tags)
 {
@@ -280,7 +280,7 @@ internal sealed class MapTileCache : IDisposable
                         Text(tags, "railway") == "station" && Text(tags, "subway") != "yes" &&
                         Text(tags, "station") is not ("subway" or "light_rail" or "tram" or "monorail"),
                         natural == "tree" ? StreamTrees.KnownSpecies(Text(tags, "species"), Text(tags, "genus")) : StreamTreeSpecies.Unknown,
-                        GroundEntrance(tags));
+                        GroundEntrance(tags), Text(tags, "crossing"), Text(tags, "crossing:markings"));
                 }
                 if (type == "way" && element.TryGetProperty("nodes", out var nodes))
                 {

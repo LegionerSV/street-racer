@@ -4,12 +4,14 @@ using System.Linq;
 using Godot;
 
 internal sealed record StreetProp(string Id, string Kind, string? Fence, float[] Point, float Heading, float Length, float Rise,
-    float Height = 0, float Width = 0, bool CustomVisual = false, BridgeLamp LampModel = BridgeLamp.None);
+    float Height = 0, float Width = 0, bool CustomVisual = false, BridgeLamp LampModel = BridgeLamp.None,
+    bool GraniteParapet = false);
 internal sealed record RailTrack(long Id, float[][] Points, string Service, long[] Nodes);
 
 internal sealed class CityDecoration
 {
     internal const float LampHeight = 7;
+    private static readonly Vector3 RoadLampLens = new(0, 6.93f, 1.15f);
 
     private readonly record struct PropLayout(float Length, float Height, float Width, float Slope)
     {
@@ -18,7 +20,7 @@ internal sealed class CityDecoration
         internal static PropLayout Of(StreetProp prop)
         {
             if (prop.Kind == "pole") return new(0, LampHeight, .08f, 0);
-            var parapet = prop.Fence == "embankment";
+            var parapet = prop.GraniteParapet || prop.Fence == "embankment";
             return new(Mathf.Sqrt(prop.Length * prop.Length + prop.Rise * prop.Rise),
                 prop.Height > 0 ? prop.Height : parapet ? 1 : 1.82f,
                 prop.Width > 0 ? prop.Width : parapet ? .60f : .12f,
@@ -38,7 +40,7 @@ internal sealed class CityDecoration
     private CylinderMesh? trunk;
     private CylinderMesh? branch;
     private SphereMesh? crown;
-    private CylinderMesh? lampPole;
+    private ArrayMesh? lampPole;
     private readonly Action<StreetProp, Node3D> attachDebrisVisual;
     internal bool Night { set => lamp.EmissionEnabled = value; }
 
@@ -59,7 +61,7 @@ internal sealed class CityDecoration
             var layout = PropLayout.Of(prop);
             var body = CreateProp(prop, layout, collisionLayer);
             if (prop.Kind == "pole")
-                body.Lamp = body.Position + Vector3.Up * 6.7f;
+                body.Lamp = body.Transform * (prop.LampModel == BridgeLamp.None ? RoadLampLens : Vector3.Up * 6.7f);
             block.AddChild(body);
             if (prop.LampModel != BridgeLamp.None)
             {
@@ -140,8 +142,18 @@ internal sealed class CityDecoration
 
     private void MarkBroken(string id) => broken.Add(id);
 
-    private CylinderMesh LampPole() => lampPole ??= new CylinderMesh
-        { Height = 7, TopRadius = .08f, BottomRadius = .08f, RadialSegments = 6, Rings = 1, Material = steel };
+    private ArrayMesh LampPole()
+    {
+        if (lampPole != null) return lampPole;
+        var metal = new MeshTriangles();
+        LandmarkMesh.Tube(metal, [(Vector3.Zero, .108f), (Vector3.Up * 6.06f, .059f),
+            (new Vector3(0, 6.41f, .06f), .057f), (new Vector3(0, 6.74f, .27f), .053f),
+            (new Vector3(0, 6.98f, .57f), .049f), (new Vector3(0, 7.01f, 1.10f), .044f)]);
+        metal.Box(new Vector3(0, 6.96f, 1.16f), Vector3.Right * .148f, Vector3.Back * .315f, .115f);
+        lampPole = StreamScene.UploadSurface(metal.Finish());
+        lampPole.SurfaceSetMaterial(0, steel);
+        return lampPole;
+    }
 
     private ArrayMesh BridgeLampMesh(BridgeLamp model)
     {
@@ -182,20 +194,20 @@ internal sealed class CityDecoration
     {
         if (prop.Kind == "pole")
         {
-            yield return new PropPart(Vector3.One, Vector3.Up * 3.5f, null);
-            yield return new PropPart(new Vector3(.7f, .14f, 1.4f), new Vector3(0, 6.95f, 0), lamp);
+            yield return new PropPart(Vector3.One, Vector3.Zero, null);
+            yield return new PropPart(new Vector3(.252f, .055f, .51f), RoadLampLens, lamp);
             yield return new PropPart(new Vector3(.26f, .16f, .26f), Vector3.Up * .08f, stone);
             yield break;
         }
         var (length, height, width, _) = layout;
         if (prop.Kind == "wall")
             yield return new PropPart(new Vector3(width, height, length), Vector3.Up * (height * .5f), stone);
-        else if (prop.Fence == "embankment")
+        else if (prop.GraniteParapet || prop.Fence == "embankment")
         {
-            yield return new PropPart(new Vector3(width, .16f, length), Vector3.Up * .08f, stone);
-            yield return new PropPart(new Vector3(.46f, .68f, length), Vector3.Up * .5f, stone);
-            yield return new PropPart(new Vector3(width, .12f, length), Vector3.Up * .90f, stone);
-            yield return new PropPart(new Vector3(width * .86f, .04f, length), Vector3.Up * .98f, stone);
+            yield return new PropPart(new Vector3(width, .16f * height, length), Vector3.Up * (.08f * height), stone);
+            yield return new PropPart(new Vector3(width * .77f, .68f * height, length), Vector3.Up * (.50f * height), stone);
+            yield return new PropPart(new Vector3(width, .12f * height, length), Vector3.Up * (.90f * height), stone);
+            yield return new PropPart(new Vector3(width * .86f, .04f * height, length), Vector3.Up * (.98f * height), stone);
         }
         else
         {

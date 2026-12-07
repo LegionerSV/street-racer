@@ -7,6 +7,7 @@ public partial class StreetGame
 {
     private sealed record SignalPost(Node3D Node, StandardMaterial3D[] Lamps);
     private readonly Dictionary<string, SignalPost> signalPosts = new();
+    private ArrayMesh? signalVisor;
     private sealed class Driver
     {
         internal TrafficVehicle? Vehicle;
@@ -89,6 +90,7 @@ public partial class StreetGame
         ApplyQuality();
         Sky.TonemapMode = Godot.Environment.ToneMapper.Agx;
         streetSky ??= StreetDaylight.CreateSky(Sky, forwardPlus, out clearPanoramaAvailable);
+        visibleSkySun = Vector3.Zero;
         lastSkyUpdate = float.NegativeInfinity;
         AdjustWeather();
         if (visualDisplay) driveAudio = new StreetDriveAudio(this, city);
@@ -640,26 +642,59 @@ public partial class StreetGame
         var direction = new Vector3(end.X - prev.X, 0, end.Z - prev.Z).Normalized();
         var point = end - direction * 4 + direction.Cross(Vector3.Up) * (road.Width * .53f);
         var pole = new Node3D { Position = point, Rotation = new Vector3(0, Mathf.Atan2(-direction.X, -direction.Z), 0) };
-        var casing = new StandardMaterial3D { AlbedoColor = new Color(.08f, .10f, .10f) };
+        var casing = new StandardMaterial3D { AlbedoColor = new Color("#25292b"), Roughness = .82f,
+            CullMode = BaseMaterial3D.CullModeEnum.Disabled };
+        var postPaint = new StandardMaterial3D { AlbedoColor = new Color("#707776"), Roughness = .78f };
         pole.AddChild(new MeshInstance3D
         {
-            Mesh = new BoxMesh { Size = new Vector3(.12f, 3.2f, .12f) }, Position = Vector3.Up * 1.6f, MaterialOverride = casing
+            Mesh = new CylinderMesh { TopRadius = .054f, BottomRadius = .068f, Height = 3.3f, RadialSegments = 8 },
+            Position = Vector3.Up * 1.65f, MaterialOverride = postPaint
         });
         pole.AddChild(new MeshInstance3D
         {
-            Mesh = new BoxMesh { Size = new Vector3(.36f, .90f, .26f) }, Position = Vector3.Up * 3.4f, MaterialOverride = casing
+            Mesh = new BoxMesh { Size = new Vector3(.35f, .93f, .19f) },
+            Position = new Vector3(0, 3.45f, .02f), MaterialOverride = casing
         });
-        var colors = new[] { Colors.Red, Colors.Gold, Colors.LimeGreen };
-        var lamps = colors.Select(color => new StandardMaterial3D { AlbedoColor = color.Darkened(.65f),
+        var colors = new[] { new Color("#ff3428"), new Color("#ffb32b"), new Color("#48df68") };
+        var lamps = colors.Select(color => new StandardMaterial3D { AlbedoColor = color.Darkened(.78f), Roughness = .48f,
             Emission = color, EmissionEnergyMultiplier = 1.3f }).ToArray();
+        var lens = new CylinderMesh { TopRadius = .10f, BottomRadius = .10f, Height = .022f, RadialSegments = 18 };
+        signalVisor ??= CreateSignalVisor();
         for (int i = 0; i < lamps.Length; i++)
+        {
+            var lensPosition = new Vector3(0, 3.73f - i * .28f, .121f);
             pole.AddChild(new MeshInstance3D
             {
-                Mesh = new SphereMesh { Radius = .095f, Height = .19f, RadialSegments = 12, Rings = 4 },
-                Position = new Vector3(0, 3.66f - i * .26f, .135f), MaterialOverride = lamps[i]
+                Mesh = lens, RotationDegrees = Vector3.Right * 90, Position = lensPosition, MaterialOverride = lamps[i]
             });
+            pole.AddChild(new MeshInstance3D { Mesh = signalVisor, Position = lensPosition, MaterialOverride = casing });
+        }
         AddChild(pole);
         return new SignalPost(pole, lamps);
+    }
+
+    private static ArrayMesh CreateSignalVisor()
+    {
+        var mesh = new MeshTriangles();
+        const int subdivisions = 14;
+        for (var i = 0; i < subdivisions; i++)
+        {
+            var a = Rim(i);
+            var b = Rim(i + 1);
+            mesh.Quad(a, b, Tip(b), Tip(a));
+        }
+        return StreamScene.UploadSurface(mesh.Finish());
+
+        static Vector3 Rim(int i)
+        {
+            var angle = Mathf.Lerp(-.24f, Mathf.Pi + .24f, i / (float)subdivisions);
+            return new Vector3(Mathf.Cos(angle), Mathf.Sin(angle), 0) * .119f;
+        }
+        static Vector3 Tip(Vector3 point)
+        {
+            var reach = Mathf.Lerp(.08f, .27f, Mathf.Clamp(point.Y / .119f, 0, 1));
+            return point + new Vector3(0, -reach * .065f, reach);
+        }
     }
 
     private void ApplyQuality()
@@ -696,6 +731,8 @@ public partial class StreetGame
         var location = city!.Center;
         var visualHour = Mathf.Lerp(conditions.Hour, StreetDaylight.WetSunsetHour, showcase);
         var direction = StreetDaylight.SunDirection(location.Lat, location.Lon, visualHour);
+        targetSkySun = direction;
+        if (visibleSkySun == Vector3.Zero) visibleSkySun = direction;
         var clouds = StreetDaylight.CloudCover(conditions.Clouds) * (1 - showcase);
         var daylight = Mathf.SmoothStep(-.105f, .18f, direction.Y);
         var directLight = Mathf.SmoothStep(0, .26f, direction.Y);
@@ -718,6 +755,9 @@ public partial class StreetGame
         var weatherFog = Mathf.Lerp(.00055f + conditions.Rain * .0031f, .00072f, showcase);
         Sky.FogDensity = Mathf.Lerp(weatherFog, horizonLayer == null ? .00043f : .00022f, photoLight);
         Sky.FogSkyAffect = Mathf.Lerp(.52f, .06f, photoLight);
+        Sky.AdjustmentEnabled = true;
+        Sky.AdjustmentContrast = Mathf.Lerp(1, 1.055f, clouds);
+        Sky.AdjustmentSaturation = Mathf.Lerp(1, .97f, clouds);
         horizonLayer?.ApplyWeather(conditions, horizon, daylight, quality, mobile: !forwardPlus);
         PalaceSite.Light(Sun, Sky, stream?.PalaceLook?.Influence(car!.Position) ?? 0, daylight, clouds, twilight, quality);
         stream?.SetWaterLight(horizon, .08f + .72f * daylight);

@@ -5,7 +5,7 @@ using Godot;
 
 public partial class StreetGame : Node3D
 {
-    private enum Stage { Select, Loading, Driving, Pause, Failed, Result }
+    private enum Stage { Select, Loading, Driving, Pause, RegionMap, Failed, Result }
     private static readonly string[] drivingActions = ["accelerate", "brake", "left", "right", "handbrake", "boost", "touch_boost"];
     private Stage stage;
     private CityData? city;
@@ -23,6 +23,8 @@ public partial class StreetGame : Node3D
     private float hudUpdate;
     private float odometer;
     private float seconds;
+    private float cloudPhase;
+    private Vector3 visibleSkySun, targetSkySun;
     private bool focus = true;
     private readonly HashSet<Key> freshKeys = new();
     private bool sawPartial;
@@ -217,6 +219,13 @@ public partial class StreetGame : Node3D
         stream?.Frame(stage == Stage.Driving);
         if (stage == Stage.Driving)
         {
+            if (visualDisplay)
+            {
+                cloudPhase = Mathf.PosMod(cloudPhase + (float)delta * .0012f, 1);
+                RenderingServer.GlobalShaderParameterSet("street_cloud_phase", cloudPhase);
+                visibleSkySun = visibleSkySun.Lerp(targetSkySun, 1 - Mathf.Exp(-(float)delta * 12)).Normalized();
+                RenderingServer.GlobalShaderParameterSet("street_visible_sun", visibleSkySun);
+            }
             foreach (var driver in traffic) driver.Vehicle?.FlushVisuals((float)delta);
             driveAudio?.Pump();
             var camera = View.GetNode<Camera3D>("Chase");
@@ -331,6 +340,16 @@ public partial class StreetGame : Node3D
             else if (!key.Echo && focus && stage == Stage.Driving) freshKeys.Add(key.PhysicalKeycode);
             else if (!freshKeys.Contains(key.PhysicalKeycode)) Input.ActionRelease(action);
         }
+        if (!focus) return;
+        if (MoveMenuFocus(key))
+            GetViewport().SetInputAsHandled();
+        if (!AndroidMenu && key.Pressed && !key.Echo && key.PhysicalKeycode == Key.M &&
+            stage is Stage.Driving or Stage.RegionMap)
+        {
+            if (stage == Stage.Driving) OpenRegionMap();
+            else CloseRegionMap();
+            GetViewport().SetInputAsHandled();
+        }
     }
 
     public override void _UnhandledInput(InputEvent input)
@@ -343,6 +362,7 @@ public partial class StreetGame : Node3D
                 else if (settingsPage == SettingsPage.General) ShowPauseMenu();
                 else Resume();
             }
+            else if (stage == Stage.RegionMap) CloseRegionMap();
             else if (stage == Stage.Driving) OpenPause();
             else if (stage is Stage.Loading or Stage.Failed) ReturnToDistricts();
             GetViewport().SetInputAsHandled();

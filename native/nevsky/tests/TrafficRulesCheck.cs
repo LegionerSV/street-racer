@@ -5,7 +5,7 @@ public partial class TrafficRulesCheck : Node
 {
     private int failures;
 
-    public override void _Ready()
+    public override async void _Ready()
     {
         var straight = Vector3.Forward;
         var candidate = new TrafficFootprint(Vector3.Zero, straight, 4.3f, 1.8f);
@@ -63,7 +63,10 @@ public partial class TrafficRulesCheck : Node
         Check(StreetGame.CheckTrafficGraph(),
             "При подгрузке перекрёстка водитель сохраняет выбранный выезд и обновляет число доступных направлений");
         CheckRamp();
+        CheckStreetSigns();
+        CheckPassageWidth();
         CheckReuse();
+        await CheckVisualGrounding();
         GD.Print(failures == 0 ? "PASS: правила спавна, полос и обгона" : $"FAIL: правил трафика {failures}");
         GetTree().Quit(failures == 0 ? 0 : 1);
     }
@@ -73,10 +76,21 @@ public partial class TrafficRulesCheck : Node
         var ramp = new MapWay(10, [1, 2], new() { ["highway"] = "motorway_link", ["lanes"] = "1", ["oneway"] = "yes" });
         var constrained = ramp with { Tags = new(ramp.Tags) { ["maxwidth:physical"] = "4.5" } };
         var tunnel = ramp with { Tags = new(ramp.Tags) { ["tunnel"] = "yes" } };
+        var tunnelMainRoad = tunnel with { Tags = new(tunnel.Tags) { ["highway"] = "primary", ["oneway"] = "-1" } };
+        var tunnelLimited = tunnel with { Tags = new(tunnel.Tags) { ["maxwidth:physical"] = "4.5" } };
+        var tunnelTwoWay = tunnel with { Tags = new(tunnel.Tags) { ["oneway"] = "no" } };
+        var passage = tunnel with { Tags = new(tunnel.Tags) { ["tunnel"] = "building_passage" } };
         var lanes = StreamLanes.Read(ramp);
         Check(lanes.Offsets(false).SequenceEqual(new[] { 0f }) && lanes.PavedWidth / 2 >= 1.2f + 1.88f &&
-            StreamLanes.Read(constrained).PavedWidth == 4.5f && StreamLanes.Read(tunnel).PavedWidth == 3.4f,
+            StreamLanes.Read(constrained).PavedWidth == 4.5f,
             "Съезд оставляет боковой габарит с центральной полосой и учитывает физические ограничения");
+        var tunnelLanes = StreamLanes.Read(tunnel);
+        var reverseLanes = StreamLanes.Read(tunnelMainRoad);
+        Check(tunnelLanes.Offsets(false).SequenceEqual(new[] { 0f }) && tunnelLanes.PavedWidth == 6.8f &&
+            reverseLanes.Offsets(true).SequenceEqual(new[] { 0f }) && reverseLanes.PavedWidth == 6.8f &&
+            StreamLanes.Read(tunnelLimited).PavedWidth == 4.5f && StreamLanes.Read(tunnelTwoWay).PavedWidth == 3.4f &&
+            StreamLanes.Read(passage).PavedWidth == 3.4f,
+            "Однополосный тоннель оставляет боковой габарит, учитывает ограничение и не расширяет проезд под домом");
     }
 
     private void CheckReuse()
@@ -103,6 +117,69 @@ public partial class TrafficRulesCheck : Node
         Check(shown && parked && body.Visible && body.GetInstanceId() == instance && brake?.Visible == false &&
             body.Position.DistanceTo(position + Vector3.Up * appearance.Spec.RideHeight) < .02f &&
             body.Appearance.Color == color, "Кузов восстанавливается из пула с новой позицией, цветом и чистым состоянием");
+    }
+
+    private void CheckStreetSigns()
+    {
+        var plain = new MapPoint(1, Vector3.Zero, null, null);
+        var tagged = plain with { Highway = "crossing" };
+        var separated = tagged with { Crossing = "unmarked" };
+        var pending = tagged with { CrossingMarkings = "no" };
+        Check(StreetMapBuilder.IsMarkedCrossing(tagged, false) && StreetMapBuilder.IsMarkedCrossing(plain, true) &&
+            !StreetMapBuilder.IsMarkedCrossing(plain, false) && !StreetMapBuilder.IsMarkedCrossing(separated, true) &&
+            !StreetMapBuilder.IsMarkedCrossing(pending, true),
+            "Зебра ставится по точке OSM или линии перехода, запрет разметки сохраняется");
+        var way = new MapWay(10, [1, 2], new() { ["highway"] = "primary", ["lanes"] = "2", ["oneway"] = "yes",
+            ["turn:lanes"] = "left|through;right" });
+        var directions = StreetMapBuilder.LaneTurns(way, StreamLanes.Read(way), false);
+        var absent = way with { Tags = new(way.Tags) { ["turn:lanes"] = "" } };
+        var incomplete = way with { Tags = new(way.Tags) { ["turn:lanes"] = "left|none" } };
+        var includesUTurn = way with { Tags = new(way.Tags) { ["turn:lanes"] = "left;reverse|through" } };
+        Check(directions.SequenceEqual(new[] { StreetMapBuilder.LaneTurn.Left, StreetMapBuilder.LaneTurn.Through | StreetMapBuilder.LaneTurn.Right }) &&
+            StreetMapBuilder.LaneTurns(way, StreamLanes.Read(way), true).Length == 0 &&
+            StreetMapBuilder.LaneTurns(absent, StreamLanes.Read(absent), false).Length == 0 &&
+            StreetMapBuilder.LaneTurns(incomplete, StreamLanes.Read(incomplete), false)[1] == StreetMapBuilder.LaneTurn.None &&
+            StreetMapBuilder.LaneTurns(includesUTurn, StreamLanes.Read(includesUTurn), false)[0] == StreetMapBuilder.LaneTurn.None,
+            "Стрелки повторяют разрешённые направления полос OSM, сохраняя неизвестную полосу");
+    }
+
+    private async System.Threading.Tasks.Task CheckVisualGrounding()
+    {
+        var point = new Vector3(900, 0, 0);
+        AddSurface(1.05f);
+        AddSurface(5.5f);
+        var vehicle = NativeFleet.Instance.ForModel("box-truck", new Color("#637c95"));
+        vehicle.DeferVisuals = true;
+        AddChild(vehicle);
+        await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+        var observer = point + Vector3.Back * 90;
+
+        vehicle.Follow(point, Vector3.Forward, 10, true, observer, .02f, collidable: false);
+        vehicle.FlushVisuals();
+
+        Check(vehicle.VisualOnly && Mathf.Abs(vehicle.Position.Y - vehicle.Spec.RideHeight - 1.05f) < .02f,
+            "Виртуальная машина опирается на полотно выше направляющей и остаётся под верхним мостом");
+
+        void AddSurface(float height)
+        {
+            var surface = new StaticBody3D { Position = point + Vector3.Up * (height - .10f) };
+            surface.AddChild(new CollisionShape3D { Shape = new BoxShape3D { Size = new Vector3(18, .2f, 20) } });
+            AddChild(surface);
+        }
+    }
+
+    private void CheckPassageWidth()
+    {
+        var way = new MapWay(628428246, [1, 2], new()
+        {
+            ["highway"] = "service", ["tunnel"] = "building_passage", ["maxheight"] = "below_default"
+        });
+        var known = way with { Tags = new(way.Tags) { ["lanes"] = "2", ["maxheight:physical"] = "4.5" } };
+        var lanes = StreamLanes.Read(way);
+        Check(lanes.Shared && lanes.PavedWidth == 3.4f && StreetMapBuilder.BuildingPassageClearance(way) == 3.15f &&
+            StreamLanes.Read(known).PavedWidth == 6.8f && StreetMapBuilder.BuildingPassageClearance(known) == 4.5f,
+            "Низкий дворовый проезд остаётся узким, а известный габарит берётся из OSM");
     }
 
     private void Check(bool condition, string message)

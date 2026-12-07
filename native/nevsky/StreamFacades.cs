@@ -16,7 +16,11 @@ internal static class StreamFacades
         ["apartments", "commercial", "dormitory", "hotel", "house", "hospital", "office", "residential", "retail", "school"];
     private static readonly string[] WallColourTags =
         ["building:cladding:colour", "building:cladding:color", "facade:colour", "facade:color", "building:colour", "building:color", "colour", "color"];
-    private static readonly Color[] PlasterPalette = [new("#e7debe"), new("#f0e4d0"), new("#c2bfb0"), new("#e6d3c5"), new("#f1dbb6")];
+    private static readonly Color[] PlasterPalette =
+    [
+        new("#e7debe"), new("#f0e4d0"), new("#c2bfb0"), new("#d8b8ac"), new("#e3be83"),
+        new("#adb69e"), new("#b4c0c6"), new("#c3b9c9"), new("#bf9c87"), new("#d9c2a3")
+    ];
     private static readonly Color[] BrickPalette = [new("#a4715e"), new("#b79f85"), new("#cfc7b8"), new("#bab2a7"), new("#ae9e82")];
     private static readonly Color[] StonePalette = [new("#b6b3ab"), new("#b39c8e"), new("#bbb1a8"), new("#b0a594")];
     private static readonly Color[] WoodPalette = [new("#706052"), new("#85552e"), new("#b9b779"), new("#725c58")];
@@ -50,7 +54,7 @@ internal static class StreamFacades
         if (fromMap) return wall;
         return facade switch
         {
-            MapSurface.PlasterFacade or MapSurface.BarePlasterFacade => wall.Lerp(new Color("#e0c397"), .35f),
+            MapSurface.PlasterFacade or MapSurface.BarePlasterFacade => wall.Lerp(new Color("#e0c397"), .12f),
             MapSurface.BrickFacade or MapSurface.BareBrickFacade => wall.Lerp(new Color("#b7a792"), .33f),
             MapSurface.StoneFacade or MapSurface.BareStoneFacade => wall.Lerp(new Color("#aaa397"), .30f),
             MapSurface.MarbleFacade or MapSurface.BareMarbleFacade => wall.Lerp(new Color("#b8b2a7"), .30f),
@@ -62,23 +66,37 @@ internal static class StreamFacades
 
     internal static Color OsmColour(string value, Color fallback) => ParseColour(value) ?? fallback;
 
-    private static Color? ParseColour(string value)
+    private static Color? ParseColour(string value, bool facade = false)
     {
         if (string.IsNullOrWhiteSpace(value)) return null;
         var invalid = new Color(0, 0, 0, 0);
         foreach (var paint in value.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
         {
             var name = paint.ToLowerInvariant().Replace("grey", "gray", StringComparison.Ordinal);
+            if (facade && NamedPaint(name) is { } wall) return wall;
             var parsed = Color.FromString(name, invalid);
             if (parsed.A == 1) return parsed;
         }
         return null;
     }
 
+    private static Color? NamedPaint(string name) => name switch
+    {
+        "red" or "#ff0000" or "#f00" => new Color("#a56d5c"),
+        "firebrick" => new Color("#9a6253"),
+        "green" or "lime" or "limegreen" or "springgreen" or "#00ff00" or "#0f0" or "#008000" => new Color("#9ca685"),
+        "blue" or "deepskyblue" or "#0000ff" or "#00f" => new Color("#829eb2"),
+        "yellow" or "#ffff00" or "#ff0" => new Color("#d9c17b"),
+        "orange" or "orangered" => new Color("#c38d66"),
+        "aqua" or "cyan" => new Color("#91b0ad"),
+        "fuchsia" or "magenta" => new Color("#af879e"),
+        _ => null
+    };
+
     internal static Color? TaggedWallColour(MapArea area)
     {
         foreach (var tag in WallColourTags)
-            if (ParseColour(area.Tag(tag)) is { } colour) return colour;
+            if (ParseColour(area.Tag(tag), facade: true) is { } colour) return colour;
         return null;
     }
 

@@ -32,6 +32,7 @@ public partial class CityFeedbackCheck : Node3D
         CheckTunnel();
         CheckNevskyApproach();
         CheckTramways();
+        CheckTunnelRims();
         CheckQuay();
         CheckLamps();
         AddChild(stream = new CityStream(city) { Radius = 2 });
@@ -114,14 +115,50 @@ public partial class CityFeedbackCheck : Node3D
 
     private void CheckTramways()
     {
-        var center = city.ToLocal(59.915265, 30.350627);
-        var rail = GeometryAt(center).Surfaces.GetValueOrDefault(MapSurface.Rail);
-        var nearby = rail?.Vertices.Where(point => Horizontal(point - center).LengthSquared() < 12 * 12).ToArray() ?? [];
-        Check(nearby.Length >= 36, $"Ново-Каменный мост: {nearby.Length} вершин рельсов у середины моста");
-        var supported = nearby.Count(point => Math.Abs(point.Y - RoadHeight(point) - .028f) < .24f);
-        Check(supported == nearby.Length && supported > 0, $"Ново-Каменный мост: {supported}/{nearby.Length} точек рельсов на общем настиле");
-        var guards = GeometryAt(center).Props.Count(prop => prop.Id.StartsWith("ligovsky-cut/", StringComparison.Ordinal));
+        CheckRails("Ново-Каменный мост", city.ToLocal(59.915265, 30.350627));
+        CheckRails("Троицкий мост", city.ToLocal(59.948756, 30.327474));
+        var entrance = city.ToLocal(59.94646, 30.32941);
+        var blocks = new[] { entrance, entrance + Vector3.Back * 14, entrance + Vector3.Forward * 14 }
+            .Select(GeometryAt).Distinct().ToArray();
+        var heads = blocks.SelectMany(block => block.Surfaces.GetValueOrDefault(MapSurface.Rail)?.Vertices ?? [])
+            .Where(p => Horizontal(p - entrance).LengthSquared() < 18 * 18).ToArray();
+        var walls = blocks.SelectMany(block => block.Props).Where(prop => prop.Fence == "embankment" &&
+            Horizontal(CityData.Point(prop.Point) - entrance).LengthSquared() < 24 * 24);
+        var intersections = walls.Count(wall => heads.Any(p => WallCoversRail(wall, p)));
+        Check(heads.Length > 0 && intersections == 0,
+            $"Южный въезд на Троицкий мост: {heads.Length} вершин рельсов, парапетов поперёк пути {intersections}");
+
+        void CheckRails(string label, Vector3 center)
+        {
+            var rail = GeometryAt(center).Surfaces.GetValueOrDefault(MapSurface.Rail);
+            var nearby = rail?.Vertices.Where(point => Horizontal(point - center).LengthSquared() < 12 * 12).ToArray() ?? [];
+            var supported = nearby.Count(point => Math.Abs(point.Y - RoadHeight(point) - .028f) < .24f);
+            Check(nearby.Length >= 36 && supported == nearby.Length,
+                $"{label}: {supported}/{nearby.Length} точек трамвайных рельсов на общем настиле");
+        }
+
+        static bool WallCoversRail(StreetProp wall, Vector3 point)
+        {
+            var delta = point - CityData.Point(wall.Point);
+            var axis = new Vector3(Mathf.Sin(wall.Heading), 0, Mathf.Cos(wall.Heading));
+            return Math.Abs(delta.Y) < .75f && Math.Abs(delta.Dot(axis)) < wall.Length / 2 &&
+                Math.Abs(delta.Dot(axis.Cross(Vector3.Up))) < (wall.Width > 0 ? wall.Width : .60f) / 2 + .12f;
+        }
+    }
+
+    private void CheckTunnelRims()
+    {
+        var ligovsky = city.ToLocal(59.915265, 30.350627);
+        var guards = GeometryAt(ligovsky).Props.Count(prop => prop.Id.StartsWith("tunnel-cut/", StringComparison.Ordinal));
         Check(guards > 0, $"Лиговский у Обводного: {guards} секций ограждения по краям спусков");
+        var liteyny = city.ToLocal(59.95017, 30.34940);
+        var nearby = new[] { liteyny, liteyny + Vector3.Left * 140, liteyny + Vector3.Right * 140 }.Select(GeometryAt)
+            .Distinct().SelectMany(block => block.Props)
+            .Where(prop => prop.Id.StartsWith("tunnel-cut/", StringComparison.Ordinal) &&
+                Horizontal(CityData.Point(prop.Point) - liteyny).LengthSquared() < 220 * 220).ToArray();
+        Check(nearby.Length > 0 && nearby.All(prop => prop.Fence == "bridge" && prop.GraniteParapet &&
+            prop.Height >= 1 && prop.Width >= .5f),
+            $"Воскресенская набережная у Литейного моста: {nearby.Length} секций гранитного парапета у открытой выемки");
     }
 
     private void CheckQuay()
@@ -223,7 +260,19 @@ public partial class CityFeedbackCheck : Node3D
         stream.UpdateAround(car?.Position ?? point, ahead);
         if (stream.ErrorMessage != null || Time.GetTicksMsec() > deadline)
         {
-            Finish(false, stream.ErrorMessage ?? $"Петропавловская крепость: проезд прерван на отметке {gateDriver.Distance:F1} м");
+            var detail = "";
+            if (car != null)
+            {
+                var axis = gateDriver.Sample(gateDriver.Distance).Forward;
+                var space = GetWorld3D().DirectSpaceState;
+                var origin = car.Position + Vector3.Up * .18f;
+                using var ray = PhysicsRayQueryParameters3D.Create(origin, origin + axis * 10, 1);
+                var hit = space.IntersectRay(ray);
+                var surface = hit.Count == 0 ? "нет препятствия по оси" :
+                    $"{((Node)hit["collider"]).GetParent().Name} в {hit["position"]}";
+                detail = $", машина {car.Position}, скорость {car.LinearVelocity.Length():F2} м/с, {surface}";
+            }
+            Finish(false, stream.ErrorMessage ?? $"Петропавловская крепость: проезд прерван на отметке {gateDriver.Distance:F1} м{detail}");
             return;
         }
         if (stage == MovementStage.LoadGates)
@@ -254,6 +303,7 @@ public partial class CityFeedbackCheck : Node3D
         previous = car.Position;
         gateDriver.Step(car, 0, stream.IsReady(ahead) ? 13 : 4, delta);
     }
+
 
     private void SpawnGateCar()
     {

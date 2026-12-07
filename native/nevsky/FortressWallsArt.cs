@@ -32,10 +32,10 @@ internal static class FortressWallsArt
     {
         var first = city.ToLocal(Access[0].Lat, Access[0].Lon);
         var last = city.ToLocal(Access[^1].Lat, Access[^1].Lon);
-        if (!block.Grow(22).Intersects(Section(first, last))) return;
         var path = AccessPoints(city, roadHeight);
-        AddArch(1, 2, 4.25f, 4.05f);
-        AddArch(9, 10, 4.10f, 3.95f);
+        AddArch(0, 3, 4.25f, 4.05f);
+        AddArch(8, 11, 4.10f, 3.95f);
+        if (!block.Grow(22).Intersects(Section(first, last))) return;
         for (var i = 2; i < path.Length; i++)
         {
             var a = path[i - 1];
@@ -68,14 +68,18 @@ internal static class FortressWallsArt
 
         void AddArch(int from, int to, float width, float clearance)
         {
-            var a = path[from];
-            var b = path[to];
-            var along = ((b - a) with { Y = 0 }).Normalized();
-            passages.Add(new StreamBuildingCuts.Passage(a - along * 3, b + along * 3, width, clearance, Vaulted: true));
+            for (var i = from + 1; i <= to; i++)
+            {
+                var a = path[i - 1];
+                var b = path[i];
+                var along = ((b - a) with { Y = 0 }).Normalized();
+                passages.Add(new StreamBuildingCuts.Passage(a - along * 2, b + along * 2, width, clearance, Vaulted: true));
+            }
         }
     }
 
     internal static void Add(MapArea area, Rect2 block, float ground, StreamBuildingCuts cuts,
+        IReadOnlyList<StreamBuildingCuts.Passage> passages,
         IReadOnlyDictionary<MapSurface, MeshTriangles> surfaces)
     {
         var stone = surfaces[MapSurface.MonumentStone];
@@ -92,9 +96,12 @@ internal static class FortressWallsArt
         Outline(area.Outer, true);
         foreach (var hole in area.Holes) Outline(hole, false);
 
+        var capCuts = new StreamBuildingCuts();
+        foreach (var passage in passages)
+            capCuts.AddPassage(passage, passage.Vaulted ? crest + 12 : passage.Clearance, approach: .28f);
         rampart.Paint(new Color("#7d7960"));
         foreach (var (a, b, c, d) in MapAreas.GroundSlices(area, block))
-            cuts.Draw(rampart, [Ramp(a), Ramp(b), Ramp(c), Ramp(d)], top: true);
+            capCuts.Draw(rampart, [Ramp(a), Ramp(b), Ramp(c), Ramp(d)], top: true);
 
         void Outline(Vector3[] contour, bool exterior)
         {

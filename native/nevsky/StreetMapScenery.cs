@@ -62,10 +62,11 @@ internal sealed partial class StreetMapBuilder
         Func<Vector3, float> height, List<StreetProp> props, StreamJunctions.Crossing[] crossings,
         List<(Vector2 A, Vector2 B)> palaceBankEdges, Func<Vector2, bool> onPalaceBank,
         List<(Vector2 A, Vector2 B)> sinopBankEdges, Rect2 sinopBank,
-        MeshTriangles bridgeRailings, CancellationToken token)
+        MeshTriangles bridgeRailings, CancellationToken token, StreamJunctions.Crossing[]? tramClearance = null)
     {
         var explicitFences = new List<(Vector3 A, Vector3 B)>();
         var establishedFences = new StreamRoadside();
+        var embankmentCrossings = tramClearance is { Length: > 0 } ? crossings.Concat(tramClearance).ToArray() : crossings;
         foreach (var (a, b) in palaceBankEdges.Concat(sinopBankEdges).Distinct())
         {
             var start = new Vector3(a.X, 0, a.Y);
@@ -95,7 +96,11 @@ internal sealed partial class StreetMapBuilder
                     "park", 0, 0, snap: true);
         }
         foreach (var (id, way, a, b) in bridges.OrderBy(edge => edge.Way).ThenBy(edge => edge.Id, StringComparer.Ordinal))
-            AddSection(id, a, b, "bridge", 1.04f, .12f, way, trimToFences: true);
+        {
+            var granite = !NevaBridgeArt.UsesCustomRailing(way);
+            AddSection(id, a, b, "bridge", 1.04f, granite ? .60f : .12f, way,
+                trimToFences: true, granite: granite);
+        }
 
         const float reach = 60;
         var banks = water.Where(StreamWaterfront.IsRiver).ToArray();
@@ -173,12 +178,13 @@ internal sealed partial class StreetMapBuilder
         }
 
         void AddSection(string id, Vector3 a, Vector3 b, string fence, float tall, float wide, long skip,
-            bool fallback = false, bool explicitSource = false, bool trimToFences = false)
+            bool fallback = false, bool explicitSource = false, bool trimToFences = false, bool granite = false)
         {
             if (!new Rect2(Flat(a), Vector2.Zero).Expand(Flat(b)).Grow(3).Intersects(block)) return;
             var part = 0;
             var width = wide > 0 ? wide : .60f;
-            foreach (var (p, q) in roadside.FreeSpans(a, b, skip, bridge: fence == "bridge", crossings: crossings,
+            foreach (var (p, q) in roadside.FreeSpans(a, b, skip, bridge: fence == "bridge",
+                crossings: fence == "embankment" ? embankmentCrossings : crossings,
                 margin: fence == "embankment" ? .62f : Math.Max(.22f, wide / 2 + .12f), embankment: fence == "embankment",
                 wallTop: fence == "wall" ? (a.Y + tall, b.Y + tall) : null, keepShoulderFence: explicitSource))
             foreach (var (start, end) in trimToFences ? establishedFences.FreeSpans(p, q, explicitSource ? -1 : skip, margin: width / 2) : [(p, q)])
@@ -196,10 +202,10 @@ internal sealed partial class StreetMapBuilder
                 if (!Own(block, center)) continue;
                 if (explicitSource) explicitFences.Add((start, end));
                 var heading = Mathf.Atan2(start.X - end.X, start.Z - end.Z);
-                var artisticRailing = fence == "bridge" && NevaBridgeArt.AddRailing(skip, start, end, tall, bridgeRailings);
+                var artisticRailing = fence == "bridge" && !granite && NevaBridgeArt.AddRailing(skip, start, end, tall, bridgeRailings);
                 if (!artisticRailing && crossings.Any(crossing => crossing.Covers(center, 1.5f))) continue;
                 props.Add(new StreetProp($"{id}/{piece}", fence == "wall" ? "wall" : "fence", fence,
-                    ArrayPoint(center), heading, length, end.Y - start.Y, tall, wide, artisticRailing));
+                    ArrayPoint(center), heading, length, end.Y - start.Y, tall, wide, artisticRailing, GraniteParapet: granite));
             }
         }
     }

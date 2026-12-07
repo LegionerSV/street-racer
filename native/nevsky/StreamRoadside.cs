@@ -15,7 +15,7 @@ internal sealed class StreamRoadside
 
     internal readonly record struct Road(Vector3 A, Vector3 B, float HalfWidth, long Way, bool Bridge, bool Tunnel,
         bool WalkLeft, bool WalkRight, bool OpenCut = false, Vector3 LeftA = default, Vector3 LeftB = default,
-        float Station = 0, float LaneHalfWidth = -1)
+        float Station = 0, float LaneHalfWidth = -1, bool Covered = false)
     {
         internal Vector2 Line => Flat(B - A);
         internal Road Slice(float start, float end) => this with
@@ -216,6 +216,34 @@ internal sealed class StreamRoadside
     }
 
     internal IReadOnlyList<Road> At(Vector3 point) => cells.TryGetValue(Key(Flat(point)), out var roads) ? roads : [];
+
+    internal float ClearGroundUnderBridge(Vector3 point, float ground)
+    {
+        var roads = At(point);
+        var overhead = float.PositiveInfinity;
+        foreach (var road in roads)
+        {
+            if (!road.Bridge) continue;
+            var nearest = road.Nearest(point);
+            var reach = road.HalfWidth + 6;
+            if (Flat(point - nearest).LengthSquared() > reach * reach) continue;
+            overhead = Math.Min(overhead, nearest.Y);
+        }
+        var result = ground;
+        foreach (var road in roads)
+        {
+            if (road.Bridge || road.Tunnel && !road.OpenCut) continue;
+            if (!road.Covered && !float.IsFinite(overhead)) continue;
+            var nearest = road.Nearest(point);
+            if (overhead - nearest.Y < 3.4f || nearest.Y >= ground) continue;
+            var distance = Flat(point - nearest).Length();
+            var edge = road.HalfWidth + (road.Covered ? 9f : road.WalkLeft || road.WalkRight ? 3.8f : 1.6f);
+            var slope = road.Covered ? 7f : 3f;
+            if (distance > edge + slope) continue;
+            result = Math.Min(result, Mathf.Lerp(nearest.Y + .08f, ground, Mathf.SmoothStep(edge, edge + slope, distance)));
+        }
+        return result;
+    }
 
     internal void AddTerrain(MeshTriangles mesh, Vector3 a, Vector3 b, Vector3 c)
     {

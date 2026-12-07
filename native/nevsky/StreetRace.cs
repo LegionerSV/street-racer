@@ -26,15 +26,22 @@ public partial class StreetGame
     public string VerificationRaceState() => TestRun ? $"{stage}, отсчёт {race?.Countdown:F2}, ожидание дороги {streamHolding}" : "";
     private RaceInfo? nearby;
     private TravelPath? racePath;
+    private RaceTurn[] raceTurns = [];
     private Node3D? raceMarkers;
     private Node3D? raceGate;
+    private MeshInstance3D gateBar = null!, gateLeft = null!, gateRight = null!;
+    private RaceCheckpoint? checkpoint;
+    private int checkpointIndex, checkpointVersion;
     private readonly List<Racer> racers = [];
     private Vector3 racePrevious;
     private int racePosition;
+    private float raceTravel;
+    private double checkpointAt = double.NegativeInfinity;
+    private int passedCheckpoint;
     private float rosterAt;
     private bool RaceHoldsCar => race is { Countdown: > 0 } || stage == Stage.Result;
 
-    private static Node3D Marker(Color color, bool gate = false)
+    private static Node3D Marker(Color color)
     {
         var mat = new StandardMaterial3D
         {
@@ -42,15 +49,7 @@ public partial class StreetGame
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded
         };
         var marker = new Node3D();
-        if (gate)
-        {
-            foreach (var x in new[] { -3.5f, 3.5f })
-                marker.AddChild(new MeshInstance3D { Mesh = new BoxMesh { Size = new Vector3(.26f, 3.7f, .26f) },
-                    Position = new Vector3(x, 1.85f, 0), MaterialOverride = mat });
-            marker.AddChild(new MeshInstance3D { Mesh = new BoxMesh { Size = new Vector3(7.25f, .26f, .28f) },
-                Position = new Vector3(0, 3.7f, 0), MaterialOverride = mat });
-        }
-        else marker.AddChild(new MeshInstance3D
+        marker.AddChild(new MeshInstance3D
         {
             Mesh = new TorusMesh { InnerRadius = .86f, OuterRadius = 1.32f },
             Position = new Vector3(0, 1.8f, 0), RotationDegrees = new Vector3(90, 0, 0), MaterialOverride = mat
@@ -68,9 +67,48 @@ public partial class StreetGame
             raceMarkers.AddChild(n);
             n.Position = city.RaceMarker(route);
         }
-        raceGate = Marker(new Color(1, .77f, .28f), true);
+        raceGate = new Node3D { Name = "RaceCheckpoint" };
+        var material = new StandardMaterial3D
+        {
+            AlbedoColor = new Color("#cbffe6"),
+            EmissionEnabled = true, Emission = new Color("#8afdc5"),
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded
+        };
+        gateBar = Part(new Vector3(1, .05f, .36f));
+        gateLeft = Part(new Vector3(.19f, .74f, .23f));
+        gateRight = Part(new Vector3(.19f, .74f, .23f));
         raceMarkers.AddChild(raceGate);
         raceGate.Hide();
+
+        MeshInstance3D Part(Vector3 size)
+        {
+            var part = new MeshInstance3D { Mesh = new BoxMesh { Size = size }, MaterialOverride = material,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off };
+            raceGate.AddChild(part);
+            return part;
+        }
+    }
+
+    private void RefreshCheckpoint()
+    {
+        if (race == null || race.Finished || city == null) return;
+        if (checkpointIndex != race.Next || checkpointVersion != city.NetworkVersion)
+        {
+            checkpointIndex = race.Next;
+            checkpointVersion = city.NetworkVersion;
+            var previous = CityData.Point(race.Route.Points[race.Next - 1]);
+            var point = RaceCheckpoint.ApproachPoint(race.Route, race.Next);
+            checkpoint = RaceCheckpoint.At(previous, point, city.Near(point, 1)) ?? RaceCheckpoint.Unmapped(previous, point);
+            if (checkpoint is { } span)
+            {
+                raceGate!.Position = span.Center + Vector3.Up * .065f;
+                raceGate.Rotation = new Vector3(0, Mathf.Atan2(-span.Forward.X, -span.Forward.Z), 0);
+                gateBar.Scale = new Vector3(span.Width, 1, 1);
+                gateLeft.Position = new Vector3(-span.Width / 2, .37f, 0);
+                gateRight.Position = new Vector3(span.Width / 2, .37f, 0);
+            }
+        }
+        raceGate!.Visible = checkpoint.HasValue && race.Countdown <= 0;
     }
 
     private void BeginNearbyRace()
@@ -86,6 +124,9 @@ public partial class StreetGame
         ReleaseDrivingInput();
         race = new RaceRun(route);
         racePath = new TravelPath(route.Points);
+        raceTurns = RaceTurn.Along(racePath, route);
+        raceTravel = 0;
+        checkpointAt = double.NegativeInfinity;
         var line = new StationPath(route.Points.Select(CityData.Point), 7f);
         racePrevious = pose;
         racePosition = 4;
@@ -108,7 +149,11 @@ public partial class StreetGame
             vehicle.CollisionLayer = vehicle.Visible ? 4u : 0u;
         }
         mini.Route = route;
-        raceGate!.Show();
+        if (raceMarkers != null)
+            foreach (var marker in raceMarkers.GetChildren().OfType<Node3D>())
+                if (marker != raceGate) marker.Hide();
+        checkpointIndex = 0;
+        RefreshCheckpoint();
     }
 
     private void DiscontinueRacePosition()
@@ -126,8 +171,15 @@ public partial class StreetGame
             return;
         }
         var waiting = race.Countdown > 0;
-        race.Step(racePrevious, car!.Position, dt);
+        var oldCheckpoint = race.Next;
+        RefreshCheckpoint();
+        race.Step(racePrevious, car!.Position, dt, checkpoint);
         racePrevious = car.Position;
+        if (race.Next != oldCheckpoint)
+        {
+            passedCheckpoint = oldCheckpoint;
+            checkpointAt = race.Seconds;
+        }
         if (waiting)
         {
             if (race.Countdown <= 0) { ReleaseDrivingInput(); car.Freeze = false; }
@@ -162,15 +214,16 @@ public partial class StreetGame
                 .Select(rel => rel.Dot(current.Forward)).DefaultIfEmpty(100).Min();
             DriveRival(racer, lead, dt);
         }
-        var from = CityData.Point(race.Route.Points[Mathf.Max(0, race.Next - 1)]);
-        var gate = CityData.Point(race.Route.Points[Mathf.Min(race.Next, race.Route.Points.Length - 1)]);
-        var course = gate - from;
-        var progress = (race.Lap - 1) * path.Length + path.DistanceAt(race.Next - 1) +
-            Mathf.Clamp((car.Position - from).Dot(course) / Mathf.Max(.001f, course.LengthSquared()), 0, 1) * course.Length();
-        racePosition = 1 + racers.Count(r => r.Distance > progress || race.Finished && r.Driver.Finished);
-        raceGate!.Position = gate;
-        raceGate.Rotation = new Vector3(0, Mathf.Atan2(-course.X, -course.Z), 0);
-        if (race.Finished) ShowResult();
+        raceTravel = race.Finished ? RaceCheckpoint.FinishStation(race.Route, path.Length) :
+            path.ProgressNear(car.Position, race.Next, race.Lap > 1 && race.Next == 1);
+        var progress = (race.Lap - 1) * path.Length + raceTravel;
+        racePosition = 1 + racers.Count(r => race.Finished ? r.Distance >= progress : r.Distance > progress);
+        if (race.Finished)
+        {
+            raceGate!.Hide();
+            ShowResult();
+        }
+        else RefreshCheckpoint();
     }
 
     private static void HoldRival(Racer racer)
@@ -226,6 +279,10 @@ public partial class StreetGame
 
     private void UpdateRaceHud()
     {
+        raceCountdown.Hide();
+        maneuver.Hide();
+        checkpointNotice.Hide();
+        if (stage != Stage.Driving) return;
         if (race == null)
         {
             roster.Hide();
@@ -241,28 +298,37 @@ public partial class StreetGame
             return;
         }
         invitation.Hide();
-        timing.Show();
+        var starting = race.Countdown > 0 || race.Seconds < .80;
+        timing.Visible = !starting;
+        if (starting)
+        {
+            raceCountdown.Text = race.Countdown > 0 ? Mathf.CeilToInt(race.Countdown).ToString() : "Гони!";
+            raceCountdown.Show();
+        }
         var rosterHeading = race.Countdown > 0 ? "Соперники" : "Позиции";
         if (!roster.Visible || seconds >= rosterAt || rosterTitle.Text != rosterHeading)
         {
             ShowRaceRoster(rosterHeading);
             rosterAt = seconds + .15f;
         }
-        var remaining = CityData.Point(race.Route.Points[Mathf.Min(race.Next, race.Route.Points.Length - 1)]).DistanceTo(car!.Position);
-        timing.Text = race.Countdown > 0 ? $"Приготовься · {Mathf.CeilToInt(race.Countdown)}\n3 соперника" :
-            $"{racePosition} / 4    {FormatTime(race.Seconds)}\n" +
+        timing.Text = $"{racePosition} / 4 · {FormatTime(race.Seconds)}\n" +
             (race.Route.Laps > 1 ? $"Круг {race.Lap} / {race.Route.Laps} · " : "") +
-            $"Точка {race.Next} / {race.Route.Points.Length - 1}" + (navigator ? $" · {remaining:0} м" : "");
+            $"Точка {race.Next} / {race.Route.Points.Length - 1}";
         mini.NextGate = race.Next;
         mini.Opponents = racers.Where(r => r.Vehicle.Visible).Select(r => (r.Vehicle.Position, r.Color)).ToArray();
-        if (navigator && race.Countdown <= 0 && race.Next > 0 && race.Next < race.Route.Points.Length - 1)
+        if (navigator && !starting && !race.Finished)
         {
-            var a = CityData.Point(race.Route.Points[race.Next - 1]);
-            var b = CityData.Point(race.Route.Points[race.Next]);
-            var c = CityData.Point(race.Route.Points[race.Next + 1]);
-            var angle = new Vector2(b.X - a.X, b.Z - a.Z).AngleTo(new Vector2(c.X - b.X, c.Z - b.Z));
-            if (Mathf.Abs(angle) > .48f && remaining < 120)
-                timing.Text += angle > 0 ? " · Направо" : " · Налево";
+            var (arrow, meters) = RaceTurn.Ahead(raceTurns, raceTravel, racePath!.Length, race.Lap < race.Route.Laps);
+            if (race.Seconds - checkpointAt < .95 && (arrow == "↑" || meters > 60))
+            {
+                checkpointNotice.Text = $"Точка {passedCheckpoint} из {race.Route.Points.Length - 1} пройдена";
+                checkpointNotice.Show();
+            }
+            else if (meters >= 1)
+            {
+                maneuver.Text = $"{arrow}  {meters:0} м";
+                maneuver.Show();
+            }
         }
     }
 
@@ -298,8 +364,15 @@ public partial class StreetGame
         racers.Clear();
         roster.Hide();
         raceGate?.Hide();
+        if (raceMarkers != null)
+            foreach (var marker in raceMarkers.GetChildren().OfType<Node3D>())
+                if (marker != raceGate) marker.Show();
         mini.Route = null;
         mini.Opponents = [];
+        raceCountdown.Hide();
+        maneuver.Hide();
+        checkpointNotice.Hide();
+        raceTurns = [];
         race = null;
         nearby = null;
         racePath = null;

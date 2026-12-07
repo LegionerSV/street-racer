@@ -55,6 +55,7 @@ public partial class StreamCityDetailsCheck : Node3D
 
         CheckFacadePolicy();
         CheckFacadeProfiles();
+        CheckFacadePaint();
         CheckWindowLayouts();
         CheckLandmarkColour();
         CheckJunctionRules();
@@ -877,6 +878,38 @@ public partial class StreamCityDetailsCheck : Node3D
             new MeshTriangles(), new MeshTriangles(), remaining, new MeshTriangles(), partial);
         Check(painted && remaining.Count == 24 && remaining.Finish().Vertices.Where(p => p.Y < 4.5f).All(p => p.X > 3.6f),
             "У проезда остаются свободные окна сбоку и над ним");
+    }
+
+    private void CheckFacadePaint()
+    {
+        Vector3[] outline = [new(0, 0, 0), new(8, 0, 0), new(8, 0, 5), new(0, 0, 5)];
+        var house = new MapArea("way/17", 17, new() { ["building"] = "apartments" }, outline, []);
+        var green = house with { Tags = new(house.Tags) { ["building:colour"] = "green" } };
+        var red = house with { Tags = new(house.Tags) { ["building:material"] = "brick", ["building:colour"] = "red" } };
+        var firebrick = red with { Tags = new(red.Tags) { ["building:colour"] = "firebrick" } };
+        var precise = green with { Tags = new(green.Tags) { ["building:colour"] = "#9ca4a7" } };
+        var unknown = green with { Tags = new(green.Tags) { ["building:colour"] = "mixed" } };
+        var part = house with { Tags = new() { ["building:part"] = "yes" } };
+
+        var mutedGreen = StreamFacades.WallFinish(green, null, .3f).Colour;
+        var mutedRed = StreamFacades.WallFinish(red, null, .3f).Colour;
+        var mutedFirebrick = StreamFacades.WallFinish(firebrick, null, .3f).Colour;
+        var inherited = StreamFacades.WallFinish(part, green, .3f).Colour;
+        var palette = Enumerable.Range(0, 24).Select(index =>
+        {
+            var (_, colour) = StreamFacades.WallFinish(house, null, (index + .5f) / 24, out var fromMap);
+            return StreamFacades.RefinedColour(MapSurface.PlasterFacade, colour, fromMap);
+        }).Distinct().ToArray();
+
+        Check(mutedGreen == new Color("#9ca685") && inherited == mutedGreen,
+            "Названный зелёный оттенок читается как краска фасада и наследуется частями здания");
+        Check(mutedRed == new Color("#a56d5c") && mutedFirebrick == new Color("#9a6253"),
+            "Красные оттенки кирпича сохраняют разницу без цифровой насыщенности");
+        Check(StreamFacades.WallFinish(precise, null, .3f).Colour == new Color("#9ca4a7") &&
+            StreamFacades.WallFinish(unknown, null, .3f) == StreamFacades.WallFinish(house, null, .3f),
+            "Точный цвет стены имеет приоритет, а неизвестная краска использует палитру материала");
+        Check(palette.Length >= 8 && palette.Any(c => c.B > c.R) && palette.Any(c => c.R - c.B > .17f),
+            "В нетегированной штукатурке есть различимые холодные и тёплые фасады");
     }
 
     private void CheckFacadeProfiles()

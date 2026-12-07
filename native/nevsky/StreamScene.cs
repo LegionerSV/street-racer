@@ -128,6 +128,7 @@ internal sealed class StreamScene
             MapSurface.BridgeSidewalkSett => ("bridge-sidewalk-sett", new Color("#918478"), true),
             MapSurface.BridgeSidewalkSlab => ("bridge-sidewalk-slab", new Color("#a7a29a"), true),
             MapSurface.Markings => ("markings", new Color("#dbdbcc"), false),
+            MapSurface.RoadSigns => ("road-signs", Colors.White, false),
             MapSurface.Buildings => ("buildings", new Color("#ada99b"), true),
             MapSurface.Water => ("water", new Color("#36697a"), false),
             MapSurface.Quay => ("quay", new Color("#757069"), true),
