@@ -84,6 +84,7 @@ it('держит osmium-фильтры эквивалентными катего
   expect(filters).toContain('motorway_link');
   expect(filters).toContain('living_street');
   expect(filters).toContain('n/highway=traffic_signals');
+  expect(filters).toContain('nwr/amenity=fuel');
   expect(filters).toContain('r/type=restriction');
   for (const [filter, overpass] of [
     ['building', '["building"]'],

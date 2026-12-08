@@ -40,10 +40,11 @@ internal sealed partial class StreetMapBuilder
         }
     }
 
-    private static void AddStreetSigns(List<RoadSegment> roads, IEnumerable<MapWay> ways,
+    private static Dictionary<(long Way, bool Reverse), Vector3?> AddStreetSigns(List<RoadSegment> roads, IEnumerable<MapWay> ways,
         IReadOnlyDictionary<long, MapPoint> points, Rect2 block, StreamRoadside roadside, RoadTapers tapers, Func<Vector3, float> ground,
-        MeshTriangles markings, MeshTriangles signs)
+        IReadOnlyList<StreamJunctions.Crossing> crossings, MeshTriangles markings, MeshTriangles signs)
     {
+        var gantryLights = new Dictionary<(long Way, bool Reverse), Vector3?>();
         var paths = ways.Where(way => way.Tag("footway") == "crossing" && way.Tag("crossing") is not ("no" or "unmarked") &&
             way.Tag("crossing:markings") is not ("no" or "unmarked")).SelectMany(way => way.Nodes).ToHashSet();
         var visited = new HashSet<(long Way, long Node)>();
@@ -78,24 +79,10 @@ internal sealed partial class StreetMapBuilder
                 foreach (var direction in new[] { along, -along })
                 {
                     var signWidth = tapers.PavementWidth(plan, station - direction.Dot(along) * 2.45f);
-                    var roadsidePoint = center + direction.Cross(Vector3.Up) * (signWidth / 2 + .69f) - direction * 2.45f;
-                    if (!Own(block, roadsidePoint) || roadside.Occupied(roadsidePoint, .27f)) continue;
-                    var face = Signpost(roadsidePoint, direction, .66f, .66f, bridge: plan.Bridge);
-                    var forward = -direction;
-                    var right = direction.Cross(Vector3.Up);
-                    Vector3 OnSign(float x, float y, float front = .006f) =>
-                        face + right * x + Vector3.Up * y + forward * front;
-                    signs.Paint(new Color("#e1e4dd"));
-                    LandmarkMesh.Face(signs, OnSign(0, .24f), OnSign(-.255f, -.205f), OnSign(.255f, -.205f), forward);
-                    signs.Paint(new Color("#222727"));
-                    Stroke(signs, OnSign(-.13f, -.153f, .011f), OnSign(.13f, -.153f, .011f), Vector3.Up, .021f, forward);
-                    Stroke(signs, OnSign(-.04f, .045f, .012f), OnSign(.025f, -.066f, .012f),
-                        right * .87f - Vector3.Up * .5f, .031f, forward);
-                    Stroke(signs, OnSign(.025f, -.065f, .012f), OnSign(-.07f, -.142f, .012f),
-                        right * .63f - Vector3.Up * .77f, .024f, forward);
-                    Stroke(signs, OnSign(.025f, -.065f, .012f), OnSign(.10f, -.142f, .012f),
-                        right * .72f + Vector3.Up * .70f, .024f, forward);
-                    LandmarkMesh.Tube(signs, [(OnSign(-.041f, .101f, .012f), .027f), (OnSign(-.041f, .101f, .024f), .027f)]);
+                    if (roadside.SignSite(center - direction * 2.45f, direction.Cross(Vector3.Up), signWidth / 2,
+                            crossings, ground, plan.Bridge) is not { } roadsidePoint || !Own(block, roadsidePoint)) continue;
+                    var face = Signpost(roadsidePoint, direction, .78f, .78f, crossing: true);
+                    PedestrianSymbol(signs, face, direction);
                 }
 
                 Vector3 OnRoad(Vector3 p) => p with
@@ -130,18 +117,26 @@ internal sealed partial class StreetMapBuilder
                     var index = (station - from) / (to - from) * (segment.Profile.Length - 1);
                     var sample = Math.Min((int)index, segment.Profile.Length - 2);
                     var center = segment.Profile[sample].Lerp(segment.Profile[sample + 1], index - sample);
-                    if (!Own(block, center)) return;
                     var offsets = plan.Lanes.Offsets(reverse);
+                    var width = tapers.PavementWidth(plan, station);
+                    var own = Own(block, center);
+                    if (turns.Length >= 3 && turns.All(turn => turn != LaneTurn.None) &&
+                        (plan.Way.Id == 552641799 || plan.Way.Tag("traffic_sign:support") == "gantry") &&
+                        FindGantry(center, along, across, width, offsets, turns, plan.Bridge) is { } light)
+                        gantryLights[(plan.Way.Id, reverse)] = light;
+                    if (!own) return;
                     var slope = (segment.Profile[sample + 1] - segment.Profile[sample]).Normalized() * (reverse ? -1 : 1);
                     for (int i = 0; i < turns.Length; i++)
                     {
                         var lane = center + across * offsets[i];
                         Arrow(markings, turns[i], lane + Vector3.Up * .045f, across, slope, Vector3.Up, .68f);
                     }
-                    var signPoint = center + across * (tapers.PavementWidth(plan, station) / 2 + .75f);
-                    if (turns.Length >= 2 && turns.All(turn => turn != LaneTurn.None) && !roadside.Occupied(signPoint, .3f))
+                    if (!gantryLights.ContainsKey((plan.Way.Id, reverse)) && turns.Length >= 2 &&
+                        turns.All(turn => turn != LaneTurn.None) &&
+                        roadside.SignSite(center, across, width / 2, crossings, ground, plan.Bridge) is { } signPoint &&
+                        Own(block, signPoint))
                     {
-                        var face = Signpost(signPoint, along, turns.Length * .32f + .18f, .64f, plan.Bridge);
+                        var face = Signpost(signPoint, along, turns.Length * .32f + .18f, .64f);
                         for (var i = 0; i < turns.Length; i++)
                             Arrow(signs, turns[i], face + across * ((i - (turns.Length - 1) / 2f) * .32f) - along * .006f,
                                 across, Vector3.Up, -along, .16f);
@@ -150,26 +145,105 @@ internal sealed partial class StreetMapBuilder
                 }
             }
         }
+        return gantryLights;
 
-        Vector3 Signpost(Vector3 point, Vector3 facing, float width, float height, bool bridge)
+        Vector3? FindGantry(Vector3 station, Vector3 along, Vector3 across, float width, float[] offsets, LaneTurn[] turns,
+            bool bridge)
         {
-            if (!bridge) point.Y = ground(point);
+            foreach (var setback in new[] { 0f, 2.4f, 4.8f, 7.2f })
+            {
+                var center = station - along * setback;
+                if (roadside.SignSite(center, across, width / 2 + .32f, crossings, ground, bridge, allowShift: false) is { } right &&
+                    roadside.SignSite(center, -across, width / 2 + .32f, crossings, ground, bridge, allowShift: false) is { } left)
+                    return AddGantry(center, along, across, offsets, turns, left, right);
+            }
+            return null;
+        }
+
+        Vector3 AddGantry(Vector3 center, Vector3 along, Vector3 across, float[] offsets, LaneTurn[] turns,
+            Vector3 left, Vector3 right)
+        {
+            var top = Math.Max(Math.Max(left.Y, right.Y), center.Y) + 5.85f;
+            var beamCenter = ((left + right) / 2) with { Y = top };
+            if (Own(block, center))
+            {
+                signs.Paint(new Color("#4b5454"));
+                foreach (var support in new[] { left, right })
+                    signs.Box(support, across * .093f, along * .093f, top - support.Y + .09f);
+                var span = across * (left.DistanceTo(right) / 2);
+                signs.Box(beamCenter, span, along * .10f, .16f);
+                signs.Box(beamCenter - Vector3.Up * .42f, span, along * .07f, .10f);
+                for (var i = 1; i < 10; i++)
+                    signs.Box(left.Lerp(right, i / 10f) with { Y = top - .38f }, across * .047f, along * .047f, .44f);
+                for (var i = 0; i < turns.Length; i++)
+                {
+                    var board = (center + across * offsets[i] - along * .13f) with { Y = top - .15f };
+                    Board(board, .67f, .67f, new Color("#e1e6e1"), along);
+                    Board(board - along * .004f, .632f, .632f, new Color("#23599a"), along);
+                    Arrow(signs, turns[i], board - along * .009f, across, Vector3.Up, -along, .21f);
+                }
+            }
+            return (center - along * .25f) with { Y = top - .15f };
+        }
+
+        Vector3 Signpost(Vector3 point, Vector3 facing, float width, float height, bool crossing = false)
+        {
             var right = facing.Cross(Vector3.Up);
             signs.Paint(new Color("#7d8280"));
             signs.Box(point, right * .038f, facing * .038f, 2.82f);
             var center = point + Vector3.Up * 2.65f - facing * .05f;
-            Board(center, width, height, new Color("#e1e6e1"));
-            Board(center - facing * .004f, width - .035f, height - .035f, new Color("#23599a"));
+            Board(center, width, height, new Color(crossing ? "#dbe64f" : "#e1e6e1"), facing);
+            var rim = crossing ? .12f : .035f;
+            Board(center - facing * .004f, width - rim, height - rim, new Color("#23599a"), facing);
             return center - facing * .006f;
+        }
 
-            void Board(Vector3 at, float w, float h, Color paint)
-            {
-                var horizontal = right * (w / 2);
-                var vertical = Vector3.Up * (h / 2);
-                signs.Paint(paint);
-                LandmarkMesh.Face(signs, at - horizontal - vertical, at + horizontal - vertical, at + horizontal + vertical, -facing);
-                LandmarkMesh.Face(signs, at - horizontal - vertical, at + horizontal + vertical, at - horizontal + vertical, -facing);
-            }
+        void Board(Vector3 at, float w, float h, Color paint, Vector3 facing)
+        {
+            var horizontal = facing.Cross(Vector3.Up) * (w / 2);
+            var vertical = Vector3.Up * (h / 2);
+            signs.Paint(paint);
+            LandmarkMesh.Face(signs, at - horizontal - vertical, at + horizontal - vertical, at + horizontal + vertical, -facing);
+            LandmarkMesh.Face(signs, at - horizontal - vertical, at + horizontal + vertical, at - horizontal + vertical, -facing);
+        }
+    }
+
+    private static void PedestrianSymbol(MeshTriangles mesh, Vector3 origin, Vector3 heading)
+    {
+        var right = heading.Cross(Vector3.Up);
+        var outward = -heading;
+        Vector3 At(Vector2 p, float depth) => origin + right * p.X + Vector3.Up * p.Y + outward * depth;
+
+        mesh.Paint(new Color("#f0efe7"));
+        LandmarkMesh.Face(mesh, At(new Vector2(0, .267f), .003f), At(new Vector2(-.274f, -.209f), .003f),
+            At(new Vector2(.274f, -.209f), .003f), outward);
+        mesh.Paint(new Color("#15191b"));
+        for (var i = -2; i <= 2; i++)
+        {
+            var x = i * .066f;
+            Fill([new(x - .018f, -.194f), new(x + .018f, -.194f),
+                new(x * .75f + .013f, -.177f), new(x * .75f - .013f, -.177f)]);
+        }
+        Fill([new(-.051f, .088f), new(-.009f, .064f), new(.021f, .024f), new(.062f, .010f),
+            new(.061f, -.016f), new(.003f, -.006f), new(-.024f, .023f), new(-.016f, -.021f),
+            new(.035f, -.074f), new(.096f, -.143f), new(.074f, -.164f), new(.008f, -.107f),
+            new(-.027f, -.072f), new(-.066f, -.149f), new(-.102f, -.155f), new(-.062f, -.057f),
+            new(-.067f, .037f), new(-.09f, -.007f), new(-.102f, -.039f), new(-.123f, -.031f),
+            new(-.108f, .016f), new(-.079f, .075f)]);
+        var head = new Vector2(-.037f, .127f);
+        for (var i = 0; i < 12; i++)
+        {
+            var a = Vector2.FromAngle(Mathf.Tau * i / 12) * .029f;
+            var b = Vector2.FromAngle(Mathf.Tau * (i + 1) / 12) * .029f;
+            LandmarkMesh.Face(mesh, At(head, .007f), At(head + a, .007f), At(head + b, .007f), outward);
+        }
+
+        void Fill(Vector2[] outline)
+        {
+            var indices = Geometry2D.TriangulatePolygon(outline);
+            for (var i = 0; i < indices.Length; i += 3)
+                LandmarkMesh.Face(mesh, At(outline[indices[i]], .007f), At(outline[indices[i + 1]], .007f),
+                    At(outline[indices[i + 2]], .007f), outward);
         }
     }
 

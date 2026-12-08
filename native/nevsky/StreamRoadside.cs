@@ -7,15 +7,23 @@ internal sealed class StreamRoadside
 {
     private const float CellSize = 24;
     private const float BridgeSeamOverlap = .10f;
+    private const float SharedPortalOffset = 1.5f;
     private static readonly long[] NovoKamennyDeck = [391285894, 391285905];
     private static readonly long[] SinopQuayRoadway = [23093979, 240315782, 366014218];
+    private static readonly Dictionary<(long, long), float> ClearSpanMedianWidths = new()
+    {
+        // Проезд под Большеохтинским мостом и подходы к обоим порталам.
+        [(23093985, 23093997)] = 4.5f,
+        [(23093979, 240315782)] = 4.5f,
+        [(122282658, 122282659)] = 4.5f
+    };
     internal static bool IsSinopQuayRoadway(long way) => Array.IndexOf(SinopQuayRoadway, way) >= 0;
     private readonly Dictionary<Vector2I, List<Road>> cells = new();
     internal List<Road> Roads { get; } = [];
 
     internal readonly record struct Road(Vector3 A, Vector3 B, float HalfWidth, long Way, bool Bridge, bool Tunnel,
         bool WalkLeft, bool WalkRight, bool OpenCut = false, Vector3 LeftA = default, Vector3 LeftB = default,
-        float Station = 0, float LaneHalfWidth = -1, bool Covered = false)
+        float Station = 0, float LaneHalfWidth = -1, bool Covered = false, bool PortalA = false, bool PortalB = false)
     {
         internal Vector2 Line => Flat(B - A);
         internal Road Slice(float start, float end) => this with
@@ -190,6 +198,67 @@ internal sealed class StreamRoadside
             ? BridgeSeamOverlap / Math.Abs(length) : 0;
     }
 
+    internal IEnumerable<(BridgeJoin Join, bool ClearSpan)> TunnelJoins(Road road, IReadOnlyDictionary<long, MapWay> ways)
+    {
+        if (!road.Tunnel || road.Bridge || road.Way == 0) yield break;
+        var way = ways[road.Way];
+        var side = Direction(way);
+        var name = way.Tag("name");
+        var category = way.Tag("highway");
+        if (side == 0 || name.Length == 0 || category.EndsWith("_link", StringComparison.Ordinal) ||
+            way.Tag("tunnel") == "building_passage") yield break;
+
+        var along = road.Line.Normalized();
+        var normal = new Vector2(along.Y, -along.X) * side;
+        var start = road.A + road.LeftA * side;
+        var finish = road.B + road.LeftB * side;
+        var length = Flat(finish - start).Dot(along);
+        if (length < .02f) yield break;
+        foreach (var other in Around(road.A.Lerp(road.B, .5f), length / 2 + road.HalfWidth + 18))
+        {
+            if (!other.Tunnel || other.Bridge || other.Way <= road.Way || road.OpenCut != other.OpenCut) continue;
+            var oppositeWay = ways[other.Way];
+            var opposite = Direction(oppositeWay);
+            if (opposite == 0 || along.Dot(other.Line.Normalized()) * side * opposite > -.98f ||
+                oppositeWay.Tag("name") != name || oppositeWay.Tag("highway") != category ||
+                Layer(oppositeWay) != Layer(way) || oppositeWay.Tag("tunnel") == "building_passage") continue;
+            if (Flat(other.A - road.A).Dot(normal) < road.HalfWidth) continue;
+            var farStart = other.A + other.LeftA * opposite;
+            var farFinish = other.B + other.LeftB * opposite;
+            var farStationA = Flat(farStart - start).Dot(along);
+            var farStationB = Flat(farFinish - start).Dot(along);
+            var clearSpan = ClearSpanMedianWidths.TryGetValue((road.Way, other.Way), out var maxGap);
+            if (!clearSpan) maxGap = 3.2f;
+            var farReversed = farStationA > farStationB;
+            var farFrom = Math.Min(farStationA, farStationB);
+            var farTo = Math.Max(farStationA, farStationB);
+            var sharedStart = clearSpan && road.PortalA && (farReversed ? other.PortalB : other.PortalA) &&
+                Math.Abs(farFrom) <= SharedPortalOffset;
+            var sharedEnd = clearSpan && road.PortalB && (farReversed ? other.PortalA : other.PortalB) &&
+                Math.Abs(farTo - length) <= SharedPortalOffset;
+            var from = sharedStart ? 0 : Math.Max(0, farFrom);
+            var to = sharedEnd ? length : Math.Min(length, farTo);
+            if (to - from < (clearSpan ? .001f : .025f)) continue;
+            var nearA = start.Lerp(finish, from / length);
+            var nearB = start.Lerp(finish, to / length);
+            var t0 = sharedStart ? (farReversed ? 1f : 0f) : FarFraction(from);
+            var t1 = sharedEnd ? (farReversed ? 0f : 1f) : FarFraction(to);
+            var farA = farStart.Lerp(farFinish, t0);
+            var farB = farStart.Lerp(farFinish, t1);
+            if (!Fits(nearA, farA, maxGap) || !Fits(nearB, farB, maxGap)) continue;
+            yield return (new BridgeJoin(road, other, new JoinedSpan(from / length, to / length, side),
+                new JoinedSpan(Math.Min(t0, t1), Math.Max(t0, t1), opposite), nearA, nearB, farA, farB), clearSpan);
+
+            float FarFraction(float station) => Math.Clamp((station - farStationA) / (farStationB - farStationA), 0, 1);
+        }
+
+        bool Fits(Vector3 a, Vector3 b, float maxGap)
+        {
+            var gap = Flat(b - a).Dot(normal);
+            return gap >= -.15f && gap <= maxGap && Math.Abs(b.Y - a.Y) <= .63f;
+        }
+    }
+
     private static int Direction(MapWay way) => way.Tag("oneway") switch
     {
         "yes" or "1" or "true" => 1,
@@ -309,6 +378,22 @@ internal sealed class StreamRoadside
             if (CoveredFootprint(probe, probe, road, .18f, float.PositiveInfinity, out _, out _)) return true;
         }
         return false;
+    }
+
+    internal Vector3? SignSite(Vector3 station, Vector3 outward, float halfWidth,
+        IReadOnlyList<StreamJunctions.Crossing> crossings, Func<Vector3, float> ground, bool bridge, bool allowShift = true)
+    {
+        foreach (var ahead in allowShift ? new[] { 0f, -1.35f, 1.35f } : new[] { 0f })
+        foreach (var margin in new[] { .69f, 1.05f, 1.48f, 1.95f })
+        {
+            if (bridge && margin > 1.48f) break;
+            var spot = station + outward * (halfWidth + margin) + outward.Cross(Vector3.Up) * ahead;
+            if (crossings.Any(crossing => crossing.Covers(spot, .9f)) ||
+                At(spot).Any(road => Math.Abs(road.Nearest(spot).Y - spot.Y) < .85f &&
+                    CoveredFootprint(spot, spot, road, .38f, float.PositiveInfinity, out _, out _))) continue;
+            return spot with { Y = bridge ? spot.Y + .10f : ground(spot) };
+        }
+        return null;
     }
 
     internal float? RoadHeightAt(Vector3 point, bool bridge, Vector3? guide = null, float margin = .04f)

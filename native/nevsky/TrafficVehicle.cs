@@ -249,7 +249,7 @@ internal partial class TrafficVehicle : RigidBody3D
                 groundAge += dt;
                 if (!VisualOnly || !placed || groundAge >= .10f || groundPoint.DistanceSquaredTo(point) > 3 * 3)
                 {
-                    var (grounded, supports) = GroundedPose(point, forward, .95f, above: 1.6f);
+                    var (grounded, supports) = GroundedPose(point, forward, .95f, above: 1.6f, findRoadBelow: true);
                     groundPoint = point;
                     groundAge = 0;
                     groundUp = supports >= 2 ? grounded.Basis.Y : Vector3.Zero;
@@ -281,7 +281,7 @@ internal partial class TrafficVehicle : RigidBody3D
         }
         if (CollisionMask != 7) CollisionMask = 7;
         var distance = Position.DistanceSquaredTo(observer);
-        var near = point.DistanceSquaredTo(observer) < 70 * 70;
+        var near = point.DistanceSquaredTo(observer) < 85 * 85;
         impact = Mathf.Max(0, impact - dt);
         var keepPhysical = placed && (!Freeze || heldMotion.HasValue) && (distance < 40 * 40 || impact > 0);
         var enterPhysics = !held && !keepPhysical && roadPose.Origin.DistanceSquaredTo(observer) < 18 * 18;
@@ -294,7 +294,8 @@ internal partial class TrafficVehicle : RigidBody3D
                     groundAge > .085f || point.DistanceSquaredTo(groundPoint) > 1.55f * 1.55f ||
                     groundHeading.Dot(forward) < .998f)
                 {
-                    var (grounded, supports) = GroundedPose(point, forward, enterPhysics ? 1.7f : .95f, above: 1.6f);
+                    var (grounded, supports) = GroundedPose(point, forward, enterPhysics ? 1.7f : .95f,
+                        above: 1.6f, findRoadBelow: true);
                     if (enterPhysics && supports < 2)
                     {
                         Visible = false;
@@ -384,7 +385,8 @@ internal partial class TrafficVehicle : RigidBody3D
         }
     }
 
-    private (Transform3D Pose, int Supports) GroundedPose(Vector3 point, Vector3 forward, float depth, float above = .65f)
+    private (Transform3D Pose, int Supports) GroundedPose(Vector3 point, Vector3 forward, float depth, float above = .65f,
+        bool findRoadBelow = false)
     {
         forward.Y = 0;
         forward = forward.Normalized();
@@ -396,12 +398,22 @@ internal partial class TrafficVehicle : RigidBody3D
         {
             using var query = PhysicsRayQueryParameters3D.Create(p + Vector3.Up * above, p - Vector3.Up * depth, 1);
             var hit = space.IntersectRay(query);
-            if (hit.Count == 0 || ((Vector3)hit["normal"]).Y < .6f) return p.Y;
+            if (!HasSupport(hit))
+            {
+                if (!findRoadBelow) return p.Y;
+                query.From = p - Vector3.Up * Math.Max(0, depth - .04f);
+                query.To = p - Vector3.Up * 2.15f;
+                hit = space.IntersectRay(query);
+                if (!HasSupport(hit) || hit["collider"].AsGodotObject() is not Node hitBody ||
+                    hitBody.GetParent()?.Name.ToString() is not ("road" or "junction")) return p.Y;
+            }
             var height = ((Vector3)hit["position"]).Y;
             supports++;
             sum += height;
             return height;
         }
+        static bool HasSupport(Godot.Collections.Dictionary hit) =>
+            hit.Count > 0 && ((Vector3)hit["normal"]).Y >= .6f;
         var half = forward * (Spec.Wheelbase * .5f);
         var lateral = perpendicular * (Spec.Track * .5f);
         var frontLeft = Height(point + half - lateral);

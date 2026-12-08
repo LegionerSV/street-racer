@@ -32,7 +32,7 @@ internal sealed class CityMapOverview
                 new Vector2(border.Position.X, border.End.Y)];
             Fog = FogFill(Coverage);
         }
-        Water = cache.Hydrography.Sea.Concat(cache.Hydrography.Rivers).Select(MakeFill).ToArray();
+        Water = cache.Hydrography.Sea.Concat(cache.Hydrography.Rivers).Concat(ReadOverviewWater()).Select(MakeFill).ToArray();
         foreach (var raw in data.Lines)
         {
             if (raw is not [>= 0 and <= 2, _, _, _, _, ..]) continue;
@@ -101,6 +101,26 @@ internal sealed class CityMapOverview
         .Select(a => Decode(a, 0)).Select(a => a[0] == a[^1] ? a[..^1] : a).Where(a => a.Length >= 3).ToArray();
 
     private static Vector3[] World(Vector2[] ring) => ring.Select(p => new Vector3(p.X, 0, p.Y)).ToArray();
+
+    private static IEnumerable<MapArea> ReadOverviewWater()
+    {
+        using var file = FileAccess.Open("res://assets/water/overview-water.json", FileAccess.ModeFlags.Read);
+        if (file == null) return [];
+        try
+        {
+            return (JsonSerializer.Deserialize<int[][][]>(file.GetAsText()) ?? [])
+                .Where(polygon => polygon is [{ Length: >= 6 }, ..])
+                .Select(polygon => DecodeRings(polygon))
+                .Where(rings => rings.Length > 0)
+                .Select((rings, index) => new MapArea($"overview-water/{index}", index, [], World(rings[0]),
+                    rings.Skip(1).Select(World).ToArray())).ToArray();
+        }
+        catch (JsonException error)
+        {
+            GD.PushWarning("Не удалось прочитать воду обзорной карты. " + error.Message);
+            return [];
+        }
+    }
 
     private static Fill MakeFill(MapArea area)
     {

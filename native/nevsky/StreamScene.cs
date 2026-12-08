@@ -129,6 +129,7 @@ internal sealed class StreamScene
             MapSurface.BridgeSidewalkSlab => ("bridge-sidewalk-slab", new Color("#a7a29a"), true),
             MapSurface.Markings => ("markings", new Color("#dbdbcc"), false),
             MapSurface.RoadSigns => ("road-signs", Colors.White, false),
+            MapSurface.FuelStation => ("fuel-station", Colors.White, true),
             MapSurface.Buildings => ("buildings", new Color("#ada99b"), true),
             MapSurface.Water => ("water", new Color("#36697a"), false),
             MapSurface.Quay => ("quay", new Color("#757069"), true),
@@ -217,7 +218,7 @@ internal sealed class StreamScene
             materials[surfaceKey] = mat;
         }
         var detailedStructure = StreamMaterials.IsRoof(surface) || surface is MapSurface.BridgeStone or MapSurface.BridgeIron or
-            MapSurface.RailEmbankment or MapSurface.BuildingPassage or MapSurface.MonumentStone or
+            MapSurface.RailEmbankment or MapSurface.BuildingPassage or MapSurface.FuelStation or MapSurface.MonumentStone or MapSurface.MonumentPlaster or
             MapSurface.MonumentPlaster or MapSurface.MonumentBronze or MapSurface.MonumentMarble;
         var visual = new MeshInstance3D
         {

@@ -34,6 +34,9 @@ internal sealed partial class StreetMapBuilder
         _ => null
     };
 
+    private static bool BridgeWalkProtection(MapWay way) =>
+        way.Tag("wikidata") == "Q3563213" || way.Tag("bridge:sidewalk:barrier") is "concrete" or "yes";
+
     private static void AddParkTrees(MapArea area, Vector2I key, Rect2 block, Func<Vector3, float> height,
         StreamRoadside roadside, List<StreamTree> trees)
     {
@@ -62,7 +65,8 @@ internal sealed partial class StreetMapBuilder
         Func<Vector3, float> height, List<StreetProp> props, StreamJunctions.Crossing[] crossings,
         List<(Vector2 A, Vector2 B)> palaceBankEdges, Func<Vector2, bool> onPalaceBank,
         List<(Vector2 A, Vector2 B)> sinopBankEdges, Rect2 sinopBank,
-        MeshTriangles bridgeRailings, CancellationToken token, StreamJunctions.Crossing[]? tramClearance = null)
+        MeshTriangles bridgeRailings, CancellationToken token, StreamJunctions.Crossing[]? tramClearance = null,
+        IReadOnlyDictionary<long, MapWay>? ways = null, IReadOnlySet<long>? pairedTunnelWays = null)
     {
         var explicitFences = new List<(Vector3 A, Vector3 B)>();
         var establishedFences = new StreamRoadside();
@@ -97,16 +101,22 @@ internal sealed partial class StreetMapBuilder
         }
         foreach (var (id, way, a, b) in bridges.OrderBy(edge => edge.Way).ThenBy(edge => edge.Id, StringComparer.Ordinal))
         {
-            var granite = !NevaBridgeArt.UsesCustomRailing(way);
-            AddSection(id, a, b, "bridge", 1.04f, granite ? .60f : .12f, way,
-                trimToFences: true, granite: granite);
+            var roadBarrier = id.StartsWith("bridge-road-barrier/", StringComparison.Ordinal);
+            var mapWay = ways?.GetValueOrDefault(way);
+            var metal = mapWay is not null && (mapWay.Tag("bridge:railing") is "metal" or "iron" ||
+                BridgeWalkProtection(mapWay) || way is 391285894 or 391285905 ||
+                id.StartsWith("tunnel-cut/", StringComparison.Ordinal) && pairedTunnelWays?.Contains(way) == true &&
+                mapWay.Tag("name").Contains("Обводного канала", StringComparison.OrdinalIgnoreCase));
+            var granite = !roadBarrier && !metal && !NevaBridgeArt.UsesCustomRailing(way);
+            AddSection(id, a, b, roadBarrier ? "bridge-road-barrier" : "bridge", roadBarrier ? .64f : 1.04f,
+                roadBarrier ? .41f : granite ? .60f : .12f, way, trimToFences: true, granite: granite, slender: metal);
         }
 
         const float reach = 60;
         var banks = water.Where(StreamWaterfront.IsRiver).ToArray();
         if (banks.Length == 0) return;
-        var shores = banks.SelectMany(a => a.Holes.Prepend(a.Outer))
-            .SelectMany(ring => ring.Select((a, i) => (A: a, B: ring[(i + 1) % ring.Length])))
+        var shores = banks.SelectMany(bank => bank.Holes.Prepend(bank.Outer)
+            .SelectMany(ring => ring.Select((a, i) => (A: a, B: ring[(i + 1) % ring.Length], Bank: bank))))
             .Where(s => new Rect2(Flat(s.A), Vector2.Zero).Expand(Flat(s.B)).Grow(reach).Intersects(block))
             .ToArray();
         foreach (var road in roadside.Roads.OrderBy(road => road.Way))
@@ -124,18 +134,21 @@ internal sealed partial class StreetMapBuilder
             if (onPalaceBank(bankPoint) && palaceBankEdges.Any(edge => edge.A.Lerp(edge.B, .5f).DistanceSquaredTo(bankPoint) < 10 * 10))
                 continue;
             var tag = FormattableString.Invariant($"bank/{road.Way}/{road.A.X:F2}/{road.A.Z:F2}");
-            AddSection(tag, side.A, side.B, "embankment", 0, 0, road.Way, trimToFences: true);
+            var railing = side.Water?.Id == 3298176;
+            AddSection(tag, side.A, side.B, "embankment", railing ? 1.06f : 0, railing ? .38f : 0,
+                road.Way, trimToFences: true, slender: railing);
 
-            (Vector3 A, Vector3 B, Vector3 Shore, float Score) Bank(bool walk, int sign)
+            (Vector3 A, Vector3 B, Vector3 Shore, float Score, MapArea? Water) Bank(bool walk, int sign)
             {
-                if (sign == innerSide) return (default, default, default, float.PositiveInfinity);
+                if (sign == innerSide) return (default, default, default, float.PositiveInfinity, null);
                 var a = road.A + Offset(road.LeftA);
                 var b = road.B + Offset(road.LeftB);
                 var middle = a.Lerp(b, .5f);
-                if (banks.Any(bank => bank.Contains(middle))) return (a, b, middle, 0);
+                if (banks.FirstOrDefault(bank => bank.Contains(middle)) is { } covered) return (a, b, middle, 0, covered);
                 var best = reach * reach;
                 var closest = middle;
-                foreach (var (start, end) in shores)
+                MapArea? found = null;
+                foreach (var (start, end, bank) in shores)
                 {
                     var edge = Flat(end - start);
                     var squared = edge.LengthSquared();
@@ -146,8 +159,9 @@ internal sealed partial class StreetMapBuilder
                         !StreamWaterfront.SeparatesLand(nearest, edge, water)) continue;
                     best = toBank.LengthSquared();
                     closest = new Vector3(nearest.X, middle.Y, nearest.Y);
+                    found = bank;
                 }
-                return (a, b, closest, Mathf.Sqrt(best));
+                return (a, b, closest, Mathf.Sqrt(best), found);
 
                 Vector3 Offset(Vector3 left) => (left + left.Normalized() * (walk ? 1.48f : .35f)) * sign +
                     Vector3.Up * (walk ? .1f : 0);
@@ -178,12 +192,13 @@ internal sealed partial class StreetMapBuilder
         }
 
         void AddSection(string id, Vector3 a, Vector3 b, string fence, float tall, float wide, long skip,
-            bool fallback = false, bool explicitSource = false, bool trimToFences = false, bool granite = false)
+            bool fallback = false, bool explicitSource = false, bool trimToFences = false, bool granite = false,
+            bool slender = false)
         {
             if (!new Rect2(Flat(a), Vector2.Zero).Expand(Flat(b)).Grow(3).Intersects(block)) return;
             var part = 0;
             var width = wide > 0 ? wide : .60f;
-            foreach (var (p, q) in roadside.FreeSpans(a, b, skip, bridge: fence == "bridge",
+            foreach (var (p, q) in roadside.FreeSpans(a, b, skip, bridge: fence is "bridge" or "bridge-road-barrier",
                 crossings: fence == "embankment" ? embankmentCrossings : crossings,
                 margin: fence == "embankment" ? .62f : Math.Max(.22f, wide / 2 + .12f), embankment: fence == "embankment",
                 wallTop: fence == "wall" ? (a.Y + tall, b.Y + tall) : null, keepShoulderFence: explicitSource))
@@ -205,7 +220,8 @@ internal sealed partial class StreetMapBuilder
                 var artisticRailing = fence == "bridge" && !granite && NevaBridgeArt.AddRailing(skip, start, end, tall, bridgeRailings);
                 if (!artisticRailing && crossings.Any(crossing => crossing.Covers(center, 1.5f))) continue;
                 props.Add(new StreetProp($"{id}/{piece}", fence == "wall" ? "wall" : "fence", fence,
-                    ArrayPoint(center), heading, length, end.Y - start.Y, tall, wide, artisticRailing, GraniteParapet: granite));
+                    ArrayPoint(center), heading, length, end.Y - start.Y, tall, wide, artisticRailing,
+                    GraniteParapet: granite, SlenderRailing: slender));
             }
         }
     }

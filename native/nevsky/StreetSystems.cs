@@ -614,9 +614,10 @@ public partial class StreetGame
     private void UpdateSignals()
     {
         var p = car!.Position;
-        var approaches = city!.Near(p, 1).Where(r => r.Signal >= 0 && r.Points.Length >= 2)
-            .Where(r => CityData.Point(r.Points[^1]).DistanceSquaredTo(p) < 170 * 170)
-            .GroupBy(r => (r.Signal, CityData.Point(r.Points[^1]).Snapped(new Vector3(2, 1, 2))))
+        var approaches = city!.Near(p, 1).Where(r => r.Signal >= 0 && r.Points.Length >= 2 && r.SignalSite.HasValue)
+            .Where(r => CityData.Point(r.Points[^1]).DistanceSquaredTo(p) < 170 * 170 &&
+                stream!.IsReady(r.SignalSite!.Value) && (r.GantrySignalSite is not { } upper || stream.IsReady(upper)))
+            .GroupBy(r => (r.Signal, r.SignalSite!.Value.Snapped(new Vector3(1, .5f, 1))))
             .Select(g => g.First()).ToArray();
         var keys = approaches.Select(r => r.Id).ToHashSet();
         foreach (var id in signalPosts.Keys.Where(id => !keys.Contains(id)).ToArray())
@@ -627,7 +628,6 @@ public partial class StreetGame
         foreach (var road in approaches)
         {
             var end = CityData.Point(road.Points[^1]);
-            if (!stream!.IsReady(end)) continue;
             if (!signalPosts.TryGetValue(road.Id, out var post))
                 signalPosts[road.Id] = post = MakeSignal(road, end);
             var phase = (seconds - road.Signal * 24 + 48) % 48;
@@ -640,37 +640,50 @@ public partial class StreetGame
     {
         var prev = CityData.Point(road.Points[^2]);
         var direction = new Vector3(end.X - prev.X, 0, end.Z - prev.Z).Normalized();
-        var point = end - direction * 4 + direction.Cross(Vector3.Up) * (road.Width * .53f);
-        var pole = new Node3D { Position = point, Rotation = new Vector3(0, Mathf.Atan2(-direction.X, -direction.Z), 0) };
+        var signal = new Node3D();
+        var heading = new Vector3(0, Mathf.Atan2(-direction.X, -direction.Z), 0);
         var casing = new StandardMaterial3D { AlbedoColor = new Color("#25292b"), Roughness = .82f,
             CullMode = BaseMaterial3D.CullModeEnum.Disabled };
         var postPaint = new StandardMaterial3D { AlbedoColor = new Color("#707776"), Roughness = .78f };
+        var pole = new Node3D { Position = road.SignalSite!.Value, Rotation = heading };
+        signal.AddChild(pole);
         pole.AddChild(new MeshInstance3D
         {
             Mesh = new CylinderMesh { TopRadius = .054f, BottomRadius = .068f, Height = 3.3f, RadialSegments = 8 },
             Position = Vector3.Up * 1.65f, MaterialOverride = postPaint
-        });
-        pole.AddChild(new MeshInstance3D
-        {
-            Mesh = new BoxMesh { Size = new Vector3(.35f, .93f, .19f) },
-            Position = new Vector3(0, 3.45f, .02f), MaterialOverride = casing
         });
         var colors = new[] { new Color("#ff3428"), new Color("#ffb32b"), new Color("#48df68") };
         var lamps = colors.Select(color => new StandardMaterial3D { AlbedoColor = color.Darkened(.78f), Roughness = .48f,
             Emission = color, EmissionEnergyMultiplier = 1.3f }).ToArray();
         var lens = new CylinderMesh { TopRadius = .10f, BottomRadius = .10f, Height = .022f, RadialSegments = 18 };
         signalVisor ??= CreateSignalVisor();
-        for (int i = 0; i < lamps.Length; i++)
+        AddHead(pole, Vector3.Up * 3.45f);
+        if (road.GantrySignalSite is { } upper)
         {
-            var lensPosition = new Vector3(0, 3.73f - i * .28f, .121f);
-            pole.AddChild(new MeshInstance3D
-            {
-                Mesh = lens, RotationDegrees = Vector3.Right * 90, Position = lensPosition, MaterialOverride = lamps[i]
-            });
-            pole.AddChild(new MeshInstance3D { Mesh = signalVisor, Position = lensPosition, MaterialOverride = casing });
+            var gantry = new Node3D { Position = upper, Rotation = heading };
+            AddHead(gantry, Vector3.Zero);
+            signal.AddChild(gantry);
         }
-        AddChild(pole);
-        return new SignalPost(pole, lamps);
+        AddChild(signal);
+        return new SignalPost(signal, lamps);
+
+        void AddHead(Node3D mount, Vector3 center)
+        {
+            mount.AddChild(new MeshInstance3D
+            {
+                Mesh = new BoxMesh { Size = new Vector3(.35f, .93f, .19f) },
+                Position = center + Vector3.Back * .02f, MaterialOverride = casing
+            });
+            for (int i = 0; i < lamps.Length; i++)
+            {
+                var lensPosition = center + new Vector3(0, .28f - i * .28f, .121f);
+                mount.AddChild(new MeshInstance3D
+                {
+                    Mesh = lens, RotationDegrees = Vector3.Right * 90, Position = lensPosition, MaterialOverride = lamps[i]
+                });
+                mount.AddChild(new MeshInstance3D { Mesh = signalVisor, Position = lensPosition, MaterialOverride = casing });
+            }
+        }
     }
 
     private static ArrayMesh CreateSignalVisor()

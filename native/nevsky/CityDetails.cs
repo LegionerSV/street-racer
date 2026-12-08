@@ -5,7 +5,7 @@ using Godot;
 
 internal sealed record StreetProp(string Id, string Kind, string? Fence, float[] Point, float Heading, float Length, float Rise,
     float Height = 0, float Width = 0, bool CustomVisual = false, BridgeLamp LampModel = BridgeLamp.None,
-    bool GraniteParapet = false);
+    bool GraniteParapet = false, bool SlenderRailing = false, string? Text = null);
 internal sealed record RailTrack(long Id, float[][] Points, string Service, long[] Nodes);
 
 internal sealed class CityDecoration
@@ -33,6 +33,7 @@ internal sealed class CityDecoration
     private readonly StandardMaterial3D foliage = new() { AlbedoColor = new Color("#526d3d"), Roughness = 1 };
     private readonly Material steel;
     private readonly Material stone;
+    private readonly Material concrete;
     private readonly StandardMaterial3D lamp = new() { AlbedoColor = new Color("#b0aaa0"), Roughness = .72f, Emission = new Color("#ffe2a2") };
     private readonly HashSet<string> broken = new();
     private readonly Dictionary<Material, BoxMesh> boxes = new();
@@ -49,6 +50,7 @@ internal sealed class CityDecoration
         materials ??= new StreamMaterials();
         steel = materials.Surface(CityFinish.Iron, new Color("#555951"));
         stone = materials.Surface(CityFinish.Granite, new Color("#a49d90"));
+        concrete = materials.Surface(CityFinish.Concrete, new Color("#aaa69e"));
         attachDebrisVisual = AttachDebrisVisual;
     }
 
@@ -57,6 +59,21 @@ internal sealed class CityDecoration
         var instances = new Dictionary<Mesh, List<(CityObstacle Body, Transform3D Transform)>>();
         foreach (var prop in props)
         {
+            if (prop.Kind == "fuel-sign" && prop.Text is { Length: > 0 } text)
+            {
+                block.AddChild(new Label3D
+                {
+                    Name = "FuelSign",
+                    Text = text,
+                    Position = CityData.Point(prop.Point),
+                    Rotation = new Vector3(0, prop.Heading, 0),
+                    FontSize = 32,
+                    PixelSize = Math.Min(.012f, prop.Width / (text.Length * 20)),
+                    OutlineSize = 1,
+                    DoubleSided = false
+                });
+                continue;
+            }
             if (broken.Contains(prop.Id)) continue;
             var layout = PropLayout.Of(prop);
             var body = CreateProp(prop, layout, collisionLayer);
@@ -202,6 +219,26 @@ internal sealed class CityDecoration
         var (length, height, width, _) = layout;
         if (prop.Kind == "wall")
             yield return new PropPart(new Vector3(width, height, length), Vector3.Up * (height * .5f), stone);
+        else if (prop.Fence == "bridge-road-barrier")
+        {
+            yield return new PropPart(new Vector3(width, height * .38f, length), Vector3.Up * (height * .19f), concrete);
+            yield return new PropPart(new Vector3(width * .72f, height * .45f, length), Vector3.Up * (height * .60f), concrete);
+            yield return new PropPart(new Vector3(width * .65f, height * .18f, length), Vector3.Up * (height * .91f), concrete);
+        }
+        else if (prop.SlenderRailing)
+        {
+            var plinth = prop.Fence == "embankment" ? .19f : 0;
+            if (plinth > 0) yield return new PropPart(new Vector3(width, plinth, length), Vector3.Up * (plinth / 2), stone);
+            foreach (var y in new[] { plinth + .12f, height - .04f })
+                yield return new PropPart(new Vector3(.075f, .061f, length), Vector3.Up * y, steel);
+            var count = Math.Max(1, Mathf.CeilToInt(length / .25f));
+            for (var i = 0; i <= count; i++)
+            {
+                var bar = i == 0 || i == count ? .075f : .027f;
+                yield return new PropPart(new Vector3(bar, height - plinth, bar),
+                    new Vector3(0, (height + plinth) * .5f, length * (i / (float)count - .5f)), steel);
+            }
+        }
         else if (prop.GraniteParapet || prop.Fence == "embankment")
         {
             yield return new PropPart(new Vector3(width, .16f * height, length), Vector3.Up * (.08f * height), stone);
@@ -270,7 +307,7 @@ internal partial class CityObstacle : StaticBody3D
 
     internal static bool ShouldBreak(string kind, string? fence, float impulse, float speed)
     {
-        if (kind == "wall" || fence == "bridge") return false;
+        if (kind == "wall" || fence is "bridge" or "bridge-road-barrier") return false;
         if (kind == "pole") return impulse >= 500;
         if (fence == "embankment") return impulse >= 500 && speed > 120 / 3.6f;
         return impulse >= 120;

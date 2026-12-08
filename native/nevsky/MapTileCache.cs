@@ -23,7 +23,7 @@ internal readonly record struct TileId(int X, int Y)
 
 internal sealed record MapPoint(long Id, Vector3 Position, string? Natural, string? Highway, string? Height = null,
     string? SignalDirection = null, bool RailStation = false, StreamTreeSpecies TreeSpecies = StreamTreeSpecies.Unknown,
-    string? Entrance = null, string? Crossing = null, string? CrossingMarkings = null);
+    string? Entrance = null, string? Crossing = null, string? CrossingMarkings = null, string? FuelBrand = null);
 
 internal sealed record MapWay(long Id, long[] Nodes, Dictionary<string, string> Tags)
 {
@@ -280,11 +280,13 @@ internal sealed class MapTileCache : IDisposable
                         Text(tags, "railway") == "station" && Text(tags, "subway") != "yes" &&
                         Text(tags, "station") is not ("subway" or "light_rail" or "tram" or "monorail"),
                         natural == "tree" ? StreamTrees.KnownSpecies(Text(tags, "species"), Text(tags, "genus")) : StreamTreeSpecies.Unknown,
-                        GroundEntrance(tags), Text(tags, "crossing"), Text(tags, "crossing:markings"));
+                        GroundEntrance(tags), Text(tags, "crossing"), Text(tags, "crossing:markings"),
+                        Text(tags, "amenity") == "fuel" ? Text(tags, "brand") ?? Text(tags, "name") ?? Text(tags, "operator") ?? "" : null);
                 }
                 if (type == "way" && element.TryGetProperty("nodes", out var nodes))
                 {
-                    if (!memberWays.Contains(elementId) && !SceneTags.Any(key => Text(tags, key) != null)) continue;
+                    if (!memberWays.Contains(elementId) && Text(tags, "amenity") != "fuel" &&
+                        !SceneTags.Any(key => Text(tags, key) != null)) continue;
                     ways.Add(new MapWay(elementId, nodes.EnumerateArray().Select(node => node.GetInt64()).ToArray(),
                         Tags(tags)));
                 }

@@ -133,6 +133,7 @@ internal static class MapAreas
     }
 
     private static bool IsArea(Dictionary<string, string> tags) =>
+        tags.GetValueOrDefault("amenity") == "fuel" ||
         tags.GetValueOrDefault("building", "") is not ("" or "no") || tags.GetValueOrDefault("building:part", "") is not ("" or "no") ||
         tags.GetValueOrDefault("natural") is "water" or "wood" || tags.GetValueOrDefault("waterway") == "riverbank" ||
         tags.GetValueOrDefault("landuse") is "reservoir" or "basin" or "grass" or "forest" or "recreation_ground" or "meadow" ||

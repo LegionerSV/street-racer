@@ -12,6 +12,7 @@ public partial class CityFeedbackCheck : Node3D
     private MapTileCache cache = null!;
     private CityStream stream = null!;
     private Vector3 trafficPoint, trafficHeading;
+    private (Vector3 From, Vector3 To)[] ligovskyMedian = [];
     private PlayerCar? car;
     private RivalDriver? gateDriver;
     private MovementStage stage;
@@ -29,7 +30,13 @@ public partial class CityFeedbackCheck : Node3D
         city = CityData.Read();
         city.TileCache = cache = MapTileCache.OpenForGame(city.Center);
         builder = new StreetMapBuilder(cache, city);
+        CheckObvodnyOverview();
+        CheckBorovoyRailings();
+        CheckBorovayaFuel();
         CheckTunnel();
+        CheckTunnelDivider("Большеохтинский", city.ToLocal(59.94275, 30.39769), 23093985, 23093997, clearSpan: true);
+        CheckTunnelDivider("Литейный", city.ToLocal(59.94995, 30.34922), 551694473, 551694474, clearSpan: false);
+        CheckTunnelDivider("Гренадерский", city.ToLocal(59.95809, 30.33959), 34785809, 117686706, clearSpan: false);
         CheckNevskyApproach();
         CheckTramways();
         CheckTunnelRims();
@@ -40,11 +47,65 @@ public partial class CityFeedbackCheck : Node3D
         deadline = Time.GetTicksMsec() + 45000;
     }
 
+    private void CheckObvodnyOverview()
+    {
+        var overview = CityMapOverview.Read(cache);
+        var canal = city.ToLocal(59.91606, 30.34184);
+        var upstream = city.ToLocal(59.91443, 30.356);
+        var bank = city.ToLocal(59.91590, 30.34184);
+        Check(Filled(canal) && Filled(upstream) && !Filled(bank), "Обзорная карта: Обводный заполнен между берегами");
+
+        bool Filled(Vector3 world)
+        {
+            var point = new Vector2(world.X, world.Z);
+            return overview != null && overview.Water.Any(fill => fill.Bounds.HasPoint(point) &&
+                fill.Indices.Chunk(3).Any(triangle => Geometry2D.IsPointInPolygon(point,
+                    triangle.Select(index => fill.Vertices[index]).ToArray())));
+        }
+    }
+
+    private void CheckBorovoyRailings()
+    {
+        var bridge = city.ToLocal(59.91611, 30.34478);
+        var props = GeometryAt(bridge).Props.Where(prop =>
+            CityData.Point(prop.Point).DistanceSquaredTo(bridge) < 35 * 35).ToArray();
+        Check(props.Any(prop => prop.Id.StartsWith("bridge/413021609/", StringComparison.Ordinal) && !prop.GraniteParapet),
+            "Боровой мост: внешние металлические перила");
+        Check(props.Any(prop => prop.Fence == "bridge-road-barrier"),
+            "Боровой мост: проезжая часть отделена от тротуара");
+        var junction = city.ToLocal(59.915795, 30.3445637);
+        var approach = GeometryAt(junction).Roads.FirstOrDefault(road => road.Way == 552641799 && road.Signal >= 0);
+        Check(approach is { SignalSite: { } side, GantrySignalSite: { } upper } && upper.Y - side.Y > 5,
+            $"Боровая: боковой и надполосный светофоры привязаны к одному подходу ({approach?.SignalSite} / {approach?.GantrySignalSite})");
+    }
+
+    private void CheckBorovayaFuel()
+    {
+        var station = city.ToLocal(59.9155, 30.34390);
+        var geometry = GeometryAt(station);
+        Check(geometry.Props.Any(prop => prop.Id.StartsWith("fuel-sign/relation/2424441/", StringComparison.Ordinal) &&
+                prop.Text == "Teboil") && geometry.Surfaces.ContainsKey(MapSurface.FuelStation),
+            "Боровая, 43: навес отдельного контура распознан как АЗС");
+        var pumps = geometry.Surfaces.GetValueOrDefault(MapSurface.FuelStation)?.Colors ?? [];
+        Check(pumps.Count(color => color == new Color("#303940")) >= 48, "Боровая, 43: под навесом есть топливные колонки");
+        var teboil = StreetMapBuilder.FuelAppearance("Teboil");
+        var lukoil = StreetMapBuilder.FuelAppearance("Лукойл");
+        var unknown = StreetMapBuilder.FuelAppearance("");
+        Check(teboil.Name == "Teboil" && lukoil.Name == "Лукойл" && unknown.Name == "АЗС" &&
+            teboil.Fascia != lukoil.Fascia && lukoil.Fascia != unknown.Fascia && teboil.Fascia != unknown.Fascia,
+            "АЗС: известные сети оформлены по-разному, станция без марки подписана «АЗС»");
+    }
+
     private void CheckTunnel()
     {
         var center = city.ToLocal(59.9155800, 30.3508200);
         var roads = builder.RoadNetwork(center, 480, CancellationToken.None).Roads;
         CheckRoads(roads, [549589774, 549589775, 549589776, 549589777, 138833022]);
+        var west = roads.Single(road => road.Way == 549589775).TrafficPath;
+        var east = roads.Single(road => road.Way == 549589777).TrafficPath;
+        ligovskyMedian = Enumerable.Range(1, 23).Select(i => i / 24f).Select(t =>
+            (west.Sample(west.Length * t).Point + Vector3.Up * 1.4f,
+             east.Sample(east.Length * (1 - t)).Point + Vector3.Up * 1.4f)).ToArray();
         sinopCenter = city.ToLocal(59.92443, 30.39086);
         var sinopRoads = builder.RoadNetwork(sinopCenter, 350, CancellationToken.None).Roads;
         long[] sinopWays = [1282039801, 1282039802, 495749960, 199661960];
@@ -94,6 +155,67 @@ public partial class CityFeedbackCheck : Node3D
                     yield return point + direction.Cross(Vector3.Up) * road.LaneOffset(path, distance, lane);
             }
         }
+    }
+
+    private void CheckTunnelDivider(string bridge, Vector3 center, long firstWay, long secondWay, bool clearSpan)
+    {
+        var roads = builder.RoadNetwork(center, 300, CancellationToken.None).Roads;
+        var first = roads.FirstOrDefault(road => road.Way == firstWay);
+        var second = roads.FirstOrDefault(road => road.Way == secondWay);
+        if (first == null || second == null)
+        {
+            Check(false, $"{bridge}: оба направления есть в дорожных данных");
+            return;
+        }
+
+        var along = first.TrafficPath;
+        var opposite = second.TrafficPath;
+        var stations = clearSpan
+            ? new[] { .004f, .018f, .18f, .34f, .50f, .66f, .82f, .982f, .996f }
+            : new[] { .18f, .34f, .50f, .66f, .82f };
+        var sections = stations.Select(t =>
+        {
+            var a = along.Sample(along.Length * t).Point;
+            var b = opposite.Sample(opposite.Length * (1 - t)).Point;
+            return (A: a, B: b, Median: a.Lerp(b, .5f));
+        }).ToArray();
+        var meshes = sections.SelectMany(section => new[] { section.A, section.B, section.Median })
+            .Select(GeometryAt).Distinct()
+            .Select(block => block.Surfaces.GetValueOrDefault(MapSurface.Structures)).OfType<SurfaceData>()
+            .SelectMany(mesh => (mesh.CollisionVertices ?? mesh.Vertices).Chunk(3)).ToArray();
+        var eye = Vector3.Up * 1.4f;
+        var blocked = sections.Count(section => Hit(section.A + eye, section.B + eye));
+        if (!clearSpan)
+        {
+            Check(blocked == sections.Length, $"{bridge}: стена разделяет проезжие части в {blocked}/{sections.Length} сечениях");
+            return;
+        }
+
+        var centerClear = !Hit(sections[0].Median + eye, sections[^1].Median + eye);
+        // У скошенных порталов ось разделителя входит под перекрытие позже осей полос.
+        var continuousRoof = sections.Skip(1).SkipLast(1).All(section => Hit(section.Median + Vector3.Up * 4.7f,
+            section.Median + Vector3.Up * 6.7f));
+        var approachesClear = ApproachClear(0, opposite.Length, -1) && ApproachClear(along.Length, 0, 1);
+        var outerWalls = sections.All(section =>
+        {
+            var across = ((section.B - section.A) with { Y = 0 }).Normalized();
+            return Hit(section.A + eye, section.A + eye - across * (first.Width / 2 + 2)) &&
+                Hit(section.B + eye, section.B + eye + across * (second.Width / 2 + 2));
+        });
+        Check(blocked == 0 && centerClear && continuousRoof && outerWalls && approachesClear,
+            $"{bridge}: препятствий между направлениями {blocked}/{sections.Length}, ось свободна {centerClear}, " +
+            $"перекрытие над разделителем {continuousRoof}, внешние стены {outerWalls}, подходы свободны {approachesClear}");
+
+        bool ApproachClear(float startA, float startB, int side)
+        {
+            var (pointA, directionA) = along.Sample(startA);
+            var (pointB, directionB) = opposite.Sample(startB);
+            return new[] { .25f, .75f, 1.25f }.All(distance =>
+                !Hit(pointA + eye + directionA * (side * distance), pointB + eye - directionB * (side * distance)));
+        }
+
+        bool Hit(Vector3 from, Vector3 to) => meshes.Any(face =>
+            Geometry3D.SegmentIntersectsTriangle(from, to, face[0], face[1], face[2]).VariantType != Variant.Type.Nil);
     }
 
     private void CheckNevskyApproach()
@@ -246,6 +368,13 @@ public partial class CityFeedbackCheck : Node3D
             return;
         }
         if (!stream.IsReady(trafficPoint) || ++settled < 8) return;
+        var clearMedian = ligovskyMedian.Count(ray =>
+        {
+            using var query = PhysicsRayQueryParameters3D.Create(ray.From, ray.To, 1);
+            return GetWorld3D().DirectSpaceState.IntersectRay(query).Count == 0;
+        });
+        Check(clearMedian >= 15 && clearMedian < ligovskyMedian.Length,
+            $"Лиговский под мостом: {clearMedian}/{ligovskyMedian.Length} проёмов между проезжими частями, отдельные опоры");
         var vehicle = NativeFleet.Instance.Create(1, true);
         AddChild(vehicle);
         var highGuide = trafficPoint + Vector3.Up * 1.15f;
@@ -256,6 +385,17 @@ public partial class CityFeedbackCheck : Node3D
         vehicle.Follow(highGuide, trafficHeading, 8, true, trafficPoint, (float)delta);
         Check(vehicle.Visible && !vehicle.Freeze && Math.Abs(vehicle.Position.Y - trafficPoint.Y - vehicle.Spec.RideHeight) < .2f,
             $"Трафик у портала: машина включается на покрытии, ошибка высоты {vehicle.Position.Y - trafficPoint.Y - vehicle.Spec.RideHeight:F2} м");
+        vehicle.Park();
+        vehicle.DeferVisuals = true;
+        var displacedGuide = trafficPoint + Vector3.Up * 1.45f;
+        var viewer = trafficPoint + trafficHeading * 73;
+        vehicle.Follow(displacedGuide, trafficHeading, 8, true, viewer, (float)delta, collidable: false);
+        vehicle.FlushVisuals(.05f);
+        var previewError = Math.Abs(vehicle.Position.Y - trafficPoint.Y - vehicle.Spec.RideHeight);
+        vehicle.Follow(displacedGuide, trafficHeading, 8, true, viewer, (float)delta);
+        var approachError = Math.Abs(vehicle.Position.Y - trafficPoint.Y - vehicle.Spec.RideHeight);
+        Check(vehicle.Visible && previewError < .25f && approachError < .25f,
+            $"Трафик на спуске: ошибка высоты до и после включения коллизий {previewError:F2} / {approachError:F2} м");
         vehicle.QueueFree();
         stream.QueueFree();
         stage = MovementStage.LoadGates;

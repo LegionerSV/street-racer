@@ -35,6 +35,7 @@ export const OSMIUM_FILTER_EXPRESSIONS = [
   'nwr/railway=platform',
   'nwr/public_transport=platform',
   'n/highway=traffic_signals',
+  'nwr/amenity=fuel',
   'r/type=restriction',
   'w/building',
   'w/building:part',
