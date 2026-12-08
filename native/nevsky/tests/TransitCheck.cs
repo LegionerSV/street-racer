@@ -17,6 +17,15 @@ public partial class TransitCheck : Node3D
 
     public override void _Ready()
     {
+        if (OS.GetCmdlineUserArgs().Contains("--transit-ring"))
+        {
+            finished = true;
+            var completed = CheckTramRing(true) & CheckTramRing(false);
+            if (completed) GD.Print("PASS: трамвай продолжает движение после подгрузки кольца и повторяет остановку на следующем круге.");
+            else GD.PushError("Трамвай не проехал два круга с повторной остановкой после подгрузки пути.");
+            GetTree().Quit(completed ? 0 : 1);
+            return;
+        }
         var studio = Argument("--transit-studio=");
         if (studio != null)
         {
@@ -30,7 +39,7 @@ public partial class TransitCheck : Node3D
         center = city.ToLocal(59.915265, 30.350627);
         stream = new CityStream(city) { Radius = 2 };
         AddChild(stream);
-        trams = new TramTraffic(this, stream, city);
+        trams = new TramTraffic(this, stream.IsReady, city);
         camera = new Camera3D { Current = true, Position = center + new Vector3(30, 15, 36), Fov = 52 };
         AddChild(camera);
         camera.LookAt(center);
@@ -44,6 +53,68 @@ public partial class TransitCheck : Node3D
                     AmbientLightEnergy = .8f } });
         }
         began = Time.GetTicksMsec();
+    }
+
+    private bool CheckTramRing(bool streamed)
+    {
+        var map = new CityData(new CityCenter(0, 0), 250, [], [], [], [], [], []);
+        const int edges = 8;
+        var points = Enumerable.Range(0, edges + 1).Select(Point).ToArray();
+        var tracks = streamed ? Enumerable.Range(0, edges).Select(i => new RailTrack(i + 100,
+                [points[i], points[i + 1]], "", [i + 1, (i + 1) % edges + 1], true, 1,
+                i == 2 ? [17] : null)).ToArray()
+            : [new RailTrack(100, points, "", Enumerable.Range(1, edges).Append(1).Select(i => (long)i).ToArray(),
+                true, 1, [0, new TravelPath(points).Length])];
+        var fixture = new Node3D();
+        AddChild(fixture);
+        var lens = new Camera3D { Position = new Vector3(0, 20, -15) };
+        fixture.AddChild(lens);
+        lens.LookAt(new Vector3(0, 0, 10));
+        var tram = new TramTraffic(fixture, _ => true, map);
+        map.AddGenerated(Vector2I.Zero, Block(streamed ? tracks[..^1] : tracks));
+        var last = float.NaN;
+        var arc = 0f;
+        var dwells = 0;
+        var moving = false;
+        var waitedForTrack = !streamed;
+        const int loadAt = 5400;
+        var lastPoint = CityData.Point(points[^2]);
+        var observer = new Vector3(0, 0, -15);
+        var stoppedFor = 0f;
+        var longestStop = 0f;
+        for (var tick = 0; tick < 14400; tick++)
+        {
+            if (streamed && tick == loadAt) map.AddGenerated(Vector2I.Right, Block([tracks[^1]]));
+            tram.Step(1f / 60, observer, lens, _ => true);
+            if (tram.Motion is not { } motion) continue;
+            var angle = Mathf.Atan2(motion.Point.Z, motion.Point.X);
+            if (!float.IsNaN(last)) arc += Mathf.AngleDifference(last, angle);
+            last = angle;
+            if (streamed && tick is > loadAt - 600 and < loadAt && motion.Speed < .1f &&
+                motion.Point.DistanceTo(lastPoint) < 14) waitedForTrack = true;
+            if (!streamed || tick >= loadAt)
+            {
+                stoppedFor = motion.Speed < .25f ? stoppedFor + 1f / 60 : 0;
+                longestStop = Math.Max(longestStop, stoppedFor);
+                if (moving && motion.Speed < .1f)
+                {
+                    dwells++;
+                    moving = false;
+                }
+            }
+            if (motion.Speed > 2) moving = true;
+        }
+        fixture.Free();
+        GD.Print($"Трамвай: {arc / Mathf.Tau:F2} круга, остановок {dwells}, самая долгая остановка после загрузки {longestStop:F1} с.");
+        return waitedForTrack && arc > 2 * Mathf.Tau && dwells >= 2 && longestStop < 7;
+
+        static float[] Point(int i)
+        {
+            var angle = (i % edges) * Mathf.Tau / edges;
+            return [45 * Mathf.Cos(angle), 0, 45 * Mathf.Sin(angle)];
+        }
+
+        static StreamGeometry Block(RailTrack[] rails) => new(new(), [], [], [], [], [], [], new StreamTurnRules([], []), rails);
     }
 
     private static string? Argument(string prefix) =>

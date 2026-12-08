@@ -36,7 +36,8 @@ internal sealed class TrafficLaneChange
 
     internal void SetTarget(float next, float speed, float maxDistance = float.PositiveInfinity)
     {
-        if (Mathf.IsEqualApprox(next, target) && (length > 0 || start.Slope == 0 && start.Curvature == 0)) return;
+        if (Mathf.IsEqualApprox(next, target) && (length > 0 && Remaining <= maxDistance ||
+            length == 0 && start.Slope == 0 && start.Curvature == 0)) return;
         start = Sample();
         target = next;
         progress = 0;

@@ -91,6 +91,75 @@ public partial class StreetGame
         static StreamGeometry Block(RoadInfo[] roads) => new(new(), roads, [], [], [], [], [], new StreamTurnRules([], []), []);
     }
 
+    internal static bool CheckMandatoryTurn(bool left, bool shortSegment = false)
+    {
+        var map = new CityData(new CityCenter(0, 0), 250, [], [], [], [], [], []);
+        var road = new RoadInfo("подход", "", 10.2f, 3, false, [-3.4f, 0, 3.4f], 13, false, false,
+            [[0, 0, 45], [0, 0, shortSegment ? 4 : 0]], -1, [shortSegment ? "короткий сегмент" : "выезд"], 1, 2, 1, "primary");
+        var connector = road with
+        {
+            Id = "короткий сегмент", From = 2, To = 4, Next = ["выезд"], Points = [[0, 0, 4], [0, 0, 0]]
+        };
+        var exit = new RoadInfo("выезд", "", 3.4f, 1, false, [0], 10, false, false,
+            [[0, 0, 0], [left ? -30 : 30, 0, 0]], -1, [], shortSegment ? 4 : 2, 3, 2, "residential");
+        var lane = left ? 2 : 0;
+        var target = left ? 0 : 2;
+        var appearance = NativeFleet.Instance.Pick(11, true);
+        var game = new StreetGame { city = map, trafficTurns = new TrafficTurns([]) };
+        var driver = new Driver { Appearance = appearance, Road = road, Path = road.TrafficPath,
+            Lane = lane, LaneChange = new TrafficLaneChange(road.Offsets[lane]), Travel = 35 };
+        try
+        {
+            map.AddGenerated(Vector2I.Zero, Block(shortSegment ? [road, connector, exit] : left ? [road] : [road, exit]));
+            if (!left)
+            {
+                var spawned = new Driver { Appearance = appearance, Road = road, Path = road.TrafficPath,
+                    Lane = lane, LaneChange = new TrafficLaneChange(road.Offsets[lane]), Travel = 35 };
+                if (!game.PrepareSpawnLane(spawned) || spawned.Lane != target ||
+                    spawned.LaneChange.Sample().Offset != road.Offsets[target])
+                {
+                    GD.Print($"Начальная полоса {spawned.Lane}, ожидается {target}.");
+                    return false;
+                }
+            }
+            for (int tick = 0; tick < 1800; tick++)
+            {
+                if (left && tick == 120) map.AddGenerated(Vector2I.Right, Block([exit]));
+                game.seconds = tick / 60f;
+                game.EnsureGuide(driver);
+                var stop = driver.Next == null ? driver.Travel : float.PositiveInfinity;
+                game.PrepareTrafficApproach(driver, tick % 10 == 0, (_, _) => tick >= 120, _ => tick >= 180, ref stop,
+                    out var reverseTo, out var speedLimit);
+                var desired = Mathf.Min(speedLimit, Mathf.Min(6, Mathf.Sqrt(8 * Mathf.Max(0, stop - driver.Travel - 1))));
+                var wasMoving = driver.Speed;
+                driver.Speed = Mathf.MoveToward(driver.Speed, desired, 3f / 60);
+                var step = TrafficAdvance(driver, 1f / 60, wasMoving, reverseTo);
+                AdvanceTraffic(driver, step, stop);
+                if (tick < 180 && driver.Travel != 35)
+                {
+                    GD.Print($"Машина начала движение до освобождения проезда: {tick}, {driver.Travel:F2} м.");
+                    return false;
+                }
+                if (tick < 120 && driver.LaneChange.Sample().Offset != road.Offsets[lane]) return false;
+                if (driver.Travel < driver.Path.Length || driver.Next == null) continue;
+                if (driver.Next == exit)
+                {
+                    if (driver.Exit?.AllowsLane(target) != true || driver.Lane != target ||
+                        Mathf.Abs(driver.LaneChange.Sample().Offset - road.Offsets[target]) >= .02f) return false;
+                    game.CrossTrafficEdge(driver, exit);
+                    return driver.Road == exit;
+                }
+                game.CrossTrafficEdge(driver, driver.Next);
+            }
+            GD.Print($"Поворот {(left ? "налево" : "направо")}: {driver.Travel:F2} м, полоса {driver.Lane}, " +
+                $"поперечное положение {driver.LaneChange.Sample().Offset:F3}, до перестроения {driver.LaneChange.Remaining:F3} м.");
+            return false;
+        }
+        finally { game.Free(); }
+
+        static StreamGeometry Block(RoadInfo[] roads) => new(new(), roads, [], [], [], [], [], new StreamTurnRules([], []), []);
+    }
+
     internal static bool CheckBusStop()
     {
         var road = new RoadInfo("остановка", "Улица", 7, 2, false, [-1.75f, 1.75f], 13, false, false,

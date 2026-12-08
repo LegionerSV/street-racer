@@ -66,6 +66,10 @@ public partial class TrafficRulesCheck : Node
         Check(courtyard is > 0 and <= 24, $"При наличии улицы въезд во двор редок: {courtyard} из 4000");
         Check(rightLane, "Слева перед перекрёстком можно ехать прямо или налево, а со средней полосы нельзя повернуть направо");
         Check(leftLane, "Справа перед перекрёстком можно ехать прямо или направо, а со средней полосы нельзя повернуть налево");
+        Check(StreetGame.CheckMandatoryTurn(false), "После освобождения полос машина завершает обязательный правый поворот");
+        Check(StreetGame.CheckMandatoryTurn(true), "После подгрузки выезда машина завершает обязательный левый поворот");
+        Check(StreetGame.CheckMandatoryTurn(false, shortSegment: true),
+            "Перестроение начинается до короткого сегмента и заканчивается перед поворотом");
         GD.Print($"Дворовые проезды на контрольном перекрёстке: {courtyard} из 4000");
         CheckTurnLanes();
         Check(StreetGame.CheckBusStop(), "Автобус останавливается у правого края, ждёт пять секунд и продолжает движение");

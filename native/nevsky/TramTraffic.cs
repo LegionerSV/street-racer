@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Godot;
 
-internal sealed class TramTraffic(Node3D owner, CityStream stream, CityData city)
+internal sealed class TramTraffic(Node3D owner, Func<Vector3, bool> isReady, CityData city)
 {
     private const float Half = TransitModels.TramLength * .5f;
     private sealed record Track(RailTrack Source, TravelPath Path, bool Reverse)
@@ -21,9 +21,9 @@ internal sealed class TramTraffic(Node3D owner, CityStream stream, CityData city
     private AnimatableBody3D? body;
     private StationPath? route;
     private readonly List<Track> legs = [];
-    private readonly HashSet<long> used = [];
     private float[] stops = [];
     private int stopIndex;
+    private float servedStop;
     private int network = -1;
     private int extendedAt = -1;
     private ILookup<long, Track>? starts;
@@ -45,6 +45,7 @@ internal sealed class TramTraffic(Node3D owner, CityStream stream, CityData city
             if (body == null) return;
         }
 
+        DropPassedTracks();
         var current = route!.Sample(station);
         if (current.Point.DistanceSquaredTo(player) > 430 * 430)
         {
@@ -66,7 +67,8 @@ internal sealed class TramTraffic(Node3D owner, CityStream stream, CityData city
             if (leaveAt > 0 && clock >= leaveAt)
             {
                 leaveAt = 0;
-                stopIndex++;
+                servedStop = stops[stopIndex];
+                do { stopIndex++; } while (stopIndex < stops.Length && stops[stopIndex] <= servedStop + .05f);
                 limit = stopIndex < stops.Length ? Mathf.Min(end, stops[stopIndex]) : end;
             }
         }
@@ -81,7 +83,7 @@ internal sealed class TramTraffic(Node3D owner, CityStream stream, CityData city
         var target = Mathf.Min(cruise, Mathf.Sqrt(4.5f * Mathf.Max(0, limit - station - .18f)));
         speed = Mathf.MoveToward(speed, target, delta * (speed > target ? 3.2f : 1.05f));
         var next = Mathf.Min(limit, station + speed * delta);
-        if (!stream.IsReady(route.Sample(next + Half).Point)) { next = station; speed = 0; }
+        if (!isReady(route.Sample(next + Half).Point)) { next = station; speed = 0; }
         station = next;
         Place();
         if (end - station < .45f && !Visible(current.Point, camera) &&
@@ -101,7 +103,7 @@ internal sealed class TramTraffic(Node3D owner, CityStream stream, CityData city
             .Where(item => item.At > Half)
             .Select(item => (item.Track, item.At, Frame: item.Track.Sample(item.At)))
             .Where(item => item.Frame.Point.DistanceSquaredTo(player) is >= 2500 and <= 125000 &&
-                stream.IsReady(item.Frame.Point))
+                isReady(item.Frame.Point))
             .OrderBy(item => Visible(item.Frame.Point, camera)).ThenBy(item => item.Frame.Point.DistanceSquaredTo(player))
             .Take(20);
         foreach (var (track, at, frame) in entries)
@@ -110,16 +112,13 @@ internal sealed class TramTraffic(Node3D owner, CityStream stream, CityData city
                 !clear(new TrafficFootprint(frame.Point, frame.Forward, TransitModels.TramLength, TransitModels.TramWidth)))
                 continue;
             legs.Clear();
-            used.Clear();
             legs.Add(track);
-            used.Add(track.Source.Id);
             Extend(at + 140, index);
             if (legs.Sum(leg => leg.Path.Length) - at < 90) continue;
 
             station = at;
+            servedStop = station + 8;
             BuildRoute();
-            stopIndex = Array.FindIndex(stops, stop => stop > station + 8);
-            if (stopIndex < 0) stopIndex = stops.Length;
             body = new AnimatableBody3D { Name = "CityTram", SyncToPhysics = false, CollisionLayer = 0, CollisionMask = 0 };
             body.AddChild(TransitModels.Tram());
             var height = TransitModels.TramHeight - .4f;
@@ -162,7 +161,7 @@ internal sealed class TramTraffic(Node3D owner, CityStream stream, CityData city
         {
             var last = legs[^1];
             var frame = last.Sample(last.Path.Length);
-            var next = index[last.End].Where(track => !used.Contains(track.Source.Id))
+            var next = index[last.End].Where(track => track.Source.Id != last.Source.Id || track.Reverse == last.Reverse)
                 .Select(track => (Track: track, Frame: track.Sample(0)))
                 .Where(item => item.Frame.Point.DistanceSquaredTo(frame.Point) < .7f * .7f &&
                     item.Frame.Forward.Dot(frame.Forward) > -.18f)
@@ -170,10 +169,23 @@ internal sealed class TramTraffic(Node3D owner, CityStream stream, CityData city
                 .Select(item => item.Track).FirstOrDefault();
             if (next == null) break;
             legs.Add(next);
-            used.Add(next.Source.Id);
             length += next.Path.Length;
         }
         return legs.Count > count;
+    }
+
+    private void DropPassedTracks()
+    {
+        var length = 0f;
+        var passed = 0;
+        while (passed + 1 < legs.Count && station - length - legs[passed].Path.Length > 30)
+            length += legs[passed++].Path.Length;
+        if (passed == 0) return;
+        legs.RemoveRange(0, passed);
+        station -= length;
+        servedStop -= length;
+        extendedAt = -1;
+        BuildRoute();
     }
 
     private void BuildRoute()
@@ -189,7 +201,10 @@ internal sealed class TramTraffic(Node3D owner, CityStream stream, CityData city
             points.AddRange(samples.Skip(points.Count == 0 ? 0 : 1).Select(CityData.Point));
             distance += leg.Path.Length;
         }
-        stops = markers.Distinct().Order().ToArray();
+        stops = markers.Order().ToArray();
+        // The same mapped stop can be present at both ends of a join.
+        stopIndex = Array.FindIndex(stops, stop => stop > servedStop + .05f);
+        if (stopIndex < 0) stopIndex = stops.Length;
         route = new StationPath(points, 1.5f);
     }
 
@@ -199,7 +214,7 @@ internal sealed class TramTraffic(Node3D owner, CityStream stream, CityData city
         var rear = route.Sample(station - TransitModels.TramBogieHalfBase).Point;
         var point = (front + rear) * .5f;
         var direction = (front - rear).Normalized();
-        var loaded = stream.IsReady(point);
+        var loaded = isReady(point);
         body!.Visible = loaded;
         body.CollisionLayer = loaded ? 4u : 0u;
         body.Transform = new Transform3D(Basis.LookingAt(direction), point);
