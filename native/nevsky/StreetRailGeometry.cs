@@ -57,6 +57,8 @@ internal sealed partial class StreetMapBuilder
             var firstBank = bridge ? ground(nodes[0].Position).Y : 0;
             var lastBank = bridge ? ground(nodes[^1].Position).Y : 0;
             var tram = way.Tag("railway") == "tram";
+            var stops = new List<int>();
+            if (tram && nodes[0].TramStop) stops.Add(0);
             var railHalfWidth = Math.Clamp(Number(way.Tag("gauge"), way.Tag("railway") == "narrow_gauge" ? 750 : 1520), 500, 2200) / 2000;
             var station = 0f;
             for (var i = 1; i < nodes.Length; i++)
@@ -98,6 +100,7 @@ internal sealed partial class StreetMapBuilder
                             railHalfWidth + .5f);
                 }
                 station += length;
+                if (tram && b.TramStop) stops.Add(points.Count - 1);
 
                 Vector3 PointAt(float t)
                 {
@@ -116,8 +119,14 @@ internal sealed partial class StreetMapBuilder
                     return p;
                 }
             }
-            if (points.Count >= 2 && way.Tag("railway") != "tram")
-                tracks.Add(new RailTrack(way.Id, points.Select(ArrayPoint).ToArray(), way.Tag("service"), way.Nodes));
+            if (points.Count >= 2)
+            {
+                var data = points.Select(ArrayPoint).ToArray();
+                var path = tram && stops.Count > 0 ? new TravelPath(data) : null;
+                var oneWay = way.Tag("oneway") switch { "yes" or "1" or "true" => 1, "-1" => -1, _ => 0 };
+                tracks.Add(new RailTrack(way.Id, data, way.Tag("service"), way.Nodes, tram, oneWay,
+                    path == null ? null : stops.Select(path.DistanceAt).Distinct().ToArray()));
+            }
 
             Vector3 RailNormal(int i)
             {

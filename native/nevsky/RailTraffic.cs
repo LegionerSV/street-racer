@@ -28,7 +28,7 @@ internal sealed class RailTraffic
     }
 
     private static IEnumerable<Line> BuildLines(IEnumerable<RailTrack> tracks) => tracks
-        .Where(t => string.IsNullOrEmpty(t.Service) && t.Points.Length > 1)
+        .Where(t => !t.Tram && string.IsNullOrEmpty(t.Service) && t.Points.Length > 1)
         .Select(t => new Line(t, new TravelPath(t.Points))).Where(t => t.Path.Length >= 300);
 
     internal void Step(float dt, Vector3 player, Camera3D camera)

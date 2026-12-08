@@ -6,7 +6,8 @@ using Godot;
 internal sealed record StreetProp(string Id, string Kind, string? Fence, float[] Point, float Heading, float Length, float Rise,
     float Height = 0, float Width = 0, bool CustomVisual = false, BridgeLamp LampModel = BridgeLamp.None,
     bool GraniteParapet = false, bool SlenderRailing = false, string? Text = null);
-internal sealed record RailTrack(long Id, float[][] Points, string Service, long[] Nodes);
+internal sealed record RailTrack(long Id, float[][] Points, string Service, long[] Nodes,
+    bool Tram = false, int OneWay = 0, float[]? Stops = null);
 
 internal sealed class CityDecoration
 {

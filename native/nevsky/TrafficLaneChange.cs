@@ -28,13 +28,19 @@ internal sealed class TrafficLaneChange
         target = initial.Offset;
     }
 
+    internal float Remaining => length - progress;
+    internal float Target => target;
+
+    internal static float Distance(float displacement, float speed) =>
+        Mathf.Max(14, Mathf.Max(speed * 2.15f, Mathf.Abs(displacement) * 5));
+
     internal void SetTarget(float next, float speed, float maxDistance = float.PositiveInfinity)
     {
         if (Mathf.IsEqualApprox(next, target) && (length > 0 || start.Slope == 0 && start.Curvature == 0)) return;
         start = Sample();
         target = next;
         progress = 0;
-        length = Mathf.Min(maxDistance, Mathf.Max(14, Mathf.Max(speed * 2.15f, Mathf.Abs(target - start.Offset) * 5)));
+        length = Mathf.Min(maxDistance, Distance(target - start.Offset, speed));
         c1 = start.Slope * length;
         c2 = .5f * start.Curvature * length * length;
         var displacement = target - start.Offset - c1 - c2;

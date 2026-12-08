@@ -1525,6 +1525,7 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
         RoadTapers tapers, Func<RoadSegment, bool, (Vector3? Site, Vector3? Gantry)>? signalSites = null)
     {
         var edges = new List<RoadInfo>();
+        var laneTurns = new Dictionary<(long Way, bool Reverse), LaneTurn[]>();
         foreach (var segment in segments)
         {
             if (segment.Plan.Lanes.Travels(false)) Add(segment, false);
@@ -1557,6 +1558,8 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
             speed = Math.Clamp(speed * (speedTag.Contains("mph", StringComparison.OrdinalIgnoreCase) ? 1.609344f : 1), 5, 36);
             var name = way.Tag("name");
             var offsets = plan.Lanes.Offsets(back);
+            if (!laneTurns.TryGetValue((way.Id, back), out var turnsForDirection))
+                laneTurns[(way.Id, back)] = turnsForDirection = LaneTurns(way, plan.Lanes, back, includeReverse: true);
             var before = s.Index == 0 && tapers.AtEnd(plan, false) is { LaneMerge: true } start ? start.Other : 0;
             var after = s.Index + 1 == plan.Points.Length - 1 && tapers.AtEnd(plan, true) is { LaneMerge: true } end ? end.Other : 0;
             edges.Add(new RoadInfo($"{way.Id}/{from}/{to}/{s.Index}", name.Length == 0 ? "Безымянная улица" : name,
@@ -1565,6 +1568,8 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
                 plan.Lanes.Shared)
             {
                 Reverse = back,
+                BusStop = target?.BusStop == true,
+                TurnLanes = turnsForDirection.Length > 0 ? turnsForDirection : null,
                 TaperFrom = back ? after : before,
                 TaperTo = back ? before : after,
                 SignalSite = location?.Site,

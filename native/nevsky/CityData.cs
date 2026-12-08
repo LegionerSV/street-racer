@@ -17,6 +17,8 @@ internal sealed record RoadInfo(string Id, string Name, float Width, int Lanes, 
     internal long TaperFrom { get; init; }
     internal long TaperTo { get; init; }
     internal bool Reverse { get; init; }
+    internal bool BusStop { get; init; }
+    internal StreetMapBuilder.LaneTurn[]? TurnLanes { get; init; }
     internal float[][]? LaneVariation { get; init; }
     internal float[]? PavementWidths { get; init; }
     internal Vector3? SignalSite { get; init; }

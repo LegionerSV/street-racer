@@ -97,16 +97,21 @@ public partial class StreetGame
         else parked.Push(vehicle);
     }
 
-    private bool ClearTrafficPosition(TrafficFootprint candidate, Driver? skip = null)
+    private bool ClearTramPosition(TrafficFootprint candidate) => ClearTrafficPosition(candidate, null, includeTram: false);
+
+    private bool ClearTrafficPosition(TrafficFootprint candidate, Driver? skip = null, bool includeTram = true)
     {
         var player = car!;
         var playerHeading = (-player.Basis.Z with { Y = 0 }).Normalized();
         if (TrafficFlow.Overlaps(candidate, new TrafficFootprint(player.Position, playerHeading, 4.3f, 1.88f))) return false;
+        if (includeTram && trams?.Motion is { } tram && TrafficFlow.Overlaps(candidate,
+            new TrafficFootprint(tram.Point, tram.Forward, TransitModels.TramLength, TransitModels.TramWidth))) return false;
         foreach (var driver in traffic)
         {
             if (driver == skip) continue;
-            if (candidate.Point.DistanceSquaredTo(driver.Point) > 14 * 14 &&
-                candidate.Point.DistanceSquaredTo(driver.Observed.Point) > 14 * 14) continue;
+            var reach = Mathf.Max(14, (candidate.Length + driver.Appearance.Spec.Length) * .5f + 2.5f);
+            if (candidate.Point.DistanceSquaredTo(driver.Point) > reach * reach &&
+                candidate.Point.DistanceSquaredTo(driver.Observed.Point) > reach * reach) continue;
             var other = Footprint(driver);
             if (TrafficFlow.Overlaps(candidate, other)) return false;
             if (driver.Vehicle is { Visible: true, VisualOnly: false } &&

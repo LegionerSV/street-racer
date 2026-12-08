@@ -62,6 +62,13 @@ public partial class TrafficRulesCheck : Node
             "Отмена снимает выбор полосы при исчезновении продолжения");
         Check(StreetGame.CheckTrafficGraph(),
             "При подгрузке перекрёстка водитель сохраняет выбранный выезд и обновляет число доступных направлений");
+        var (courtyard, rightLane, leftLane) = StreetGame.CheckTrafficApproach();
+        Check(courtyard is > 0 and <= 24, $"При наличии улицы въезд во двор редок: {courtyard} из 4000");
+        Check(rightLane, "Слева перед перекрёстком можно ехать прямо или налево, а со средней полосы нельзя повернуть направо");
+        Check(leftLane, "Справа перед перекрёстком можно ехать прямо или направо, а со средней полосы нельзя повернуть налево");
+        GD.Print($"Дворовые проезды на контрольном перекрёстке: {courtyard} из 4000");
+        CheckTurnLanes();
+        Check(StreetGame.CheckBusStop(), "Автобус останавливается у правого края, ждёт пять секунд и продолжает движение");
         CheckRamp();
         CheckSingleLaneWidth();
         CheckStreetSigns();
@@ -70,6 +77,41 @@ public partial class TrafficRulesCheck : Node
         await CheckVisualGrounding();
         GD.Print(failures == 0 ? "PASS: правила спавна, полос и обгона" : $"FAIL: правил трафика {failures}");
         GetTree().Quit(failures == 0 ? 0 : 1);
+    }
+
+    private void CheckTurnLanes()
+    {
+        var approach = new RoadInfo("подход", "", 10.2f, 3, false, [-3.4f, 0, 3.4f], 13, false, false,
+            [[0, 0, 20], [0, 0, 0]], -1, [], 1, 2, 1, "primary");
+        var right = approach with { Way = 2, Points = [[0, 0, 0], [20, 0, 0]] };
+        var through = approach with { Points = [[0, 0, 0], [0, 0, -20]] };
+        var only = approach with { Offsets = [0] };
+        var tagged = approach with { TurnLanes = [StreetMapBuilder.LaneTurn.Through,
+            StreetMapBuilder.LaneTurn.Through | StreetMapBuilder.LaneTurn.Right, StreetMapBuilder.LaneTurn.Right] };
+        var partial = tagged with { TurnLanes = [StreetMapBuilder.LaneTurn.Through,
+            StreetMapBuilder.LaneTurn.Through, StreetMapBuilder.LaneTurn.None] };
+        var reverse = partial with { TurnLanes = [StreetMapBuilder.LaneTurn.Through,
+            StreetMapBuilder.LaneTurn.Through, StreetMapBuilder.LaneTurn.Reverse] };
+        Check(TrafficRouting.Describe(only, right, true).Lanes == 1, "С одной полосы возможен разрешённый поворот");
+        Check(TrafficRouting.Describe(tagged, right, true).Lanes == 6 &&
+            TrafficRouting.Describe(tagged, through, true).Lanes == 3 &&
+            TrafficRouting.Describe(tagged, through, false).Lanes == 7,
+            "Разметка позволяет поворот из двух размеченных полос и действует на перекрёстке");
+        var pair = TrafficRouting.Describe(tagged, right, true);
+        var slip = right with { Category = "primary_link", Points = [[0, 0, 0], [8, 0, -27]] };
+        Check(pair.DepartureLane(1) == 1 && pair.DepartureLane(2) == 2 &&
+            TrafficRouting.Describe(tagged, slip, true).Lanes == 6,
+            "Параллельные повороты сохраняют порядок полос и учитывают пологий съезд с разметкой");
+        Check(TrafficRouting.Describe(partial, right, true).Lanes == 4 &&
+            TrafficRouting.Describe(reverse, right, true).Lanes == 0,
+            "Неизвестная крайняя полоса допускает поворот, а полоса для разворота — нет");
+        var access = right with { Category = "service" };
+        var exit = TrafficRouting.Describe(approach, access, true);
+        Check(TrafficRouting.Choose(approach, [exit], 1, false, false)?.Road == access &&
+            TrafficRouting.Choose(approach, [exit], 1, false, true) == null &&
+            TrafficRouting.Choose(approach, [exit], 1, true, false) == null &&
+            TrafficRouting.Choose(approach, [], 1, false, false) == null,
+            "Двор допустим для машины при единственном выезде; при неполной карте водитель ждёт улицу");
     }
 
     private void CheckRamp()

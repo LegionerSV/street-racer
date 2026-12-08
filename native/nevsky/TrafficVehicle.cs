@@ -8,6 +8,8 @@ using Godot;
 internal sealed record VehicleSpec(string Id, string Kind, float Length, float Width, float Height, float Wheelbase,
     float Track, float WheelRadius, float RideHeight, bool Aged, int[] Weights)
 {
+    internal float AxleCenter { get; init; }
+
     internal float Mass => Id switch
     {
         "trail-suv" => 1600,
@@ -22,6 +24,7 @@ internal sealed record VehicleSpec(string Id, string Kind, float Length, float W
         "delivery-van" => 2150,
         "small-truck" => 2420,
         "box-truck" => 4280,
+        "nefaz-5299-40-57" => 11500,
         _ => 1200,
     };
 
@@ -44,6 +47,9 @@ internal sealed class NativeFleet
     private const string Folder = "res://assets/traffic/";
     private static NativeFleet? shared;
     internal static NativeFleet Instance => shared ??= new NativeFleet();
+    internal static TrafficAppearance Bus { get; } = new(
+        new VehicleSpec("nefaz-5299-40-57", "bus", 12.4f, 2.55f, 3.2f, 5.84f, 2.088f, .477f, .495f, false, [0, 0])
+            { AxleCenter = .33f }, new Color("#25b8c6"), false);
     private static readonly string[] Colors =
         ["#c5c8c7", "#b2b6b8", "#343b42", "#e3e0d7", "#384d63", "#704339", "#647567", "#a29680"];
     private readonly VehicleSpec[] specs;
@@ -111,6 +117,7 @@ internal sealed class NativeFleet
                 throw new InvalidDataException("Отсутствует модель " + spec.Id);
         var model = scene.Instantiate<Node3D>();
         VehicleMaterials.Apply(model, color, aged);
+        if (spec.Kind == "bus") TransitModels.AddDestination(model, "АВТОБУС");
         return model;
     }
 }
@@ -416,14 +423,15 @@ internal partial class TrafficVehicle : RigidBody3D
             hit.Count > 0 && ((Vector3)hit["normal"]).Y >= .6f;
         var half = forward * (Spec.Wheelbase * .5f);
         var lateral = perpendicular * (Spec.Track * .5f);
-        var frontLeft = Height(point + half - lateral);
-        var frontRight = Height(point + half + lateral);
-        var backLeft = Height(point - half - lateral);
-        var backRight = Height(point - half + lateral);
+        var axles = point + forward * Spec.AxleCenter;
+        var frontLeft = Height(axles + half - lateral);
+        var frontRight = Height(axles + half + lateral);
+        var backLeft = Height(axles - half - lateral);
+        var backRight = Height(axles - half + lateral);
         forward.Y = (frontLeft + frontRight - backLeft - backRight) / (2 * Spec.Wheelbase);
         perpendicular.Y = (frontRight + backRight - frontLeft - backLeft) / (2 * Spec.Track);
         var basis = new Basis(perpendicular.Normalized(), perpendicular.Cross(forward).Normalized(), -forward.Normalized()).Orthonormalized();
-        point.Y = (supports == 0 ? point.Y : sum / supports) + Spec.RideHeight;
+        point.Y = (supports == 0 ? point.Y : sum / supports - forward.Y * Spec.AxleCenter) + Spec.RideHeight;
         return (new Transform3D(basis, point), supports);
     }
 

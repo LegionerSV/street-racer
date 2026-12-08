@@ -2,4 +2,8 @@
 bin/
 obj/
 assets/city/
-assets/traffic/
+assets/traffic/*
+!assets/traffic/nefaz-5299-40-57.glb
+!assets/traffic/nefaz-5299-40-57.glb.import
+!assets/traffic/lvyonok-71-911em.glb
+!assets/traffic/lvyonok-71-911em.glb.import

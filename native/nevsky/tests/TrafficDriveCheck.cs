@@ -55,6 +55,65 @@ public partial class StreetGame
             new(new(), roads, [], [], [], [], [], new StreamTurnRules(rules, []), []);
     }
 
+    internal static (int Courtyard, bool RightLane, bool LeftLane) CheckTrafficApproach()
+    {
+        var map = new CityData(new CityCenter(0, 0), 250, [], [], [], [], [], []);
+        var road = new RoadInfo("улица", "Улица", 10.2f, 3, false, [-3.4f, 0, 3.4f], 14, false, false,
+            [[0, 0, 100], [0, 0, 0]], -1, [], 1, 2, 10, "primary");
+        var straight = Exit("прямо", 3, 0, -40, "primary");
+        var right = Exit("направо", 4, 25, 0, "residential");
+        var left = Exit("налево", 5, -25, 0, "residential");
+        var courtyard = Exit("двор", 6, 25, 0, "service");
+        var game = new StreetGame { city = map, trafficTurns = new TrafficTurns([]) };
+        try
+        {
+            map.AddGenerated(Vector2I.Zero, Block([road, straight, courtyard]));
+            var count = Enumerable.Range(1, 4000).Count(id => Pick(id, 10, 2) == courtyard);
+            map.RemoveGenerated(Vector2I.Zero);
+            map.AddGenerated(Vector2I.Zero, Block([road, straight, right, left]));
+            var late = Enumerable.Range(1, 100).Select(id => (Left: Pick(id, 88, 0),
+                Center: Pick(id, 88, 1), Right: Pick(id, 88, 2))).ToArray();
+            return (count,
+                late.All(x => x.Left != right && x.Center == straight) && late.Any(x => x.Right == right),
+                late.All(x => x.Right != left && x.Center == straight) && late.Any(x => x.Left == left));
+        }
+        finally { game.Free(); }
+
+        RoadInfo? Pick(int id, float station, int lane) => game.SelectContinuation(new Driver
+        {
+            Id = id, Road = road, Path = road.TrafficPath, Travel = station, Lane = lane, Speed = 12,
+            LaneChange = new TrafficLaneChange(road.Offsets[lane]), Appearance = NativeFleet.Instance.Pick(id, true)
+        })?.Road;
+
+        RoadInfo Exit(string id, long node, float x, float z, string category) => new(id, id, 3.4f, 1, false,
+            [0], 12, false, false, [[0, 0, 0], [x, 0, z]], -1, [], 2, node, node * 10, category);
+
+        static StreamGeometry Block(RoadInfo[] roads) => new(new(), roads, [], [], [], [], [], new StreamTurnRules([], []), []);
+    }
+
+    internal static bool CheckBusStop()
+    {
+        var road = new RoadInfo("остановка", "Улица", 7, 2, false, [-1.75f, 1.75f], 13, false, false,
+            [[0, 0, 50], [0, 0, 0]], -1, [], 1, 2, 1, "primary") { BusStop = true };
+        var driver = new Driver { Appearance = NativeFleet.Bus, Road = road, Path = road.TrafficPath,
+            Lane = 1, LaneChange = new TrafficLaneChange(1.75f), Travel = 30, Speed = 7 };
+        var approaches = BusStopLimit(driver, 10) == 49 && driver.BusDeparture == 0;
+        driver.LaneChange = new TrafficLaneChange(-1.75f);
+        var passesOnInnerLane = float.IsPositiveInfinity(BusStopLimit(driver, 10));
+        driver.LaneChange = new TrafficLaneChange(1.75f);
+        driver.Travel = 48;
+        driver.Speed = 0;
+        var dwells = BusStopLimit(driver, 11) == 49 && BusStopLimit(driver, 15.9f) == 49;
+        var departs = float.IsPositiveInfinity(BusStopLimit(driver, 16)) && float.IsPositiveInfinity(BusStopLimit(driver, 17));
+        driver.DistanceDriven = 60;
+        driver.Road = road with { BusStop = false };
+        var noStop = float.IsPositiveInfinity(BusStopLimit(driver, 18));
+        driver.Road = road;
+        driver.Exit = new TrafficExit(road, StreetMapBuilder.LaneTurn.Left, 1);
+        var incompatible = float.IsPositiveInfinity(BusStopLimit(driver, 18));
+        return approaches && passesOnInnerLane && dwells && departs && noStop && incompatible;
+    }
+
     private bool BeginTrafficDriveCheck()
     {
         var args = OS.GetCmdlineUserArgs();
@@ -179,6 +238,8 @@ public partial class StreetGame
         private float station = 12, driveTime, timed, throttleTime, speedSum, topSpeed, heldTime;
         private float nextReport, originalStation, measureAt = -1;
         private int samples, captures, followingCount, opposingCount;
+        private int turns, wrongLaneTurns, courtyardEntries, streetTransitions, visibleBuses;
+        private readonly HashSet<int> seenBuses = [];
         private long previousFrame;
         private bool done;
         private bool canalReached;
@@ -199,6 +260,23 @@ public partial class StreetGame
         internal void TrafficStep(long start)
         {
             if (measureAt >= 0 && !done) trafficSteps.Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+        }
+
+        internal void Crossing(Driver driver, TrafficExit exit)
+        {
+            if (measureAt < 0 || done) return;
+            if (!TrafficRouting.IsAccess(driver.Road) && driver.Road.Way != exit.Road.Way)
+            {
+                streetTransitions++;
+                if (TrafficRouting.IsAccess(exit.Road)) courtyardEntries++;
+            }
+            if (exit.Turn == StreetMapBuilder.LaneTurn.Through) return;
+            turns++;
+            var offset = driver.LaneChange.Sample().Offset;
+            var lane = TrafficRouting.NearestLane(driver.Road, TrafficRouting.AllLanes(driver.Road), offset);
+            if (exit.AllowsLane(lane) && Mathf.Abs(driver.Road.Offsets[lane] - offset) < .35f) return;
+            wrongLaneTurns++;
+            Write("wrong-lane-turn", new { driver.Id, from = driver.Road.Id, into = exit.Road.Id, lane, offset, allowed = exit.Lanes });
         }
 
         internal void Tick(StreetGame game, float dt)
@@ -282,6 +360,11 @@ public partial class StreetGame
                     else if (driver.Forward.Dot(nose) > .45f) followingCount++;
                 }
                 var carSpeed = vehicle.Freeze ? driver.Speed : vehicle.LinearVelocity.Length();
+                if (driver.Bus && ahead > 0 && seenBuses.Add(driver.Id))
+                {
+                    if (visibleBuses++ == 0) _ = Capture(game, "bus");
+                    Write("bus", new { driver.Id, road = driver.Road.Id, speed = carSpeed });
+                }
                 if (ahead is > 0 and < 145 && carSpeed < .65f && stopped.Add(driver.Id))
                 {
                     Write("traffic-stop", new { id = driver.Id, station = driver.Travel, road = driver.Road.Id,
@@ -397,7 +480,8 @@ public partial class StreetGame
             var complete = cityDrive ? canalPassed : timed >= duration;
             var result = new { complete, timed, meters = station - originalStation, throttleTime, heldTime,
                 meanKmh = 3.6f * speedSum / samples, peakKmh = 3.6f * topSpeed, peakWithRunUpKmh = runPeak * 3.6f, opposingCount, followingCount,
-                stops = stopped.Count, p95FrameMs = Percentile(frames, .95), p99FrameMs = Percentile(frames, .99),
+                stops = stopped.Count, turns, wrongLaneTurns, streetTransitions, courtyardEntries, visibleBuses,
+                p95FrameMs = Percentile(frames, .95), p99FrameMs = Percentile(frames, .99),
                 p95TrafficMs = Percentile(trafficSteps, .95), p99TrafficMs = Percentile(trafficSteps, .99) };
             Write("finish", result);
             GD.Print(JsonSerializer.Serialize(result));

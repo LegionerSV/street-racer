@@ -6,13 +6,13 @@ using Godot;
 internal sealed partial class StreetMapBuilder
 {
     [Flags]
-    internal enum LaneTurn { None = 0, Through = 1, Left = 2, Right = 4 }
+    internal enum LaneTurn { None = 0, Through = 1, Left = 2, Right = 4, Reverse = 8 }
 
     internal static bool IsMarkedCrossing(MapPoint node, bool crossingPath) =>
         node.Crossing is not ("no" or "unmarked") && node.CrossingMarkings is not ("no" or "unmarked") &&
         (node.Highway == "crossing" || crossingPath);
 
-    internal static LaneTurn[] LaneTurns(MapWay way, StreamLanes lanes, bool reverse)
+    internal static LaneTurn[] LaneTurns(MapWay way, StreamLanes lanes, bool reverse, bool includeReverse = false)
     {
         var text = way.Tag(reverse ? "turn:lanes:backward" : "turn:lanes:forward");
         if (text.Length == 0 && lanes.OneWay == (reverse ? -1 : 1)) text = way.Tag("turn:lanes");
@@ -21,7 +21,7 @@ internal sealed partial class StreetMapBuilder
         if (definitions.Length != (reverse ? lanes.Backward : lanes.Forward)) return [];
         return definitions.Select(ParseLane).ToArray();
 
-        static LaneTurn ParseLane(string definition)
+        LaneTurn ParseLane(string definition)
         {
             var result = LaneTurn.None;
             foreach (var value in definition.Split(';'))
@@ -31,6 +31,7 @@ internal sealed partial class StreetMapBuilder
                     "through" => LaneTurn.Through,
                     "left" or "slight_left" or "sharp_left" => LaneTurn.Left,
                     "right" or "slight_right" or "sharp_right" => LaneTurn.Right,
+                    "reverse" when includeReverse => LaneTurn.Reverse,
                     _ => LaneTurn.None
                 };
                 if (turn == LaneTurn.None) return LaneTurn.None;
