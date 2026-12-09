@@ -78,7 +78,7 @@ public partial class StreetGame
         timing = HudLabel(.5f, 0, -230, 22, 230, 90, 19);
         raceCountdown = RaceText("RaceCountdown", .5f, .43f, -300, -70, 300, 70, 104);
         maneuver = RaceText("RaceManeuver", .5f, 0, -220, 105, 220, 166, 35);
-        checkpointNotice = RaceText("RaceCheckpointNotice", .5f, 0, -250, 105, 250, 156, 23);
+        checkpointNotice = RaceText("RaceCheckpointNotice", .5f, 0, -250, 170, 250, 207, 23);
         invitation = HudLabel(.5f, 1, -270, -124, 270, -70, 18);
         roadWait = HudLabel(.5f, .5f, -240, -19, 240, 26, 20);
         roadWait.Text = "Подготовка дороги…";
@@ -512,6 +512,7 @@ public partial class StreetGame
         settingsPage = SettingsPage.None;
         Menu("Пауза");
         MenuButton("Продолжить", Resume, true);
+        if (race != null) MenuButton("Рестарт", RestartRace);
         MenuButton("Настройки", ShowSettings);
         MenuButton(AndroidMenu ? "Восстановить машину" : "Восстановить машину (R)", RecoverFromMenu);
         if (race != null) MenuButton("Покинуть заезд", () => { EndRace(); Resume(); });
@@ -521,7 +522,7 @@ public partial class StreetGame
 
     private void RecoverFromMenu()
     {
-        if (!focus || car == null) return;
+        if (!focus || car == null || RaceHoldsCar) return;
         Recover();
         DiscontinueRacePosition();
         Resume();

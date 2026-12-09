@@ -17,6 +17,9 @@ public partial class StreetGame
         internal RacerTraits Traits => Driver.Traits;
         internal Color Color;
         internal float Lane;
+        internal float PassLane, PassUntil, RoadAt;
+        internal (float Left, float Right)? PassingBounds;
+        internal readonly List<RivalObstacle> Obstacles = [];
         internal float SurfaceAt;
         internal bool Physical;
         internal (Vector3 Linear, Vector3 Angular)? HeldMotion;
@@ -28,6 +31,7 @@ public partial class StreetGame
     public string VerificationRaceState() => TestRun ? $"{stage}, отсчёт {race?.Countdown:F2}, ожидание дороги {streamHolding}" : "";
     private RaceInfo? nearby;
     private TravelPath? racePath;
+    private (float Station, float Lane)[]? raceGrid;
     private RaceTurn[] raceTurns = [];
     private Node3D? raceMarkers;
     private Node3D? raceGate;
@@ -117,46 +121,77 @@ public partial class StreetGame
     private void BeginNearbyRace()
     {
         if (car == null || stream == null || nearby == null || race != null) return;
-        var route = nearby;
-        var start = CityData.Point(route.Points[0]);
-        if (!stream.IsReady(start)) return;
-        var tangent = (CityData.Point(route.Points[1]) - start).Normalized();
-        var yaw = Mathf.Atan2(-tangent.X, -tangent.Z);
-        var pose = start + Vector3.Up * .88f;
-        ResetCar([pose.X, pose.Y, pose.Z, yaw]);
+        StartRace(nearby);
+    }
+
+    private void RestartRace()
+    {
+        if (!focus || race == null || car == null) return;
+        StartRace(race.Route, racers.Select(racer => racer.Traits).ToArray(), raceGrid);
+        Resume();
+    }
+
+    private void StartRace(RaceInfo route, RacerTraits[]? traits = null, (float Station, float Lane)[]? startingGrid = null)
+    {
+        if (car == null || stream == null) return;
+        var line = new StationPath(route.Points.Select(CityData.Point), 7f);
+        var start = line.Sample(0);
+        var grid = startingGrid ?? RaceRun.Grid(Section(7), Section(0));
+        if (grid.Any(slot => !stream.InBounds(line.Sample(slot.Station).Point)))
+            grid = RaceRun.Grid(null, Section(0));
+        var pose = start.Point + start.Forward.Cross(Vector3.Up) * grid[^1].Lane + Vector3.Up * .88f;
+        var yaw = Mathf.Atan2(-start.Forward.X, -start.Forward.Z);
+        if (race != null) EndRace();
+        ResetCar([pose.X, pose.Y, pose.Z, yaw], raceStart: true);
         ReleaseDrivingInput();
         race = new RaceRun(route);
+        raceGrid = grid;
         racePath = new TravelPath(route.Points);
         raceTurns = RaceTurn.Along(racePath, route);
         raceTravel = 0;
         checkpointAt = double.NegativeInfinity;
-        var line = new StationPath(route.Points.Select(CityData.Point), 7f);
         racePrevious = pose;
         racePosition = 4;
         rosterAt = 0;
-        car.Freeze = true;
         var colors = new[] { Colors.OrangeRed, Colors.Goldenrod, Colors.Violet };
         for (int i = 0; i < 3; i++)
         {
             var vehicle = NativeFleet.Instance.Racer(colors[i], stream.WaterLevel);
+            vehicle.Freeze = true;
             AddChild(vehicle);
             var racer = new Racer
             {
                 Vehicle = vehicle, Number = i + 1, Color = colors[i],
-                Driver = new RivalDriver(line, route.Laps, RacerTraits.Create(random), 18 + i * 13),
+                Driver = new RivalDriver(line, route.Laps, traits?[i] ?? RacerTraits.Create(random), grid[i].Station),
+                Lane = grid[i].Lane,
             };
             racers.Add(racer);
             racer.Driver.Place(vehicle, racer.Lane);
-            vehicle.Freeze = true;
             vehicle.Visible = stream.IsReady(vehicle.Position);
             vehicle.CollisionLayer = vehicle.Visible ? 4u : 0u;
+        }
+        for (var i = traffic.Count - 1; i >= 0; i--)
+        {
+            var t = traffic[i];
+            var point = t.Vehicle?.Position ?? t.Point;
+            if (point.DistanceSquaredTo(pose) >= 5 * 5 &&
+                racers.All(racer => point.DistanceSquaredTo(racer.Vehicle.Position) >= 5 * 5)) continue;
+            ReleaseTrafficBody(t);
+            traffic.RemoveAt(i);
         }
         mini.Route = route;
         if (raceMarkers != null)
             foreach (var marker in raceMarkers.GetChildren().OfType<Node3D>())
                 if (marker != raceGate) marker.Hide();
         checkpointIndex = 0;
+        checkpoint = null;
         RefreshCheckpoint();
+
+        RaceCheckpoint? Section(float station)
+        {
+            var (point, forward) = line.Sample(station);
+            return RaceCheckpoint.At(point - forward, point, city!.Near(point, 1));
+        }
     }
 
     private void DiscontinueRacePosition()
@@ -185,6 +220,11 @@ public partial class StreetGame
         }
         if (waiting)
         {
+            foreach (var racer in racers)
+            {
+                racer.Vehicle.Visible = stream!.IsReady(racer.Vehicle.Position);
+                racer.Vehicle.CollisionLayer = racer.Vehicle.Visible ? 4u : 0u;
+            }
             if (race.Countdown <= 0) { ReleaseDrivingInput(); car.Freeze = false; }
             return;
         }
@@ -207,15 +247,63 @@ public partial class StreetGame
                 Math.Sign(pastTurn) == Math.Sign(nextTurn)) side = -Math.Sign(nextTurn);
             var lane = side * (1.4f + .8f * traits.Accuracy) +
                 Mathf.Sin(at * .035f + i * 2.17f) * (1 - traits.Accuracy) * .8f;
-            racer.Lane = Mathf.MoveToward(racer.Lane, lane, dt * 1.5f);
             var position = racer.Driver.PositionForGap(racer.Vehicle, racer.Physical, racer.Lane);
-            var lead = traffic.Select(t => t.Vehicle is { Visible: true, VisualOnly: false } body ? body.Position : t.Point)
-                .Concat(racers.Where(r => r != racer && r.Vehicle.Visible).Select(r => r.Vehicle.Position))
-                .Select(point => point - position)
-                .Where(rel => Mathf.Abs(rel.Y) < 2 && rel.Dot(current.Forward) > 0 &&
-                    Mathf.Abs(rel.Dot(current.Forward.Cross(Vector3.Up))) < 2.1f)
-                .Select(rel => rel.Dot(current.Forward)).DefaultIfEmpty(100).Min();
+            var across = current.Forward.Cross(Vector3.Up);
+            var speed = racer.Speed;
+            var reach = Mathf.Clamp(18 + speed * 1.2f, 20, 52);
+            var obstacles = racer.Obstacles;
+            obstacles.Clear();
+            foreach (var t in traffic)
+            {
+                var motion = t.Vehicle?.Motion(t.Point, t.Forward, t.Speed) ?? new TrafficMotion(t.Point, t.Forward, t.Speed);
+                AddObstacle(motion.Point, motion.Forward * motion.Speed);
+            }
+            foreach (var other in racers)
+                if (other != racer && !other.Driver.Finished)
+                    AddObstacle(other.Driver.PositionForGap(other.Vehicle, other.Physical, other.Lane),
+                        other.Physical ? other.Vehicle.LinearVelocity : other.Driver.Sample(other.Distance).Forward * other.Speed);
+            AddObstacle(car.Position, car.LinearVelocity);
+            var currentLane = (position - current.Point).Dot(across);
+            var lead = RivalDriver.Lead(obstacles, currentLane);
+            if (seconds >= racer.RoadAt && (lead < reach || racer.PassUntil > 0))
+            {
+                racer.RoadAt = seconds + .20f;
+                var point = current.Point + current.Forward * 2;
+                var roads = city!.Near(point, 1).ToArray();
+                var span = RaceCheckpoint.At(current.Point, point, roads);
+                var edge = roads.Any(road => (road.Bridge || road.Tunnel) &&
+                    road.Points.Any(p => CityData.Point(p).DistanceSquaredTo(point) < 22 * 22)) ? -1.05f : .65f;
+                racer.PassingBounds = span is { } mapped && mapped.Width + 2 * edge > 0
+                    ? (mapped.Left - edge, mapped.Right + edge) : null;
+            }
+            if (racer.PassingBounds is { } bounds && Mathf.Abs(nextTurn) < .30f &&
+                Mathf.Abs(pastTurn) < .35f)
+            {
+                if (at < racer.PassUntil ||
+                    racer.PassUntil > 0 && obstacles.Any(o => Mathf.Abs(o.Ahead) < 7 && Mathf.Abs(o.Lane - lane) < 2.6f))
+                    lane = Mathf.Clamp(racer.PassLane, bounds.Left, bounds.Right);
+                else
+                {
+                    racer.PassUntil = 0;
+                    if (RivalDriver.PassingLane(obstacles, currentLane, speed, bounds.Left, bounds.Right, reach) is { } passLane)
+                    {
+                        racer.PassLane = lane = passLane;
+                        racer.PassUntil = at + Mathf.Clamp(lead + 8, 12, 42);
+                    }
+                }
+            }
+            else racer.PassUntil = 0;
+            racer.Lane = Mathf.MoveToward(racer.Lane, lane, dt * (racer.PassUntil > 0 ? 4.5f : 1.5f));
             DriveRival(racer, lead, dt);
+
+            void AddObstacle(Vector3 point, Vector3 velocity)
+            {
+                var relative = point - position;
+                var ahead = relative.Dot(current.Forward);
+                var lateral = (point - current.Point).Dot(across);
+                if (Mathf.Abs(relative.Y) < 2 && ahead is > -7 and < 105 && Mathf.Abs(lateral) < 20)
+                    obstacles.Add(new RivalObstacle(ahead, lateral, velocity.Dot(current.Forward)));
+            }
         }
         raceTravel = race.Finished ? RaceCheckpoint.FinishStation(race.Route, path.Length) :
             path.ProgressNear(car.Position, race.Next, race.Lap > 1 && race.Next == 1);
@@ -319,15 +407,18 @@ public partial class StreetGame
             $"Точка {race.Next} / {race.Route.Points.Length - 1}";
         mini.NextGate = race.Next;
         mini.Opponents = racers.Where(r => r.Vehicle.Visible).Select(r => (r.Vehicle.Position, r.Color)).ToArray();
-        if (navigator && !starting && !race.Finished)
+        if (!starting && !race.Finished)
         {
-            var (arrow, meters) = RaceTurn.Ahead(raceTurns, raceTravel, racePath!.Length, race.Lap < race.Route.Laps);
-            if (race.Seconds - checkpointAt < .95 && (arrow == "↑" || meters > 60))
+            if (race.Seconds - checkpointAt < .95)
             {
                 checkpointNotice.Text = $"Точка {passedCheckpoint} из {race.Route.Points.Length - 1} пройдена";
                 checkpointNotice.Show();
             }
-            else if (meters >= 1)
+            if (!navigator) return;
+            var (arrow, meters) = race.Missed && checkpoint is { } gate
+                ? race.ReturnTo(gate, car!.Position, (-car.GlobalBasis.Z with { Y = 0 }).Normalized())
+                : RaceTurn.Ahead(raceTurns, raceTravel, racePath!.Length, race.Lap < race.Route.Laps);
+            if (meters >= 1)
             {
                 maneuver.Text = $"{arrow}  {meters:0} м";
                 maneuver.Show();
@@ -363,7 +454,11 @@ public partial class StreetGame
 
     private void EndRace()
     {
-        foreach (var racer in racers) racer.Vehicle.QueueFree();
+        foreach (var racer in racers)
+        {
+            RemoveChild(racer.Vehicle);
+            racer.Vehicle.QueueFree();
+        }
         racers.Clear();
         roster.Hide();
         raceGate?.Hide();
@@ -377,6 +472,7 @@ public partial class StreetGame
         checkpointNotice.Hide();
         raceTurns = [];
         race = null;
+        raceGrid = null;
         nearby = null;
         racePath = null;
     }

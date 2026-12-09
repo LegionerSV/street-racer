@@ -120,6 +120,7 @@ internal sealed class StreamScene
         var layer = surface switch
         {
             MapSurface.Terrain => ("terrain", new Color("#768374"), true),
+            MapSurface.TreeGroundShade => ("TreeGroundShade", Colors.White, false),
             MapSurface.Road => ("road", new Color("#777d80"), true),
             MapSurface.Junction => ("junction", new Color("#777d80"), true),
             MapSurface.Sidewalk => ("sidewalk", new Color("#999994"), true),
@@ -171,7 +172,8 @@ internal sealed class StreamScene
         if (!materials.TryGetValue(surfaceKey, out var mat))
         {
             var color = data.Colors == null ? layer.Item2 : Colors.White;
-            if (surface is MapSurface.Road or MapSurface.Junction) mat = Asphalt(color, data.Colors != null);
+            if (surface == MapSurface.TreeGroundShade) mat = GroundShade();
+            else if (surface is MapSurface.Road or MapSurface.Junction) mat = Asphalt(color, data.Colors != null);
             else if (surface == MapSurface.Water) mat = Water(palaceRiver);
             else if (surface is MapSurface.PalacePaving or MapSurface.PalaceQuay or MapSurface.PalaceSlabs)
                 mat = PalaceSurface(surface);
@@ -238,6 +240,22 @@ internal sealed class StreamScene
                 MapSurface.Vessels or MapSurface.Quay or MapSurface.PalaceQuay,
             road: surface is MapSurface.Road or MapSurface.Junction);
     }
+
+    private static StandardMaterial3D GroundShade() => new()
+    {
+        AlbedoTexture = new GradientTexture2D
+        {
+            Width = 32, Height = 32, Fill = GradientTexture2D.FillEnum.Radial,
+            FillFrom = new Vector2(.5f, .5f), FillTo = new Vector2(1, .5f),
+            Gradient = new Gradient
+            {
+                Offsets = [0, .35f, 1],
+                Colors = [new Color(0, 0, 0, .36f), new Color(0, 0, 0, .22f), new Color(0, 0, 0, 0)]
+            }
+        },
+        ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+        Transparency = BaseMaterial3D.TransparencyEnum.Alpha
+    };
 
     private static ShaderMaterial PalaceSurface(MapSurface surface)
     {

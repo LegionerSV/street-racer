@@ -21,6 +21,7 @@ internal sealed class CityDecoration
         internal static PropLayout Of(StreetProp prop)
         {
             if (prop.Kind == "pole") return new(0, LampHeight, .08f, 0);
+            if (prop.Kind == "crossing-sign") return new(0, 2.82f, .065f, 0);
             var parapet = prop.GraniteParapet || prop.Fence == "embankment";
             return new(Mathf.Sqrt(prop.Length * prop.Length + prop.Rise * prop.Rise),
                 prop.Height > 0 ? prop.Height : parapet ? 1 : 1.82f,
@@ -43,6 +44,7 @@ internal sealed class CityDecoration
     private CylinderMesh? branch;
     private SphereMesh? crown;
     private ArrayMesh? lampPole;
+    private ArrayMesh? crossingSign;
     private readonly Action<StreetProp, Node3D> attachDebrisVisual;
     internal bool Night { set => lamp.EmissionEnabled = value; }
 
@@ -81,6 +83,11 @@ internal sealed class CityDecoration
             if (prop.Kind == "pole")
                 body.Lamp = body.Transform * (prop.LampModel == BridgeLamp.None ? RoadLampLens : Vector3.Up * 6.7f);
             block.AddChild(body);
+            if (prop.Kind == "crossing-sign")
+            {
+                AddInstance(CrossingSignMesh(), body, body.Transform);
+                continue;
+            }
             if (prop.LampModel != BridgeLamp.None)
             {
                 AddInstance(BridgeLampMesh(prop.LampModel), body, body.Transform);
@@ -147,7 +154,7 @@ internal sealed class CityDecoration
             Rotation = new Vector3(0, prop.Heading, 0),
             CollisionLayer = collisionLayer, CommitDamage = MarkBroken, AttachVisual = attachDebrisVisual
         };
-        var pole = prop.Kind == "pole";
+        var pole = prop.Kind is "pole" or "crossing-sign";
         using Shape3D shape = pole ? new CylinderShape3D { Height = layout.Height, Radius = layout.Width }
             : new BoxShape3D { Size = new Vector3(layout.Width, layout.Height, layout.Length) };
         body.AddChild(new CollisionShape3D
@@ -159,6 +166,18 @@ internal sealed class CityDecoration
     }
 
     private void MarkBroken(string id) => broken.Add(id);
+
+    private ArrayMesh CrossingSignMesh()
+    {
+        if (crossingSign != null) return crossingSign;
+        crossingSign = StreamScene.UploadSurface(StreetMapBuilder.CrossingSign());
+        crossingSign.SurfaceSetMaterial(0, new StandardMaterial3D
+        {
+            VertexColorUseAsAlbedo = true, VertexColorIsSrgb = true,
+            Roughness = .78f, CullMode = BaseMaterial3D.CullModeEnum.Disabled
+        });
+        return crossingSign;
+    }
 
     private ArrayMesh LampPole()
     {
@@ -198,7 +217,9 @@ internal sealed class CityDecoration
         var layout = PropLayout.Of(prop);
         // The native Z axis points opposite the source geometry.
         var visual = new Node3D { Name = "Visual", Rotation = new Vector3(layout.Slope, 0, 0) };
-        if (prop.LampModel != BridgeLamp.None)
+        if (prop.Kind == "crossing-sign")
+            visual.AddChild(new MeshInstance3D { Mesh = CrossingSignMesh() });
+        else if (prop.LampModel != BridgeLamp.None)
             visual.AddChild(new MeshInstance3D { Mesh = BridgeLampMesh(prop.LampModel) });
         else foreach (var part in Parts(prop, layout))
         {
@@ -324,7 +345,7 @@ internal partial class CityObstacle : StaticBody3D
         CollisionLayer = 0;
         var debris = new RigidBody3D
         {
-            Name = "StreetDebris", Mass = Prop.Kind == "pole" ? 80 : 120,
+            Name = "StreetDebris", Mass = Prop.Kind switch { "crossing-sign" => 24, "pole" => 80, _ => 120 },
             CollisionLayer = 0, CollisionMask = 1, Position = Position, Rotation = Rotation,
             LinearVelocity = velocity.LimitLength(21) * .35f + Vector3.Up,
             AngularVelocity = new Vector3(velocity.Z, 0, -velocity.X).LimitLength(5)

@@ -135,4 +135,24 @@ internal static class StreamTrees
         mesh.Quad(d, a, a + up, d + up);
         mesh.Quad(a + up, b + up, c + up, d + up, true);
     }
+
+    internal static void AddGroundShadow(StreamTree tree, MeshTriangles mesh, Func<Vector3, float> ground)
+    {
+        var radius = Mathf.Clamp(Scale(tree).X * .9f, .52f, 1.5f);
+        var point = tree.Point;
+        var center = point + Vector3.Up * .016f;
+        var corners = new Vector3[]
+        {
+            At(-radius, -radius), At(radius, -radius), At(radius, radius), At(-radius, radius)
+        };
+        for (var i = 0; i < corners.Length; i++)
+            mesh.Polygon([center, corners[i], corners[(i + 1) % corners.Length]], true,
+                p => new Vector2(p.X - point.X, p.Z - point.Z) / (radius * 2) + Vector2.One * .5f);
+
+        Vector3 At(float x, float z)
+        {
+            var sample = point + new Vector3(x, 0, z);
+            return sample with { Y = ground(sample) + .016f };
+        }
+    }
 }

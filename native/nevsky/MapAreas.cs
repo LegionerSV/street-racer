@@ -137,7 +137,7 @@ internal static class MapAreas
         tags.GetValueOrDefault("building", "") is not ("" or "no") || tags.GetValueOrDefault("building:part", "") is not ("" or "no") ||
         tags.GetValueOrDefault("natural") is "water" or "wood" || tags.GetValueOrDefault("waterway") == "riverbank" ||
         tags.GetValueOrDefault("landuse") is "reservoir" or "basin" or "grass" or "forest" or "recreation_ground" or "meadow" ||
-        tags.GetValueOrDefault("leisure") == "park" || tags.GetValueOrDefault("railway") == "platform" ||
+        tags.GetValueOrDefault("leisure") is "park" or "playground" or "pitch" || tags.GetValueOrDefault("railway") == "platform" ||
         tags.GetValueOrDefault("public_transport") == "platform" || tags.GetValueOrDefault("place") == "square" ||
         tags.ContainsKey("area:highway") || tags.GetValueOrDefault("highway") == "pedestrian" && tags.GetValueOrDefault("area") == "yes" ||
         tags.GetValueOrDefault("man_made") is "tower" or "lighthouse" or "water_tower" or "ship" || StreamShips.IsShip(tags);

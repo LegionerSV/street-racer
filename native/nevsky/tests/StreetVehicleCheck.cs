@@ -13,6 +13,7 @@ public partial class StreetVehicleCheck : Node3D
                 if (!InputMap.HasAction(action)) InputMap.AddAction(action);
             CheckSettings();
             await CheckDriving();
+            await CheckDryCityTurn();
             await CheckRoadContact();
             foreach (var child in GetChildren()) child.QueueFree();
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
@@ -24,6 +25,45 @@ public partial class StreetVehicleCheck : Node3D
             GD.PushError(error.ToString());
             GetTree().Quit(1);
         }
+    }
+
+    private async Task CheckDryCityTurn()
+    {
+        var game = new StreetGame();
+        var car = game.CreatePlayerCar(null);
+        game.Free();
+        car.AddChild(GD.Load<PackedScene>("res://assets/traffic/player.glb").Instantiate<Node3D>());
+        AddChild(car);
+        var road = new Node3D { Name = "road", Position = new Vector3(360, 0, 0) };
+        AddChild(road);
+        var floor = new StaticBody3D { Position = new Vector3(0, -.5f, 0) };
+        floor.AddChild(new CollisionShape3D { Shape = new BoxShape3D { Size = new Vector3(200, 1, 200) } });
+        road.AddChild(floor);
+        foreach (var kmh in new[] { 35, 55, 75 })
+        {
+            car.StartExercise(road.Position + Vector3.Up * .88f, 0, kmh / 3.6f);
+            await Physics(10);
+            Input.ActionPress("accelerate");
+            Input.ActionPress("right");
+            var peak = 0f;
+            var drift = 0;
+            try
+            {
+                for (var frame = 0; frame < 60; frame++)
+                {
+                    await Physics(1);
+                    peak = Math.Max(peak, Math.Abs(car.Slip));
+                    if (car.Rx7DriftIntent) drift++;
+                }
+            }
+            finally { Input.ActionRelease("right"); Input.ActionRelease("accelerate"); }
+            await Physics(65);
+            GD.Print($"Сухой асфальт, {kmh} км/ч: угол до {Mathf.RadToDeg(peak):F1}°, " +
+                $"ЕСП распознала занос на {drift} из 60 кадров, после выпрямления {Mathf.RadToDeg(Math.Abs(car.Slip)):F1}°");
+        }
+        car.QueueFree();
+        road.QueueFree();
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
     }
 
     private static void CheckSettings()
@@ -40,6 +80,9 @@ public partial class StreetVehicleCheck : Node3D
 
         var game = new StreetGame { PlayerDifferential = Rx7Differential.Welded };
         var welded = game.CreatePlayerCar(null);
+        Check(welded.Handling == CarHandling.Parabola &&
+            welded.Handling.Curve == new SteeringCurve(70, 9.5f, -.7f, 0),
+            "Машина игрока получает полный пресет «Парабола 70»");
         Check(welded.RearDifferential == Rx7Differential.Welded && welded.Rx7CombinedTyres,
             "Код города позволяет поставить заварку на машину игрока");
         welded.Free();

@@ -6,12 +6,50 @@ using Godot;
 internal sealed class StreamBuildingCuts
 {
     private const float EdgeMargin = .004f;
+    internal const float PassageOverlap = .25f;
     private readonly List<Prism> masks = [];
 
     internal readonly record struct Passage(Vector3 A, Vector3 B, float Width, float Clearance = 5.5f,
-        bool Unpaved = false, bool HasLining = false, bool Vaulted = false)
+        bool Unpaved = false, bool HasLining = false, bool Vaulted = false, bool FitA = false, bool FitB = false)
     {
         internal Rect2 Bounds => new Rect2(Flat(A), Vector2.Zero).Expand(Flat(B)).Grow(Width / 2);
+
+        internal Passage FitToFacades(MapArea area)
+        {
+            if (!FitA && !FitB) return this;
+            var start = Flat(A);
+            var span = B - A;
+            var length = Flat(span).Length();
+            if (length < .05f) return this;
+            var axis = Flat(span) / length;
+            var across = new Vector2(axis.Y, -axis.X);
+            var width = Width;
+            var startExtension = FitA ? Extension(0, -1) : 0;
+            var endExtension = FitB ? Extension(length, 1) : 0;
+            return this with { A = A - span * (startExtension / length), B = B + span * (endExtension / length) };
+
+            float Extension(float station, int sign)
+            {
+                var nearest = 1.15f;
+                var extension = 0f;
+                foreach (var ring in area.Holes.Prepend(area.Outer))
+                for (var i = 0; i < ring.Length; i++)
+                {
+                    var a = Flat(ring[i]) - start;
+                    var b = Flat(ring[(i + 1) % ring.Length]) - start;
+                    var sa = a.Dot(across);
+                    var sb = b.Dot(across);
+                    if (sa * sb > 0 || Mathf.Abs(sb - sa) < .02f) continue;
+                    var along = (b - a).Dot(axis);
+                    var center = a.Dot(axis) - along * sa / (sb - sa) - station;
+                    if (Mathf.Abs(center) >= nearest) continue;
+                    nearest = Mathf.Abs(center);
+                    var sideExtension = Mathf.Abs(along / (sb - sa)) * width / 2;
+                    extension = Mathf.Clamp(center * sign + sideExtension, 0, width * .65f + .5f);
+                }
+                return extension;
+            }
+        }
     }
 
     private sealed record Prism(Vector3[] Ring, Rect2 Bounds, float Floor, float Ceiling, Vector3 Origin, Vector2 Slope);
@@ -86,12 +124,17 @@ internal sealed class StreamBuildingCuts
         MeshTriangles paving, Func<Vector3, float> ground)
     {
         var line = Flat(passage.B - passage.A);
-        if (line.LengthSquared() < .0001f || passage.Width <= 0 || !passage.Bounds.Intersects(area.Bounds)) return;
+        if (line.LengthSquared() < .0001f || passage.Width <= 0) return;
+        var along = (passage.B - passage.A) * (PassageOverlap / line.Length());
+        var start = passage.A - along;
+        var end = passage.B + along;
         var side = new Vector3(line.Y, 0, -line.X).Normalized() * (passage.Width / 2);
-        var a = passage.A - side;
-        var b = passage.B - side;
-        var c = passage.B + side;
-        var d = passage.A + side;
+        var a = start - side;
+        var b = end - side;
+        var c = end + side;
+        var d = start + side;
+        var bounds = passage.Bounds.Grow(PassageOverlap);
+        if (!bounds.Intersects(area.Bounds)) return;
         var ceiling = Vector3.Up * passage.Clearance;
         var walls = new List<Vector3>[]
         {
@@ -100,7 +143,7 @@ internal sealed class StreamBuildingCuts
             [a + ceiling, b + ceiling, c + ceiling, d + ceiling]
         };
         var outside = new List<List<Vector3>>();
-        foreach (var (p, q, r, s) in MapAreas.GroundSlices(area, passage.Bounds))
+        foreach (var (p, q, r, s) in MapAreas.GroundSlices(area, bounds))
         {
             Vector3[] slice = [p, q, r, s];
             foreach (var face in walls)
@@ -111,11 +154,25 @@ internal sealed class StreamBuildingCuts
                 piece = StreamMeshClip.Keep(piece, point => eaves - point.Y, outside);
                 mesh.Polygon(piece, top: false);
             }
-            if (!passage.Unpaved) continue;
-            outside.Clear();
-            var surface = StreamMeshClip.Convex([a, b, c, d], slice, outside);
             paving.Paint(new Color("#78766c"));
-            paving.Polygon(surface.ConvertAll(point => point with { Y = Math.Max(point.Y, ground(point) + .03f) }), top: true);
+            if (passage.Unpaved) Floor([a, b, c, d], followGround: true);
+            else
+            {
+                var inset = side.Normalized() * .34f;
+                Floor([a, b, b + inset, a + inset], followGround: false);
+                Floor([c, d, d - inset, c - inset], followGround: false);
+            }
+
+            void Floor(List<Vector3> face, bool followGround)
+            {
+                outside.Clear();
+                var surface = StreamMeshClip.Convex(face, slice, outside);
+                if (followGround)
+                    surface = surface.ConvertAll(point => point with { Y = Math.Max(point.Y, ground(point) + .03f) });
+                else
+                    surface = surface.ConvertAll(point => point + Vector3.Up * .008f);
+                paving.Polygon(surface, top: true);
+            }
         }
     }
 

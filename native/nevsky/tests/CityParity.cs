@@ -26,6 +26,7 @@ public partial class CityParity : Node3D
     private float airGap;
     private CityDecoration decoration = null!;
     private Node3D propBlock = null!;
+    private Node3D signBlock = null!;
     private MultiMeshInstance3D[] poleBatches = [];
     private StreetProp[] props = [];
 
@@ -68,6 +69,14 @@ public partial class CityParity : Node3D
             "Сутки, динамический дождь и сцепление под облаками совпадают с формулами браузерной игры");
         Check(noon.Caption == "12:00 · Ясно" && late.Caption == "02:00 · Облачно · Мокрая дорога",
             "Часы и состояние поверхности видны в интерфейсе");
+        var drizzle = CityWeather.At(0, 12, 3);
+        var downpour = CityWeather.At(540, 12, 0);
+        var weatherProbe = new PlayerCar { Wetness = downpour.Wetness };
+        var stormGrip = weatherProbe.Grip;
+        weatherProbe.Wetness = drizzle.Wetness;
+        Check(downpour.Rain == 1 && stormGrip >= .8f && weatherProbe.Grip > stormGrip,
+            "Сцепление на асфальте в ливень не ниже 0,8, в обычный дождь выше");
+        weatherProbe.Free();
         var sunset = new WetSunset(new Vector3(25, 0, -25));
         var inside = sunset.Strength(new Vector3(25, 40, -25));
         var boundary = sunset.Strength(new Vector3(475, 0, -25));
@@ -228,6 +237,9 @@ public partial class CityParity : Node3D
             Check(propBlock.GetChildren().OfType<CityObstacle>().Single().GetNodeOrNull<Node3D>("Visual") == null &&
                 poleBatches.Length == 3 && poleBatches.All(n => n.Multimesh.VisibleInstanceCount == 1),
                 "Целый фонарь полностью виден через инстансы");
+            signBlock = new Node3D();
+            AddChild(signBlock);
+            decoration.Populate(signBlock, [new StreetProp("crossing-check", "crossing-sign", null, [6000, 0, -13], 0, 0, 0)]);
             return;
         }
         if (tick == 330) Input.ActionPress("accelerate");
@@ -243,6 +255,13 @@ public partial class CityParity : Node3D
         AddChild(reloaded);
         decoration.Populate(reloaded, props);
         Check(reloaded.GetChildCount() == 0, "Разбитый фонарь не появляется при повторной загрузке квартала");
+        var sign = signBlock.GetChildren().OfType<RigidBody3D>().SingleOrDefault();
+        Check(sign?.GetNodeOrNull<Node3D>("Visual")?.GetChildren().OfType<MeshInstance3D>().Count() == 1 &&
+            sign.GetChildren().OfType<CollisionShape3D>().Count() == 1 &&
+            signBlock.GetChildren().OfType<MultiMeshInstance3D>().Single().Multimesh.VisibleInstanceCount == 0,
+            "Машина сбивает знак перехода, стойка и щит падают вместе");
+        decoration.Populate(reloaded, [new StreetProp("crossing-check", "crossing-sign", null, [6000, 0, -13], 0, 0, 0)]);
+        Check(reloaded.GetChildCount() == 0, "Сбитый знак не восстанавливается после подгрузки квартала");
         GetTree().Quit(failed == 0 ? 0 : 1);
     }
 

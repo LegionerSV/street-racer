@@ -8,6 +8,7 @@ internal readonly record struct RaceCheckpoint(Vector3 Point, Vector3 Forward, f
     internal Vector3 Across => Forward.Cross(Vector3.Up);
     internal float Width => Right - Left;
     internal Vector3 Center => Point + Across * ((Left + Right) * .5f);
+    internal float Depth(Vector3 position) => (position - Point).Dot(Forward);
 
     internal static RaceCheckpoint Unmapped(Vector3 start, Vector3 point) =>
         new(point, ((point - start) with { Y = 0 }).Normalized(), -9, 9);
@@ -31,8 +32,8 @@ internal readonly record struct RaceCheckpoint(Vector3 Point, Vector3 Forward, f
 
     internal bool Crossed(Vector3 from, Vector3 to)
     {
-        var start = (from - Point).Dot(Forward);
-        var end = (to - Point).Dot(Forward);
+        var start = Depth(from);
+        var end = Depth(to);
         if (start > 0 || end < 0 || end - start < .001f) return false;
         var at = from.Lerp(to, -start / (end - start)) - Point;
         var side = at.Dot(Across);
@@ -103,19 +104,64 @@ internal sealed class RaceRun(RaceInfo route)
     internal int Next { get; private set; } = 1;
     internal int Lap { get; private set; } = 1;
     internal bool Finished { get; private set; }
+    internal bool Missed { get; private set; }
+    internal bool OnReturnApproach { get; private set; }
     internal void Step(Vector3 from, Vector3 to, float dt, RaceCheckpoint? checkpoint = null)
     {
         if (Finished) return;
         if (Countdown > 0) { Countdown = Mathf.Max(0, Countdown - dt); return; }
         Seconds += dt;
         var section = checkpoint ?? RaceCheckpoint.Unmapped(CityData.Point(Route.Points[Next - 1]), RaceCheckpoint.ApproachPoint(Route, Next));
-        if (!section.Crossed(from, to)) return;
+        if (!section.Crossed(from, to))
+        {
+            if (section.Depth(from) <= 0 && section.Depth(to) > 0)
+            {
+                Missed = true;
+                OnReturnApproach = false;
+            }
+            else if (Missed && section.Depth(to) <= -4)
+            {
+                var side = (to - section.Point).Dot(section.Across);
+                OnReturnApproach |= side > section.Left + .7f && side < section.Right - .7f;
+            }
+            return;
+        }
+        Missed = false;
+        OnReturnApproach = false;
         Next++;
         if (Next < Route.Points.Length) return;
         if (Lap >= Route.Laps) Finished = true;
         else { Lap++; Next = 1; }
     }
 
+    internal static (float Station, float Lane)[] Grid(RaceCheckpoint? front, RaceCheckpoint? back)
+    {
+        const float spacing = 7;
+        if (front is { } first && back is { } second)
+        {
+            var left = Mathf.Max(first.Left, second.Left);
+            var right = Mathf.Min(first.Right, second.Right);
+            if (right - left >= 5.2f)
+            {
+                var middle = (left + right) * .5f;
+                return [(spacing, middle + 1.4f), (spacing, middle - 1.4f), (0, middle - 1.4f), (0, middle + 1.4f)];
+            }
+        }
+        var lane = back is { } section ? (section.Left + section.Right) * .5f : 0;
+        return [(spacing * 3, lane), (spacing * 2, lane), (spacing, lane), (0, lane)];
+    }
+
+    internal (string Arrow, float Meters) ReturnTo(RaceCheckpoint gate, Vector3 position, Vector3 heading)
+    {
+        var lane = gate.Width >= 2.8f ? Mathf.Clamp(0, gate.Left + 1.4f, gate.Right - 1.4f) :
+            (gate.Left + gate.Right) * .5f;
+        var target = gate.Point + gate.Across * lane - (OnReturnApproach ? Vector3.Zero : gate.Forward * 6);
+        var delta = (target - position) with { Y = 0 };
+        if (delta.LengthSquared() < 1) delta = (gate.Center - position) with { Y = 0 };
+        var angle = heading.SignedAngleTo(delta.Normalized(), Vector3.Up);
+        var arrow = Mathf.Abs(angle) >= 2.45f ? "↶" : Mathf.Abs(angle) < .35f ? "↑" : angle < 0 ? "↱" : "↰";
+        return (arrow, delta.Length());
+    }
 }
 
 internal readonly record struct RaceTurn(float Station, float Angle)

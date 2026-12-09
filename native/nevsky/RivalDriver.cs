@@ -1,5 +1,8 @@
 using System;
+using System.Collections.Generic;
 using Godot;
+
+internal readonly record struct RivalObstacle(float Ahead, float Lane, float Speed);
 
 internal sealed class RivalDriver(StationPath route, int laps, RacerTraits traits, float start)
 {
@@ -11,6 +14,49 @@ internal sealed class RivalDriver(StationPath route, int laps, RacerTraits trait
     internal float Distance { get; private set; } = start;
     internal float Speed { get; private set; }
     internal bool Finished => Distance >= End - .12f;
+    internal static float Lead(IReadOnlyList<RivalObstacle> obstacles, float lane)
+    {
+        var lead = 100f;
+        foreach (var obstacle in obstacles)
+            if (obstacle.Ahead > 0 && Mathf.Abs(obstacle.Lane - lane) < 2.1f)
+                lead = Mathf.Min(lead, obstacle.Ahead);
+        return lead;
+    }
+
+    internal static float? PassingLane(IReadOnlyList<RivalObstacle> obstacles, float lane, float speed,
+        float left, float right, float reach)
+    {
+        var target = lane;
+        var best = float.PositiveInfinity;
+        foreach (var blocker in obstacles)
+        {
+            if (blocker.Ahead < -3 || blocker.Ahead > reach || Mathf.Abs(blocker.Lane - lane) >= 2.1f ||
+                blocker.Speed > speed + 1) continue;
+            Consider(blocker.Lane - 2.8f);
+            Consider(blocker.Lane + 2.8f);
+            Consider(left);
+            Consider(right);
+        }
+        return float.IsFinite(best) ? target : null;
+
+        void Consider(float candidate)
+        {
+            var change = Mathf.Abs(candidate - lane);
+            if (candidate < left || candidate > right || change < 1.8f || change >= best) return;
+            foreach (var obstacle in obstacles)
+            {
+                var ahead = obstacle.Ahead;
+                var closing = Mathf.Max(0, speed - obstacle.Speed);
+                var clearance = Mathf.Max(reach, 9 + closing * 2);
+                if (ahead >= -6 && ahead <= clearance && Mathf.Abs(obstacle.Lane - candidate) < 2.6f)
+                    return;
+                if (ahead > -5 && ahead < 7 && obstacle.Lane > Mathf.Min(lane, candidate) &&
+                    obstacle.Lane < Mathf.Max(lane, candidate)) return;
+            }
+            target = candidate;
+            best = change;
+        }
+    }
 
     internal (Vector3 Point, Vector3 Forward) Sample(float distance)
     {
@@ -108,7 +154,7 @@ internal sealed class RivalDriver(StationPath route, int laps, RacerTraits trait
     private float TargetSpeed(float distance, float lead, float wetness)
     {
         var target = 44 * (.84f + traits.Accuracy * .2f);
-        var grip = 1 - .4f * wetness;
+        var grip = CityWeather.AsphaltGrip(wetness);
         var look = 22 + traits.Reaction * 24;
         for (float ahead = 0; ahead <= look; ahead += 6)
         {

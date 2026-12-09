@@ -42,6 +42,19 @@ public partial class StreetSidewalkCheck : Node
         var args = OS.GetCmdlineUserArgs();
         var updated = args.FirstOrDefault(arg => arg.StartsWith("--map-cache=", StringComparison.Ordinal));
         var previous = args.FirstOrDefault(arg => arg.StartsWith("--old-map-cache=", StringComparison.Ordinal));
+        if (updated != null)
+        {
+            using var cache = new MapTileCache(updated[12..], city.Center);
+            var sample = city.ToLocal(59.937429, 30.357);
+            var cell = new Vector2I(Mathf.FloorToInt(sample.X / city.Size), Mathf.FloorToInt(-sample.Z / city.Size));
+            var geometry = new StreetMapBuilder(cache, city).Build(cell, CancellationToken.None);
+            var surface = geometry.Surfaces.GetValueOrDefault(MapSurface.Paved);
+            Check(Covers(geometry, MapSurface.Paved, sample.X, sample.Z) && surface?.Colors is { } colors &&
+                surface.Vertices.Zip(colors).Any(pair =>
+                    new Vector2(pair.First.X - sample.X, pair.First.Z - sample.Z).Length() < 2.5f &&
+                    pair.Second == new Color("#777d80")),
+                "Ковенский переулок: отдельное асфальтовое покрытие получает серый цвет");
+        }
         if (updated != null && previous != null)
             CheckRealMap(city, updated[12..], previous[16..], Check);
         GetTree().Quit(passed ? 0 : 1);

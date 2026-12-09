@@ -107,7 +107,7 @@ public partial class PlayerCar : RigidBody3D
     internal bool Boosting { get; private set; }
     internal float Slip { get; private set; }
     internal bool OffRoad { get; private set; }
-    internal float Grip => (1 - .4f * Wetness) * (StreetMode && OffRoad ? .58f : 1);
+    internal float Grip => CityWeather.AsphaltGrip(Wetness) * (StreetMode && OffRoad ? .58f : 1);
     internal bool BodyContact { get; private set; }
     internal (Vector3 Point, Vector3 SurfaceNormal, Vector3 Tangent)? GuardrailScrape { get; private set; }
     internal float Impact { get; private set; }
@@ -276,6 +276,8 @@ public partial class PlayerCar : RigidBody3D
     public void ResetPose(Vector3 point, float yaw)
     {
         GlobalTransform = new Transform3D(new Basis(Vector3.Up, yaw), point);
+        if (IsInsideTree())
+            PhysicsServer3D.BodySetState(GetRid(), PhysicsServer3D.BodyState.Transform, GlobalTransform);
         LinearVelocity = Vector3.Zero;
         AngularVelocity = Vector3.Zero;
         ResetPhysicsInterpolation();

@@ -275,7 +275,8 @@ public partial class RoadStreamingRegressions : Node3D
             var crossing = coordinates[2];
             var surfaces = blocks[Cell(crossing)].Surfaces;
             var stripes = Offsets(MapSurface.Markings);
-            var signs = Offsets(MapSurface.RoadSigns);
+            var signs = blocks.Values.SelectMany(data => data.Props).Where(prop => prop.Kind == "crossing-sign")
+                .Select(prop => CityData.Point(prop.Point).Z - crossing.Z).ToArray();
             Check(stripes.Any(side => side > 3) && stripes.Any(side => side < -3) &&
                 signs.Any(side => side > 3.65f) && signs.Any(side => side < -3.65f),
                 "Переход на уширенной однополосной дороге: зебра покрывает полотно, оба знака за его краем");

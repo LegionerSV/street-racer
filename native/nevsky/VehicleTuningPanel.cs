@@ -7,7 +7,7 @@ public partial class VehicleTuningPanel : PanelContainer
     private static readonly string[] Labels = ["Ограничение руля на скорости", "Сглаживание руля",
         "Помощь при повороте кузова", "Гашение бокового скольжения", "Связь тяги и бокового сцепления"];
     private static readonly string[] BuiltInNames = ["Парабола 70", "Текущая игра", "До изменений"];
-    private static readonly CarHandling[] BuiltIn = [CarHandling.Parabola, CarHandling.Road, CarHandling.Original];
+    private static readonly CarHandling[] BuiltIn = [CarHandling.Parabola, StreetGame.PlayerHandling, CarHandling.Original];
     private static readonly (string Name, double Minimum, double Maximum, double Step, string Unit)[] CurveControls =
     [
         ("Начало поправки", 40, 160, 1, " км/ч"),

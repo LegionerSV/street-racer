@@ -31,7 +31,8 @@ internal static class StreamSidewalks
             if (!bounds.Grow(halfWidth * 1.65f).Intersects(block)) continue;
             var bridge = Bridge(path.Tag("bridge"));
             var normals = Enumerable.Range(0, points.Length).Select(i => StreetMapBuilder.RoadNormal(points, i) * halfWidth).ToArray();
-            var surface = path.Tag("surface") switch
+            var material = path.Tag("surface").Trim().ToLowerInvariant();
+            var surface = material switch
             {
                 "" => MapSurface.Sidewalk,
                 var name => StreamMaterials.Paving(name)
@@ -44,6 +45,14 @@ internal static class StreamSidewalks
                     MapSurface.PavingSlab => MapSurface.BridgeSidewalkSlab,
                     _ => MapSurface.BridgeSidewalk
                 };
+            var mesh = surfaces[surface];
+            mesh.Paint(material == "asphalt" ? new Color("#777d80") : surface switch
+            {
+                MapSurface.Paved or MapSurface.BridgeSidewalkPaved => new Color("#858178"),
+                MapSurface.Sett or MapSurface.BridgeSidewalkSett => new Color("#918478"),
+                MapSurface.PavingSlab or MapSurface.BridgeSidewalkSlab => new Color("#a7a29a"),
+                _ => new Color("#999994")
+            });
             for (var i = 1; i < points.Length; i++)
             {
                 var a = points[i - 1];
@@ -79,7 +88,7 @@ internal static class StreamSidewalks
                         for (var corner = 0; corner < face.Count; corner++)
                             face[corner] = face[corner] with { Y = terrain(face[corner]) + GroundOffset };
                     }
-                    StreamJunctions.AddOutside(surfaces[surface], face, block, masks, roads, clipSameWay: true);
+                    StreamJunctions.AddOutside(mesh, face, block, masks, roads, clipSameWay: true);
                 }
             }
         }

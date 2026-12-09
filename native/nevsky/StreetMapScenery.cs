@@ -37,18 +37,79 @@ internal sealed partial class StreetMapBuilder
     private static bool BridgeWalkProtection(MapWay way) =>
         way.Tag("wikidata") == "Q3563213" || way.Tag("bridge:sidewalk:barrier") is "concrete" or "yes";
 
-    private static void AddParkTrees(MapArea area, Vector2I key, Rect2 block, Func<Vector3, float> height,
-        StreamRoadside roadside, List<StreamTree> trees)
+    private static void ScatterGreenAreaTrees(MapArea area, Vector2I key, Rect2 block, Func<Vector3, float> height,
+        StreamRoadside roadside, IReadOnlyList<MapArea> parks, List<StreamTree> trees)
     {
         for (var i = 0; i < 24; i++)
         {
             var p = new Vector3(
                 block.Position.X + (float)(Seed(area.Id + key.X * 771L + key.Y * 991L + i * 31L) * block.Size.X), 0,
                 block.End.Y - (float)(Seed(area.Id + key.X * 887L + key.Y * 773L + i * 87L) * block.Size.Y));
-            if (!area.Contains(p)) continue;
+            if (!area.Contains(p) || parks.Any(park => park.Contains(p))) continue;
             p.Y = height(p);
             if (!roadside.Occupied(p, 3)) trees.Add(new StreamTree(area.Id * 31 + key.X * 771L + key.Y * 991L + i, p, 0));
         }
+    }
+
+    internal readonly record struct ParkWalk(Vector2 A, Vector2 B, float Clearance);
+    private readonly record struct ParkTreeCandidate(StreamTree Tree, float Priority, float Separation);
+
+    internal static void AddParkTrees(IReadOnlyList<MapArea> parks, Rect2 block, Func<Vector3, float> height,
+        StreamRoadside roadside, IReadOnlyList<MapArea> obstacles, IReadOnlyList<ParkWalk> paths,
+        IReadOnlyList<Vector3> mappedTrees, List<StreamTree> trees)
+    {
+        const float cellSize = 5.5f;
+        const float maxSeparation = 7.6f;
+        var local = block.Grow(maxSeparation);
+        var candidates = new Dictionary<Vector2I, ParkTreeCandidate>();
+        for (var x = Mathf.FloorToInt(local.Position.X / cellSize); x <= Mathf.FloorToInt(local.End.X / cellSize); x++)
+        for (var z = Mathf.FloorToInt(local.Position.Y / cellSize); z <= Mathf.FloorToInt(local.End.Y / cellSize); z++)
+        {
+            var cell = (long)x * 73856093 ^ (long)z * 19349663;
+            var point = new Vector3((x + (float)Seed(cell)) * cellSize, 0, (z + (float)Seed(cell + 1511)) * cellSize);
+            if (!local.HasPoint(Flat(point)) || !parks.Any(park => park.Contains(point)) ||
+                obstacles.Any(area => area.Contains(point))) continue;
+            var cover = ParkCanopy(Flat(point));
+            if (Seed(cell + 289) > Mathf.Lerp(.35f, 1, cover) ||
+                paths.Any(path => Flat(point).DistanceSquaredTo(Geometry2D.GetClosestPointToSegment(Flat(point), path.A, path.B)) <
+                    path.Clearance * path.Clearance) || mappedTrees.Any(tree => Flat(tree - point).LengthSquared() < 5 * 5)) continue;
+            point.Y = height(point);
+            if (roadside.Occupied(point, 3)) continue;
+            candidates.Add(new Vector2I(x, z), new ParkTreeCandidate(new StreamTree(cell, point, 0),
+                (float)Seed(cell + 647), Mathf.Lerp(maxSeparation, 4.5f, cover)));
+        }
+        foreach (var (key, candidate) in candidates)
+        {
+            if (!Own(block, candidate.Tree.Point) || HasCloserNeighbor(key, candidate)) continue;
+            trees.Add(candidate.Tree);
+        }
+
+        bool HasCloserNeighbor(Vector2I key, ParkTreeCandidate candidate)
+        {
+            for (var dx = -2; dx <= 2; dx++)
+            for (var dz = -2; dz <= 2; dz++)
+            {
+                if (!candidates.TryGetValue(key + new Vector2I(dx, dz), out var neighbor) ||
+                    neighbor.Priority < candidate.Priority ||
+                    neighbor.Priority == candidate.Priority && neighbor.Tree.Id <= candidate.Tree.Id) continue;
+                var separation = Mathf.Max(candidate.Separation, neighbor.Separation);
+                if (Flat(neighbor.Tree.Point - candidate.Tree.Point).LengthSquared() < separation * separation) return true;
+            }
+            return false;
+        }
+    }
+
+    private static float ParkCanopy(Vector2 point)
+    {
+        var cell = (point / 29).Floor();
+        var fraction = point / 29 - cell;
+        var x = Mathf.SmoothStep(0, 1, fraction.X);
+        var y = Mathf.SmoothStep(0, 1, fraction.Y);
+        var first = Mathf.Lerp(Cover(0, 0), Cover(1, 0), x);
+        var second = Mathf.Lerp(Cover(0, 1), Cover(1, 1), x);
+        return Mathf.SmoothStep(.22f, .72f, Mathf.Lerp(first, second, y));
+
+        float Cover(int dx, int dy) => (float)Seed(9967L + ((long)cell.X + dx) * 73856093 + ((long)cell.Y + dy) * 19349663);
     }
 
     internal static double Seed(long id)

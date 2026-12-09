@@ -640,6 +640,18 @@ public partial class RoadStructuresCheck : Node3D
                     face.Select(Horizontal).ToArray()));
             Check(hasLining && hasPaving && !block.Roads.Any(road => road.Way == 654797761),
                 "Проезд у Тульской: есть потолок и покрытие, частный проезд исключён из маршрутизации");
+            var building = new MapArea("passage-fixture", 1, new(),
+                [new(-2, 0, -4), new(4, 0, -4), new(8, 0, 4), new(2, 0, 4)], []);
+            var walls = new MeshTriangles();
+            var edges = new MeshTriangles();
+            var passage = new StreamBuildingCuts.Passage(Vector3.Zero, new Vector3(6, .06f, 0), 5, 3.2f,
+                FitA: true, FitB: true);
+            StreamBuildingCuts.AddLining(passage.FitToFacades(building), building, 0, 5, walls, edges, _ => 0);
+            var liningPoints = walls.Finish().Vertices;
+            var floorEdges = edges.Finish().Vertices;
+            Check(liningPoints.Any(p => p.X < -1.24f && p.Y > 3) && liningPoints.Any(p => p.X > 7.24f && p.Y > 3) &&
+                floorEdges.Any(p => p.Z > 2.49f) && floorEdges.Any(p => p.Z < -2.49f),
+                "Облицовка доходит до обеих плоскостей фасада, покрытие под ней доходит до боковых стен");
         }
 
         Vector2I Cell(Vector3 point) =>

@@ -15,6 +15,8 @@ public partial class RaceRules : Node
             CheckRoadWidthCheckpoint();
             CheckCornerCheckpoint();
             CheckNavigation();
+            CheckMissedNavigation();
+            CheckGridAndPassing();
             CheckLaps(circuit);
             CheckStartWithSprintOnly(city);
             CheckCoverageBetweenCheckpoints();
@@ -58,6 +60,49 @@ public partial class RaceRules : Node
         run.Step(Point(0), Point(1), .016f);
         Require(run.Next == 2, "Проезд в правильном направлении не засчитан.");
         GD.Print("PASS: пропуск точки, другой уровень, обратное направление и корректный проезд");
+    }
+
+    private static void CheckMissedNavigation()
+    {
+        var route = new RaceInfo("return", "sprint", "Пропуск точки", 1, 200,
+            [[0, 0, 0], [0, 0, -60], [0, 0, -200]], []);
+        var run = new RaceRun(route);
+        var gate = new RaceCheckpoint(new Vector3(0, 0, -60), Vector3.Forward, -3, 3);
+        var before = new Vector3(6, .88f, -55);
+        var after = before with { Z = -70 };
+        run.Step(before, before, RaceRun.StartCountdown);
+        run.Step(before, after, .016f, gate);
+        Require(run.Missed && !run.OnReturnApproach && run.Next == 1 &&
+            run.ReturnTo(gate, after, Vector3.Forward) is ("↶", > 10),
+            "За пропущенной точкой подсказка возвращает на подход к воротам.");
+        var approach = new Vector3(0, .88f, -55);
+        run.Step(after, approach, .016f, gate);
+        run.Step(approach, approach with { Z = -58 }, .016f, gate);
+        Require(run.Missed && run.OnReturnApproach && run.ReturnTo(gate, approach with { Z = -58 }, Vector3.Forward) == ("↑", 2),
+            "После возврата на подход подсказка сохраняет направление до пересечения створа.");
+        run.Step(approach, approach with { Z = -62 }, .016f, gate);
+        Require(!run.Missed && run.Next == 2, "После повторного проезда навигация возвращается на маршрут.");
+        GD.Print("PASS: промах, возврат на подход и навигация после повторного проезда");
+    }
+
+    private static void CheckGridAndPassing()
+    {
+        var wide = new RaceCheckpoint(Vector3.Zero, Vector3.Forward, -3.4f, 3.4f);
+        var narrow = wide with { Left = -.9f, Right = 3 };
+        var grid = RaceRun.Grid(wide, wide);
+        Require(grid.Length == 4 && grid.Distinct().Count() == 4 && grid[^1] == (0, 1.4f) &&
+            RaceRun.Grid(wide, narrow).Select(slot => slot.Station).Distinct().Count() == 4 &&
+            RaceRun.Grid(null, null)[^1] == (0, 0),
+            "На широкой дороге формируются два ряда, на узкой и неизвестной — один.");
+        RivalObstacle[] queue = [new(14, 1.6f, 0)];
+        Require(RivalDriver.PassingLane(queue, 1.6f, 10, -2.35f, 3.9f, 25) is < 0,
+            "За стоящей машиной свободная встречная полоса используется для обгона.");
+        RivalObstacle[] withOncoming = [new(14, 1.6f, 0), new(33, -1.6f, -13)];
+        Require(RivalDriver.PassingLane(withOncoming, 1.6f, 10, -2.35f, 4.4f, 25) is > 4 &&
+            RivalDriver.PassingLane(withOncoming, 1.6f, 10, -2.35f, 3.3f, 25) == null &&
+            RivalDriver.PassingLane([], 1.6f, 10, -2.35f, 4.4f, 25) == null,
+            "При занятой встречной используется свободная обочина, а при нехватке места соперник замедляется.");
+        GD.Print("PASS: стартовая решётка, объезд по встречной и обочине, полностью занятая дорога");
     }
 
     private static void CheckLaps(RaceInfo route)

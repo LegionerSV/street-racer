@@ -43,7 +43,7 @@ internal sealed partial class StreetMapBuilder
 
     private static Dictionary<(long Way, bool Reverse), Vector3?> AddStreetSigns(List<RoadSegment> roads, IEnumerable<MapWay> ways,
         IReadOnlyDictionary<long, MapPoint> points, Rect2 block, StreamRoadside roadside, RoadTapers tapers, Func<Vector3, float> ground,
-        IReadOnlyList<StreamJunctions.Crossing> crossings, MeshTriangles markings, MeshTriangles signs)
+        IReadOnlyList<StreamJunctions.Crossing> crossings, MeshTriangles markings, MeshTriangles signs, List<StreetProp> props)
     {
         var gantryLights = new Dictionary<(long Way, bool Reverse), Vector3?>();
         var paths = ways.Where(way => way.Tag("footway") == "crossing" && way.Tag("crossing") is not ("no" or "unmarked") &&
@@ -82,8 +82,9 @@ internal sealed partial class StreetMapBuilder
                     var signWidth = tapers.PavementWidth(plan, station - direction.Dot(along) * 2.45f);
                     if (roadside.SignSite(center - direction * 2.45f, direction.Cross(Vector3.Up), signWidth / 2,
                             crossings, ground, plan.Bridge) is not { } roadsidePoint || !Own(block, roadsidePoint)) continue;
-                    var face = Signpost(roadsidePoint, direction, .78f, .78f, crossing: true);
-                    PedestrianSymbol(signs, face, direction);
+                    var side = direction.Dot(along) > 0 ? 1 : -1;
+                    props.Add(new StreetProp($"crossing/{plan.Way.Id}/{id}/{side}", "crossing-sign", null,
+                        ArrayPoint(roadsidePoint), Mathf.Atan2(-direction.X, -direction.Z), 0, 0));
                 }
 
                 Vector3 OnRoad(Vector3 p) => p with
@@ -137,7 +138,7 @@ internal sealed partial class StreetMapBuilder
                         roadside.SignSite(center, across, width / 2, crossings, ground, plan.Bridge) is { } signPoint &&
                         Own(block, signPoint))
                     {
-                        var face = Signpost(signPoint, along, turns.Length * .32f + .18f, .64f);
+                        var face = Signpost(signs, signPoint, along, turns.Length * .32f + .18f, .64f, false);
                         for (var i = 0; i < turns.Length; i++)
                             Arrow(signs, turns[i], face + across * ((i - (turns.Length - 1) / 2f) * .32f) - along * .006f,
                                 across, Vector3.Up, -along, .16f);
@@ -179,34 +180,43 @@ internal sealed partial class StreetMapBuilder
                 for (var i = 0; i < turns.Length; i++)
                 {
                     var board = (center + across * offsets[i] - along * .13f) with { Y = top - .15f };
-                    Board(board, .67f, .67f, new Color("#e1e6e1"), along);
-                    Board(board - along * .004f, .632f, .632f, new Color("#23599a"), along);
+                    SignBoard(signs, board, .67f, .67f, new Color("#e1e6e1"), along);
+                    SignBoard(signs, board - along * .004f, .632f, .632f, new Color("#23599a"), along);
                     Arrow(signs, turns[i], board - along * .009f, across, Vector3.Up, -along, .21f);
                 }
             }
             return (center - along * .25f) with { Y = top - .15f };
         }
 
-        Vector3 Signpost(Vector3 point, Vector3 facing, float width, float height, bool crossing = false)
-        {
-            var right = facing.Cross(Vector3.Up);
-            signs.Paint(new Color("#7d8280"));
-            signs.Box(point, right * .038f, facing * .038f, 2.82f);
-            var center = point + Vector3.Up * 2.65f - facing * .05f;
-            Board(center, width, height, new Color(crossing ? "#dbe64f" : "#e1e6e1"), facing);
-            var rim = crossing ? .12f : .035f;
-            Board(center - facing * .004f, width - rim, height - rim, new Color("#23599a"), facing);
-            return center - facing * .006f;
-        }
+    }
 
-        void Board(Vector3 at, float w, float h, Color paint, Vector3 facing)
-        {
-            var horizontal = facing.Cross(Vector3.Up) * (w / 2);
-            var vertical = Vector3.Up * (h / 2);
-            signs.Paint(paint);
-            LandmarkMesh.Face(signs, at - horizontal - vertical, at + horizontal - vertical, at + horizontal + vertical, -facing);
-            LandmarkMesh.Face(signs, at - horizontal - vertical, at + horizontal + vertical, at - horizontal + vertical, -facing);
-        }
+    internal static SurfaceData CrossingSign()
+    {
+        var mesh = new MeshTriangles();
+        var face = Signpost(mesh, Vector3.Zero, Vector3.Forward, .78f, .78f, true);
+        PedestrianSymbol(mesh, face, Vector3.Forward);
+        return mesh.Finish();
+    }
+
+    private static Vector3 Signpost(MeshTriangles signs, Vector3 point, Vector3 facing, float width, float height, bool crossing)
+    {
+        var right = facing.Cross(Vector3.Up);
+        signs.Paint(new Color("#7d8280"));
+        signs.Box(point, right * .038f, facing * .038f, 2.82f);
+        var center = point + Vector3.Up * 2.65f - facing * .05f;
+        SignBoard(signs, center, width, height, new Color(crossing ? "#dbe64f" : "#e1e6e1"), facing);
+        var rim = crossing ? .12f : .035f;
+        SignBoard(signs, center - facing * .004f, width - rim, height - rim, new Color("#23599a"), facing);
+        return center - facing * .006f;
+    }
+
+    private static void SignBoard(MeshTriangles signs, Vector3 at, float width, float height, Color paint, Vector3 facing)
+    {
+        var horizontal = facing.Cross(Vector3.Up) * (width / 2);
+        var vertical = Vector3.Up * (height / 2);
+        signs.Paint(paint);
+        LandmarkMesh.Face(signs, at - horizontal - vertical, at + horizontal - vertical, at + horizontal + vertical, -facing);
+        LandmarkMesh.Face(signs, at - horizontal - vertical, at + horizontal + vertical, at - horizontal + vertical, -facing);
     }
 
     private static void PedestrianSymbol(MeshTriangles mesh, Vector3 origin, Vector3 heading)

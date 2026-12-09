@@ -37,6 +37,7 @@ public partial class StreetGame : Node3D
     private readonly bool wetSunsetRequested = OS.GetCmdlineUserArgs().Contains(WetSunset.Argument);
     private WetSunset? wetSunset;
     internal Drive View { get; set; } = null!;
+    internal static readonly CarHandling PlayerHandling = CarHandling.Parabola;
     internal Rx7Differential PlayerDifferential { get; init; } = Rx7Differential.Torsen;
 
     public override void _Ready()
@@ -185,7 +186,7 @@ public partial class StreetGame : Node3D
 
     internal PlayerCar CreatePlayerCar(Func<Vector3, float?>? waterLevel) => new()
     {
-        Name = "Car", StreetMode = true, Rx7CombinedTyres = true, RearDifferential = PlayerDifferential,
+        Name = "Car", StreetMode = true, Handling = PlayerHandling, Rx7CombinedTyres = true, RearDifferential = PlayerDifferential,
         Rx7Abs = absEnabled, Rx7Esp = espEnabled ? Rx7EspMode.Auto : Rx7EspMode.Off, WaterLevel = waterLevel
     };
 
@@ -206,10 +207,15 @@ public partial class StreetGame : Node3D
         hudUpdate = 0;
     }
 
-    private void ResetCar(float[] pose)
+    private void ResetCar(float[] pose, bool raceStart = false)
     {
         var point = CityData.Point(pose);
-        car!.ResetPose(point, pose[3]);
+        if (raceStart)
+        {
+            car!.Freeze = true;
+            car.StartExercise(point, pose[3], 0);
+        }
+        else car!.ResetPose(point, pose[3]);
         cityEngine.Reset();
         driveAudio?.ResetDrive();
         instruments.Reset();
@@ -218,7 +224,7 @@ public partial class StreetGame : Node3D
         streamHolding = false;
         pauseMotion = null;
         belowSurfaceFor = upsideDownFor = deepWaterFor = 0;
-        car.Freeze = false;
+        if (!raceStart) car.Freeze = false;
         View.FollowPlayer(car, 1, true);
     }
 
@@ -277,7 +283,7 @@ public partial class StreetGame : Node3D
             ? upsideDownFor + dt : 0;
         if (!p.IsFinite() || !stream.InBounds(p) || belowSurfaceFor >= .15f || upsideDownFor >= 1.49f ||
             deepWaterFor >= StreetWater.RecoveryDelay ||
-            Input.IsActionJustPressed("recover"))
+            !RaceHoldsCar && Input.IsActionJustPressed("recover"))
         {
             Recover();
             DiscontinueRacePosition();
@@ -294,7 +300,9 @@ public partial class StreetGame : Node3D
         if (stream.ErrorMessage != null) { car.Freeze = true; ShowError(stream.ErrorMessage); return; }
 
         var next = p + heading * Mathf.Clamp(velocity.Length() * .26f, 3, 25);
-        var wait = !stream.IsReady(p) || (stream.InBounds(next) && !stream.IsReady(next));
+        var wait = !stream.IsReady(p) || (stream.InBounds(next) && !stream.IsReady(next)) ||
+            race is { Countdown: > 0 } && racers.Any(racer =>
+                stream.InBounds(racer.Vehicle.Position) && !stream.IsReady(racer.Vehicle.Position));
         if (wait && !streamHolding)
         {
             heldVelocity = car.LinearVelocity;

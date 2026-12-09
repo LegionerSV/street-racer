@@ -14,6 +14,7 @@ public partial class CityTreeCheck : Node
         CheckHabitat();
         CheckBatches();
         CheckAssets();
+        CheckGroundShadow();
         if (OS.GetCmdlineUserArgs().FirstOrDefault(arg => arg.StartsWith("--map-cache=", StringComparison.Ordinal)) is { } cache)
             CheckMap(cache[12..]);
         GetTree().Quit(failures == 0 ? 0 : 1);
@@ -40,6 +41,27 @@ public partial class CityTreeCheck : Node
             nearRoad == TreeHabitat.Street && edge == TreeHabitat.Street &&
             opening == TreeHabitat.Street && missing == TreeHabitat.Street,
             "Вложенный лес, центр парка, край, дорога, отверстие и отсутствующая зона получают свои смеси");
+        var left = new Rect2(-50, -50, 50, 100);
+        var right = new Rect2(0, -50, 50, 100);
+        var pavement = new MapArea("paved", 3, new(), Square(18).Select(point => point + Vector3.Right * 28).ToArray(), []);
+        var mapped = new[] { new Vector3(-24, 0, 0) };
+        var path = new StreetMapBuilder.ParkWalk(new Vector2(-48, 24), new Vector2(48, 24), 1.8f);
+        var trees = new List<StreamTree>();
+        StreetMapBuilder.AddParkTrees([park], left, _ => 0, roadside, [pavement], [path], mapped, trees);
+        StreetMapBuilder.AddParkTrees([park], right, _ => 0, roadside, [pavement], [path], mapped, trees);
+        var combined = new List<StreamTree>();
+        StreetMapBuilder.AddParkTrees([park], left.Merge(right), _ => 0, roadside, [pavement], [path], mapped, combined);
+        Check(trees.Count > 30 && trees.ToHashSet().SetEquals(combined) &&
+            trees.All(t => park.Contains(t.Point) && !pavement.Contains(t.Point) &&
+                !roadside.Occupied(t.Point, 3) && t.Point.DistanceTo(mapped[0]) >= 5 && Mathf.Abs(t.Point.Z - 24) >= path.Clearance),
+            $"Посадка в парке: {trees.Count} деревьев, пустоты, стык кварталов и существующее дерево учтены");
+        var gaps = trees.Select(t => trees.Where(other => other.Id != t.Id)
+            .Min(other => t.Point.DistanceTo(other.Point))).ToArray();
+        Check(gaps.All(gap => gap >= 4.49f) && gaps.Min() < 5.5f && gaps.Max() > 9,
+            $"Деревья не сливаются в одну точку, расстояния до соседа меняются от {gaps.Min():F1} до {gaps.Max():F1} м");
+        Check(trees.Count(t => Math.Abs(Mathf.PosMod(t.Point.X + 6, 12) - 6) > 2.1f ||
+            Math.Abs(Mathf.PosMod(t.Point.Z + 6, 12) - 6) > 2.1f) > trees.Count / 2,
+            "Положение стволов вышло за пределы рядов старой сетки");
     }
 
     private void CheckSelection()
@@ -135,9 +157,31 @@ public partial class CityTreeCheck : Node
                 var far = (root.FindChild(name + "Far", owned: false) as MeshInstance3D)?.Mesh;
                 Check(near != null && far != null && near.GetFaces().Length > far.GetFaces().Length && far.GetFaces().Length > 0,
                     $"{name}: дальняя модель содержит меньше геометрии");
+                Check(near != null && far != null && near.GetAabb().Position.Y <= 0 && far.GetAabb().Position.Y <= 0,
+                    $"{name}: основание обеих моделей доходит до земли");
             }
             root.Free();
         }
+    }
+
+    private void CheckGroundShadow()
+    {
+        static float Ground(Vector3 p) => 1 + p.X * .12f + p.Z * .17f;
+        var mesh = new MeshTriangles();
+        var point = new Vector3(3, 0, -4);
+        point.Y = Ground(point);
+        StreamTrees.AddGroundShadow(new StreamTree(1, point, 12), mesh, Ground);
+        var data = mesh.Finish();
+        Check(data.Vertices.Length == 12 && data.UV!.Contains(Vector2.One * .5f) &&
+            data.Vertices.All(p => Mathf.IsEqualApprox(p.Y - Ground(p), .016f)),
+            "Контактная тень начинается у ствола и повторяет уклон земли");
+        var block = new Node3D();
+        var collision = new StreamScene().AddSurface(block, MapSurface.TreeGroundShade, data);
+        var visual = block.GetChildren().OfType<MeshInstance3D>().Single();
+        Check(collision == null && visual.CastShadow == GeometryInstance3D.ShadowCastingSetting.Off &&
+            visual.MaterialOverride is StandardMaterial3D { AlbedoTexture: GradientTexture2D },
+            "Под стволом мягкая тень без коллизии и отдельного источника света");
+        block.Free();
     }
 
     private void CheckMap(string path)
@@ -157,6 +201,40 @@ public partial class CityTreeCheck : Node
             "Московский парк Победы: из текущего кэша назначаются четыре породы");
         Check(blocks.Where(block => block.Trees.Length > 0).All(block => block.Surfaces.ContainsKey(MapSurface.TreeTrunks)),
             "У кварталов с деревьями сохраняется геометрия коллизий стволов");
+
+        var priluk = city.ToLocal(59.91003, 30.34833);
+        var tile = cache.Read(cache.Source(priluk));
+        var area = MapAreas.Read(tile.Points, tile.Ways.ToDictionary(way => way.Id), tile.Relations)
+            .Single(candidate => candidate.Id == 224902551);
+        var start = Cell(area.Bounds.Position);
+        var end = Cell(area.Bounds.End);
+        var parkTrees = new List<(StreamTree Tree, float Gap)>();
+        for (var x = start.X; x <= end.X; x++)
+        for (var z = end.Y; z <= start.Y; z++)
+        {
+            var geometry = builder.Build(new Vector2I(x, z), CancellationToken.None);
+            var terrain = geometry.Surfaces[MapSurface.Terrain].Vertices;
+            foreach (var tree in geometry.Trees.Where(tree => area.Contains(tree.Point)))
+                parkTrees.Add((tree, GroundGap(tree.Point, terrain)));
+        }
+        Check(parkTrees.Count >= 48, $"Прилукский сквер: {parkTrees.Count} деревьев в границах OSM");
+        var supported = parkTrees.Count(item => Mathf.Abs(item.Gap) < .02f);
+        var maximum = parkTrees.Count == 0 ? float.NaN : parkTrees.Max(item => Mathf.Abs(item.Gap));
+        Check(parkTrees.Count > 0 && supported == parkTrees.Count,
+            $"Прилукский сквер: {supported}/{parkTrees.Count} стволов на земле, максимальное отклонение {maximum:F3} м");
+
+        Vector2I Cell(Vector2 point) => new(Mathf.FloorToInt(point.X / city.Size), Mathf.FloorToInt(-point.Y / city.Size));
+
+        static float GroundGap(Vector3 point, Vector3[] terrain)
+        {
+            var ray = point + Vector3.Up * 2;
+            for (var i = 0; i + 2 < terrain.Length; i += 3)
+            {
+                var hit = Geometry3D.RayIntersectsTriangle(ray, Vector3.Down, terrain[i], terrain[i + 1], terrain[i + 2]);
+                if (hit.VariantType == Variant.Type.Vector3) return point.Y - hit.AsVector3().Y;
+            }
+            return float.PositiveInfinity;
+        }
     }
 
     internal static int CountTreeInstances(Node root) =>

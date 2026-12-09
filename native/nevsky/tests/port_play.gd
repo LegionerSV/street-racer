@@ -75,7 +75,7 @@ func _ready() -> void:
 			profile_name = arg.trim_prefix("--test-profile=")
 		if arg.begins_with("--expect-record-title="):
 			expected_record_title = arg.trim_prefix("--expect-record-title=")
-	if mode not in ["drive", "race", "streamed-race", "record", "menu", "flow", "scenery", "circuit", "focus", "weather", "reopen", "reopen-legacy", "stream", "stream-raw", "map-coverage", "highway", "pause-speed", "underpass", "cache-missing", "cache-invalid"]:
+	if mode not in ["drive", "race", "race-restart", "streamed-race", "record", "menu", "flow", "scenery", "circuit", "focus", "weather", "reopen", "reopen-legacy", "stream", "stream-raw", "map-coverage", "highway", "pause-speed", "underpass", "cache-missing", "cache-invalid"]:
 		set_physics_process(false)
 		return
 	if not report_path.is_empty():
@@ -194,9 +194,12 @@ func key(code: Key) -> void:
 	Input.parse_input_event(released)
 
 func _physics_process(_delta: float) -> void:
-	if game == null or mode not in ["drive", "race", "streamed-race", "flow", "scenery", "circuit", "focus", "weather", "reopen", "reopen-legacy", "stream", "stream-raw", "highway", "pause-speed", "underpass"]:
+	if game == null or mode not in ["drive", "race", "race-restart", "streamed-race", "flow", "scenery", "circuit", "focus", "weather", "reopen", "reopen-legacy", "stream", "stream-raw", "highway", "pause-speed", "underpass"]:
 		return
 	ticks += 1
+	if mode == "race-restart":
+		check_race_restart()
+		return
 	if mode == "highway":
 		check_highway()
 		return
@@ -913,11 +916,143 @@ func finish_scenery() -> void:
 	await RenderingServer.frame_post_draw
 	take_frame()
 	var crowns := game.find_children("TreeCanopies","MultiMeshInstance3D",true,false).size()
+	for batch in game.find_children("*Near", "MultiMeshInstance3D", true, false):
+		if batch.get_parent().name == "Trees":
+			crowns += 1
+	if "--park-shade-check" in OS.get_cmdline_user_args():
+		var shadows := game.find_children("TreeGroundShade", "MeshInstance3D", true, false).size()
+		if crowns > 0 and shadows > 0:
+			finish("PASS: посадка отрисована, пакеты крон %d, пакеты контактных теней %d" % [crowns, shadows], 0)
+		else:
+			finish("FAIL: кроны или контактные тени отсутствуют", 1)
+		return
 	var motors := game.find_children("Traffic_*","RigidBody3D",true,false).size()
 	if crowns > 0 and motors > 0:
 		finish("PASS: кварталы с кронами %d, машины трафика %d" % [crowns,motors],0)
 	else:
 		finish("FAIL: кроны или трафик отсутствуют",1)
+
+func check_race_restart() -> void:
+	if ticks > 3600:
+		finish("FAIL: рестарт, этап %d, состояние %s" % [stage, game.VerificationRaceState()], 1)
+		return
+	car = game.get_node_or_null("Car")
+	if car == null:
+		return
+	if stage == 0:
+		if car.freeze or not find_label(game, "Начать заезд"):
+			return
+		key(KEY_ESCAPE)
+		stage = 1
+	elif stage == 1:
+		if not find_button(game, "Продолжить"):
+			return
+		if find_button(game, "Рестарт"):
+			finish("FAIL: «Рестарт» виден в свободной поездке", 1)
+			return
+		key(KEY_ESCAPE)
+		car.call_deferred("ResetPose", car.position + car.basis.z * 22, car.rotation.y)
+		stage = 2
+	elif stage == 2:
+		if car.freeze or not find_label(game, "Начать заезд"):
+			return
+		previous = car.position
+		key(KEY_E)
+		stage = 3
+		stage_tick = ticks
+	elif stage == 3:
+		if ticks - stage_tick < 5 or not car.freeze or game.VerificationGate() != 1:
+			return
+		start = car.position
+		if start.distance_to(previous) < 6 or car.linear_velocity.length() > .1:
+			finish("FAIL: после E машина осталась в точке нажатия (%s → %s)" % [previous, start], 1)
+			return
+		expected_route = game.VerificationRoute()
+		stage = 4
+	elif stage == 4:
+		if car.freeze or not find_label(game, "Точка 1 /"):
+			return
+		var gate := game.find_child("RaceCheckpoint", true, false) as Node3D
+		var forward := -gate.global_basis.z
+		var bar := gate.get_child(0) as Node3D
+		saved_position = gate.basis.x * (bar.scale.x / 2 + 2.5) + Vector3.UP * .85
+		car.call_deferred("ResetPose", gate.position - forward * 5 + saved_position, gate.rotation.y)
+		stage = 5
+		stage_tick = ticks
+	elif stage == 5:
+		if ticks - stage_tick < 5:
+			return
+		var gate := game.find_child("RaceCheckpoint", true, false) as Node3D
+		car.call_deferred("ResetPose", gate.position - gate.global_basis.z * 19 + saved_position, gate.rotation.y)
+		stage = 6
+		stage_tick = ticks
+	elif stage == 6:
+		var hint := game.find_child("RaceManeuver", true, false) as Label
+		if game.VerificationGate() != 1 or ticks - stage_tick > 75:
+			finish("FAIL: при пропуске точки не появилась подсказка о возврате", 1)
+			return
+		if not hint.visible or not hint.text.begins_with("↶"):
+			return
+		var gate := game.find_child("RaceCheckpoint", true, false) as Node3D
+		car.call_deferred("ResetPose", gate.position + gate.global_basis.z * 5 + Vector3.UP * .85, gate.rotation.y)
+		stage = 7
+		stage_tick = ticks
+	elif stage == 7:
+		if ticks - stage_tick < 5:
+			return
+		var gate := game.find_child("RaceCheckpoint", true, false) as Node3D
+		car.call_deferred("ResetPose", gate.position - gate.global_basis.z * 3 + Vector3.UP * .85, gate.rotation.y)
+		stage = 8
+		stage_tick = ticks
+	elif stage == 8:
+		if game.VerificationGate() != 2:
+			if ticks - stage_tick > 80:
+				finish("FAIL: контрольная точка после стартовой решётки не засчитана", 1)
+			return
+		var notice := game.find_child("RaceCheckpointNotice", true, false) as Label
+		var hint := game.find_child("RaceManeuver", true, false) as Label
+		if not (notice.visible and hint.visible):
+			if ticks - stage_tick > 45:
+				finish("FAIL: уведомление о точке скрывает навигацию", 1)
+			return
+		if notice.get_global_rect().intersects(hint.get_global_rect()):
+			finish("FAIL: уведомление и навигация перекрываются", 1)
+			return
+		click_button(find_button(game, "Esc · Пауза"))
+		stage = 9
+		stage_tick = ticks
+	elif stage == 9:
+		if ticks - stage_tick < 5:
+			return
+		var resume := find_button(game, "Продолжить")
+		var restart := find_button(game, "Рестарт")
+		if resume == null or restart == null:
+			if ticks - stage_tick > 100:
+				finish("FAIL: не показана пауза заезда с «Рестартом», состояние %s" % game.VerificationRaceState(), 1)
+			return
+		if restart.get_index() != resume.get_index() + 1:
+			finish("FAIL: «Рестарт» стоит не после «Продолжить»", 1)
+			return
+		if not capture.is_empty() and not screenshot_saved:
+			stage = 11
+			capture_restart_menu.call_deferred()
+			return
+		click_button(restart)
+		stage = 10
+		stage_tick = ticks
+	elif stage == 10:
+		if ticks - stage_tick < 5:
+			return
+		var ok: bool = car.freeze and game.VerificationGate() == 1 and game.VerificationRoute() == expected_route and \
+			car.position.distance_to(start) < .1 and not find_button(game, "Рестарт")
+		finish("PASS: стартовая решётка, возврат к пропущенной точке, уведомление рядом с навигацией и рестарт" if ok else
+			"FAIL: рестарт не восстановил стартовую позицию и отсчёт", 0 if ok else 1)
+
+func capture_restart_menu() -> void:
+	await RenderingServer.frame_post_draw
+	take_frame()
+	screenshot_saved = true
+	stage = 9
 
 func check_focus() -> void:
 	if ticks > 1200:

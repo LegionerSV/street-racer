@@ -57,8 +57,16 @@ public partial class VehicleTuningCheck : Node3D
         await Capture("rear-nitro");
         VehicleTuningLab.ReleaseInputs();
         Check(car.Handling == CarHandling.Parabola, "Полигон запускается с пробной параболой на базе «вар1»");
-        Check(CarHandling.Road == new CarHandling(.55f, .4f, .2f, .15f, .85f) { Curve = new SteeringCurve(59, 13.1f, -.4f, 0) },
-            "Город использует сохранённый пресет «вар2»");
+        var street = new StreetGame();
+        var player = street.CreatePlayerCar(null);
+        var presets = (OptionButton)panel.FindChild("Presets", true, false);
+        Check(presets.GetItemText(1) == "Текущая игра", "Полигон показывает пресет «Текущая игра»");
+        Select(presets, 2);
+        Select(presets, 1);
+        Check(car.Handling == player.Handling && car.Handling == CarHandling.Parabola,
+            "«Текущая игра» восстанавливает полный пресет машины игрока");
+        player.Free();
+        street.Free();
         var tabs = (TabContainer)lab.FindChild("TuningTabs", true, false);
         Check(tabs.CurrentTab == 0 && tabs.GetTabTitle(0) == "Кривая руля" && tabs.GetTabTitle(1) == "Помощники",
             "При старте открыта вкладка кривой");
@@ -91,7 +99,7 @@ public partial class VehicleTuningCheck : Node3D
         Select(surface, 1);
         await WaitPhysics(4);
         var wetDirt = car.Grip;
-        Check(car.Wetness == 1 && car.OffRoad && Mathf.IsEqualApprox(wetDirt, .348f),
+        Check(car.Wetness == 1 && car.OffRoad && Mathf.IsEqualApprox(wetDirt, .464f),
             "Дождь и грунт независимо уменьшают зацеп, в том числе вместе");
         await Capture("wet-dirt");
         Select(weather, 0);
@@ -101,7 +109,7 @@ public partial class VehicleTuningCheck : Node3D
         Select(surface, 0);
         Select(weather, 1);
         await WaitPhysics(4);
-        Check(car.Wetness == 1 && !car.OffRoad && Mathf.IsEqualApprox(car.Grip, .60f),
+        Check(car.Wetness == 1 && !car.OffRoad && Mathf.IsEqualApprox(car.Grip, .80f),
             "Переключение на асфальт сохраняет дождь");
         var dryAngle = car.SteeringFor(1, 200 / 3.6f, 1, false).Angle;
         Check(Mathf.IsEqualApprox(car.SteeringFor(1, 200 / 3.6f, wetDirt, false).Angle, dryAngle),
@@ -145,7 +153,7 @@ public partial class VehicleTuningCheck : Node3D
         var dry = await BrakeInTurn(false, CarHandling.Var1);
         var wet = await BrakeInTurn(true, CarHandling.Var1);
         var original = await BrakeInTurn(false, CarHandling.Original);
-        Check(dry.Speed + 1 < wet.Speed && float.IsFinite(dry.Slip) && float.IsFinite(wet.Slip),
+        Check(dry.Speed + .5f < wet.Speed && float.IsFinite(dry.Slip) && float.IsFinite(wet.Slip),
             $"Под тормозом в дуге сухой асфальт замедляет сильнее ({dry.Speed:F1} и {wet.Speed:F1} м/с)");
         Check(dry.Speed > original.Speed + .3f,
             $"Общий предел сцепления ограничивает резкое торможение в дуге ({dry.Speed:F1} и {original.Speed:F1} м/с)");

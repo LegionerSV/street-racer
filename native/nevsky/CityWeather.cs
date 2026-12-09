@@ -3,6 +3,7 @@ using Godot;
 internal readonly record struct CityWeather(float Hour, float Rain, float Clouds, float Wetness, float Daylight)
 {
     private static readonly float[] StormCycle = [0, .2f, .85f, 1, .35f, 0];
+    internal static float AsphaltGrip(float wetness) => 1 - .2f * Mathf.Clamp(wetness, 0, 1);
     internal float Sunset => Mathf.SmoothStep(15, 18, Hour) * (1 - Mathf.SmoothStep(18.3f, 20.5f, Hour)) *
         (1 - Clouds * .65f);
     internal string Caption
@@ -21,7 +22,7 @@ internal readonly record struct CityWeather(float Hour, float Rain, float Clouds
         var block = (int)(elapsed / 180);
         var blend = Mathf.SmoothStep(0, 1, elapsed % 180 / 180);
         var storm = Mathf.Lerp(StormCycle[block % StormCycle.Length], StormCycle[(block + 1) % StormCycle.Length], blend);
-        var rain = mode switch { 3 => 1, 1 or 2 => 0, _ => Mathf.Clamp((storm - .25f) / .75f, 0, 1) };
+        var rain = mode switch { 3 => .70f, 1 or 2 => 0, _ => Mathf.Clamp((storm - .25f) / .75f, 0, 1) };
         var clouds = mode switch { 1 => .16f, 2 => .9f, 3 => 1, _ => .16f + storm * .84f };
         var daylight = Mathf.SmoothStep(0, 1, (Mathf.Sin((hour - 6) / 24 * Mathf.Tau) + .12f) / .45f);
         var wetness = Mathf.Max(rain, Mathf.Max(0, clouds - .5f) * .7f);
