@@ -61,6 +61,7 @@ public partial class VehicleTuningPanel : PanelContainer
         surfaceHint.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         turn.AddChild(surfaceHint);
         var helpers = AddTab(tabs, "Помощники");
+        if (Car.Rx7CombinedTyres) AddRx7Controls(helpers);
         for (int i = 0; i < Labels.Length; i++) AddSlider(helpers, i);
 
         rows.AddChild(new HSeparator());
@@ -107,6 +108,36 @@ public partial class VehicleTuningPanel : PanelContainer
         rows.AddThemeConstantOverride("separation", 4);
         scroll.AddChild(rows);
         return rows;
+    }
+
+    private void AddRx7Controls(VBoxContainer helpers)
+    {
+        var row = new HBoxContainer();
+        var abs = new CheckButton { Name = "ABS", Text = "АБС", ButtonPressed = Car.Rx7Abs, FocusMode = FocusModeEnum.None };
+        abs.Toggled += active => Car.Rx7Abs = active;
+        row.AddChild(abs);
+        row.AddChild(new Label { Text = "ЕСП" });
+        var esp = new OptionButton { Name = "ESP", AccessibilityName = "ЕСП", FocusMode = FocusModeEnum.None,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        esp.AddItem("Выкл.", (int)Rx7EspMode.Off);
+        esp.AddItem("Вкл.", (int)Rx7EspMode.On);
+        esp.AddItem("Авто", (int)Rx7EspMode.Auto);
+        esp.Select(esp.GetItemIndex((int)Car.Rx7Esp));
+        esp.ItemSelected += index => Car.Rx7Esp = (Rx7EspMode)esp.GetItemId((int)index);
+        row.AddChild(esp);
+        helpers.AddChild(row);
+
+        helpers.AddChild(new Label { Text = "Задний дифференциал" });
+        var differential = new OptionButton { Name = "RearDifferential", AccessibilityName = "Задний дифференциал",
+            FocusMode = FocusModeEnum.None, Disabled = Car.Rx7?.Axle != Rx7DriveAxle.Rear };
+        differential.AddItem("Открытый", (int)Rx7Differential.Open);
+        differential.AddItem("Заварка", (int)Rx7Differential.Welded);
+        differential.AddItem("Торсен", (int)Rx7Differential.Torsen);
+        if (differential.Disabled) differential.TooltipText = "Доступен на заднем приводе.";
+        differential.Select(differential.GetItemIndex((int)Car.RearDifferential));
+        differential.ItemSelected += index => Car.RearDifferential = (Rx7Differential)differential.GetItemId((int)index);
+        helpers.AddChild(differential);
+        helpers.AddChild(new HSeparator());
     }
 
     private static Label Note(string text)

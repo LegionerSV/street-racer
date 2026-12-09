@@ -1,0 +1,163 @@
+using System;
+using System.Threading.Tasks;
+using Godot;
+
+public partial class StreetVehicleCheck : Node3D
+{
+    public override async void _Ready()
+    {
+        try
+        {
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            foreach (var action in new[] { "accelerate", "brake", "boost", "left", "right", "handbrake", "touch_boost" })
+                if (!InputMap.HasAction(action)) InputMap.AddAction(action);
+            CheckSettings();
+            await CheckDriving();
+            await CheckRoadContact();
+            foreach (var child in GetChildren()) child.QueueFree();
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            GD.Print("PASS: помощники и шины машины игрока в городе");
+            GetTree().Quit();
+        }
+        catch (Exception error)
+        {
+            GD.PushError(error.ToString());
+            GetTree().Quit(1);
+        }
+    }
+
+    private static void CheckSettings()
+    {
+        using var settings = new ConfigFile();
+        Check(StreetGame.ReadDrivingAids(settings) == (true, true), "Для старого профиля АБС включена и ЕСП в режиме «Авто»");
+        settings.SetValue("settings", "abs", false);
+        Check(StreetGame.ReadDrivingAids(settings) == (false, true), "АБС отключается независимо от ЕСП");
+        settings.SetValue("settings", "esp", false);
+        Check(StreetGame.ReadDrivingAids(settings) == (false, false), "Профиль читает оба выключенных помощника");
+        settings.SetValue("settings", "abs", "bad");
+        settings.SetValue("settings", "esp", 42);
+        Check(StreetGame.ReadDrivingAids(settings) == (true, true), "Повреждённые значения получают настройки по умолчанию");
+
+        var game = new StreetGame { PlayerDifferential = Rx7Differential.Welded };
+        var welded = game.CreatePlayerCar(null);
+        Check(welded.RearDifferential == Rx7Differential.Welded && welded.Rx7CombinedTyres,
+            "Код города позволяет поставить заварку на машину игрока");
+        welded.Free();
+        game.Free();
+    }
+
+    private async Task CheckDriving()
+    {
+        var game = new StreetGame();
+        var car = game.CreatePlayerCar(null);
+        game.Free();
+        car.AddChild(GD.Load<PackedScene>("res://assets/traffic/player.glb").Instantiate<Node3D>());
+        AddChild(car);
+        var floor = new StaticBody3D { Position = new Vector3(0, -.5f, 0) };
+        floor.AddChild(new CollisionShape3D { Shape = new BoxShape3D { Size = new Vector3(90, 1, 200) } });
+        AddChild(floor);
+        Check(car.Rx7 == null && car.Rx7CombinedTyres && car.RearDifferential == Rx7Differential.Torsen &&
+            car.Rx7Abs && car.Rx7Esp == Rx7EspMode.Auto, "Городская машина использует новые шины, Торсен и помощники с игровой тягой");
+
+        car.Wetness = 1;
+        car.StartExercise(new Vector3(0, .88f, 80), 0, 0);
+        await Physics(15);
+        Input.ActionPress("accelerate");
+        var controlled = false;
+        try
+        {
+            for (var i = 0; i < 80; i++)
+            {
+                await Physics(1);
+                controlled |= car.Rx7TractionLimited;
+            }
+        }
+        finally { Input.ActionRelease("accelerate"); }
+        Check(controlled && car.LinearVelocity.Dot(Vector3.Forward) > 3, "Мокрый старт в городе ограничивает букс и разгоняет машину");
+
+        car.StartExercise(new Vector3(0, .88f, 80), 0, 22);
+        await Physics(12);
+        Input.ActionPress("brake");
+        var released = false;
+        try
+        {
+            for (var i = 0; i < 42; i++)
+            {
+                await Physics(1);
+                released |= car.Rx7AbsReleasing;
+            }
+        }
+        finally { Input.ActionRelease("brake"); }
+        Check(released && car.LinearVelocity.Dot(Vector3.Forward) < 22, "При торможении в городе АБС сбрасывает давление");
+
+        car.StartExercise(new Vector3(0, .88f, 0), 0, 0);
+        await Physics(15);
+        Input.ActionPress("brake");
+        try { await Physics(55); }
+        finally { Input.ActionRelease("brake"); }
+        Check(car.LinearVelocity.Dot(Vector3.Back) > 2, "С места городская машина по-прежнему включает задний ход");
+    }
+
+    private async Task CheckRoadContact()
+    {
+        var game = new StreetGame();
+        var car = game.CreatePlayerCar(null);
+        game.Free();
+        car.AddChild(GD.Load<PackedScene>("res://assets/traffic/player.glb").Instantiate<Node3D>());
+        AddChild(car);
+        var surface = new SurfaceData(
+            [new(95, 0, -8), new(105, 0, -8), new(95, 0, 8), new(105, 0, -8), new(105, 0, 8), new(95, 0, 8)], [],
+            UV: [new(1.265f, 0), new(1.265f, 0), new(1.265f, 1), new(1.265f, 0), new(1.265f, 1), new(1.265f, 1)]);
+        var flat = surface with { Vertices = Array.ConvertAll(surface.Vertices, point => point + Vector3.Right * 14), UV = null };
+        AddRoad(flat);
+        AddRoad(surface);
+
+        car.StartExercise(new Vector3(114, .88f, 4), 0, 0);
+        await Physics(80);
+        var flatHeight = car.Position.Y;
+        car.StartExercise(new Vector3(100, .88f, 4), 0, 0);
+        await Physics(80);
+        Check(car.Grounded && flatHeight - car.Position.Y > .006f, "Подвеска проседает на физических колеях");
+
+        car.StartExercise(new Vector3(100, .88f, 4), 0, 1.6f);
+        await Physics(12);
+        foreach (var tyre in car.TyreSlips)
+            Check(tyre.Position.X > 95 && Mathf.IsZeroApprox(tyre.Position.Y) && tyre.Surface == TyreSurface.Dry,
+                "Следы шин в колее проецируются на видимый асфальт");
+
+        car.RainIntensity = 1;
+        await Physics(12);
+        for (var i = 0; i < car.TyreSlips.Length; i++)
+        {
+            var tyre = car.TyreSlips[i];
+            var spray = car.WaterSpray[i];
+            Check(tyre.Surface == TyreSurface.Wet && spray.Puddle && spray.Depth >= .008f &&
+                Mathf.IsEqualApprox(spray.Position.Y, tyre.Position.Y + .02f),
+                "Колея удерживает воду, брызги идут от её видимой поверхности");
+        }
+        GD.Print("PASS: сухой и мокрый проезд через колеи");
+    }
+
+    private void AddRoad(SurfaceData surface)
+    {
+        var road = new Node3D { Name = "road" };
+        var tile = new Node3D();
+        tile.AddChild(road);
+        StaticBody3D body = surface.UV == null ? new StaticBody3D() : new RoadSurfaceCollider { Mesh = new RoadSurfaceMesh(surface) };
+        using var shape = new ConcavePolygonShape3D { BackfaceCollision = true };
+        shape.SetFaces(surface.Vertices);
+        body.AddChild(new CollisionShape3D { Shape = shape });
+        road.AddChild(body);
+        AddChild(tile);
+    }
+
+    private async Task Physics(int frames)
+    {
+        for (var i = 0; i < frames; i++) await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+    }
+
+    private static void Check(bool success, string message)
+    {
+        if (!success) throw new InvalidOperationException(message);
+    }
+}

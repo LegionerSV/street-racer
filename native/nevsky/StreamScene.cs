@@ -235,7 +235,8 @@ internal sealed class StreamScene
         if (!layer.Item3) return null;
         return AddCollision(visual, "Collision", data,
             texture != null || detailedStructure || surface is MapSurface.Buildings or MapSurface.Structures or MapSurface.Platform or MapSurface.Wagons or
-                MapSurface.Vessels or MapSurface.Quay or MapSurface.PalaceQuay);
+                MapSurface.Vessels or MapSurface.Quay or MapSurface.PalaceQuay,
+            road: surface is MapSurface.Road or MapSurface.Junction);
     }
 
     private static ShaderMaterial PalaceSurface(MapSurface surface)
@@ -249,11 +250,13 @@ internal sealed class StreamScene
         return material;
     }
 
-    private static StaticBody3D AddCollision(Node3D root, string name, SurfaceData data, bool doubleSided)
+    private static StaticBody3D AddCollision(Node3D root, string name, SurfaceData data, bool doubleSided, bool road = false)
     {
         using var shape = new ConcavePolygonShape3D { BackfaceCollision = doubleSided };
         shape.SetFaces(data.CollisionVertices ?? data.Vertices);
-        var body = new StaticBody3D { Name = name, CollisionLayer = 0 };
+        StaticBody3D body = road && data.UV != null ? new RoadSurfaceCollider { Mesh = new RoadSurfaceMesh(data) } : new StaticBody3D();
+        body.Name = name;
+        body.CollisionLayer = 0;
         body.AddChild(new CollisionShape3D { Shape = shape });
         root.AddChild(body);
         return body;

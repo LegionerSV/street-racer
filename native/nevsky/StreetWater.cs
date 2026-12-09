@@ -73,8 +73,10 @@ internal static class StreetWater
 
     internal static float DeepFor(float elapsed, float depth, float dt) => depth >= .82f ? elapsed + dt : 0;
 
-    internal static float PuddleDepth(Vector3 point, float rain) =>
-        rain > RainThreshold ? .055f * Mathf.SmoothStep(RainThreshold, .55f, rain) * Puddle(point) : 0;
+    internal static float RainFill(float rain) => Mathf.SmoothStep(RainThreshold, .55f, rain);
+
+    internal static float PuddleDepth(Vector3 point, float rain, RoadDepression depression = default) =>
+        rain > RainThreshold ? Mathf.Max(.055f * RainFill(rain) * Puddle(point), depression.WaterDepth(rain)) : 0;
 
     // Keep the cell layout in sync with WetAsphalt.gdshader.
     internal static float Puddle(Vector3 point)
@@ -91,7 +93,7 @@ internal static class StreetWater
         return 1 - Mathf.SmoothStep(.67f, 1, shape.Length());
     }
 
-    private static float PuddleHash(int x, int z, int salt)
+    internal static float PuddleHash(int x, int z, int salt)
     {
         var n = ((x * 53 + z * 97 + salt * 37) % 257 + 257) % 257;
         return ((n * n + 47 * n + 113) % 257) / 257f;

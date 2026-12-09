@@ -45,6 +45,7 @@ public partial class StreetGame
     private DriveAudioMix audioMix = new(.45f);
     private int hour = 17;
     private bool navigator = true;
+    private bool absEnabled = true, espEnabled = true;
     private float saveAt;
     private float mapAt;
     private string ProfilePath
@@ -545,6 +546,16 @@ public partial class StreetGame
         var clock = new SpinBox { MinValue = 0, MaxValue = 23, Value = hour, Suffix = ":00" };
         clock.ValueChanged += h => hour = (int)h;
         SettingRow("Начало суток", clock);
+        Setting("АБС", ["Включена", "Выключена"], absEnabled ? 0 : 1, v =>
+        {
+            absEnabled = v == 0;
+            if (car != null) car.Rx7Abs = absEnabled;
+        });
+        Setting("ЕСП", ["Авто", "Выключена"], espEnabled ? 0 : 1, v =>
+        {
+            espEnabled = v == 0;
+            if (car != null) car.Rx7Esp = espEnabled ? Rx7EspMode.Auto : Rx7EspMode.Off;
+        });
         MenuButton("Звук", ShowSoundSettings);
         if (!AndroidMenu)
             menu.AddChild(LabelFor("WASD / стрелки · движение   Пробел · ручник\nГаз + Shift · нитро   R · восстановить машину   E · начать заезд", 14));
@@ -588,7 +599,7 @@ public partial class StreetGame
 
     private void Setting(string title, string[] items, int selectedIndex, Action<int> change)
     {
-        var choice = new OptionButton();
+        var choice = new OptionButton { AccessibilityName = title };
         StyleMenuFocus(choice);
         foreach (var name in items) choice.AddItem(name);
         choice.Select(selectedIndex);
@@ -632,7 +643,7 @@ public partial class StreetGame
             $" · {odometer / 1000:F2} км" + (road == null ? "" : "\n" + LaneCaption(road));
         meter.Text = $"{speed * 3.6f:0} км/ч\n{(car.LinearVelocity.Dot(-car.GlobalBasis.Z) < -.4f ? "R" : (Mathf.Clamp((int)(speed / 10) + 1, 1, 6)).ToString())}  ·  {(car.Boosting ? "Ускорение" : "Нитро")}";
         nitro.Value = car.Nitro;
-        if (Math.Abs(car.Slip) > .32f) meter.Text += " · Занос";
+        if (Math.Abs(car.DriftAngle) > .32f) meter.Text += " · Занос";
         mini.PositionOnMap = car.Position;
         mini.PlayerHeading = -car.GlobalBasis.Z;
         if (seconds >= mapAt)
@@ -663,7 +674,19 @@ public partial class StreetGame
         touch = Mathf.Clamp(profile.GetValue("settings", "touch", 0).AsInt32(), 0, 2);
         navigator = profile.GetValue("settings", "navigator", true).AsBool();
         hour = Mathf.Clamp(profile.GetValue("settings", "hour", 17).AsInt32(), 0, 23);
+        (absEnabled, espEnabled) = ReadDrivingAids(profile);
         audioMix = ReadAudioMix(profile);
+    }
+
+    internal static (bool Abs, bool EspAuto) ReadDrivingAids(ConfigFile configuration)
+    {
+        return (Enabled("abs"), Enabled("esp"));
+
+        bool Enabled(string key)
+        {
+            var value = configuration.GetValue("settings", key, true);
+            return value.VariantType != Variant.Type.Bool || value.AsBool();
+        }
     }
 
     internal static DriveAudioMix ReadAudioMix(ConfigFile configuration)
@@ -695,6 +718,8 @@ public partial class StreetGame
         profile.SetValue("settings", "touch", touch);
         profile.SetValue("settings", "navigator", navigator);
         profile.SetValue("settings", "hour", hour);
+        profile.SetValue("settings", "abs", absEnabled);
+        profile.SetValue("settings", "esp", espEnabled);
         profile.SetValue("settings", "volume", audioMix.Master);
         profile.SetValue("settings", "engine_volume", audioMix.Engine);
         profile.SetValue("settings", "effects_volume", audioMix.Effects);

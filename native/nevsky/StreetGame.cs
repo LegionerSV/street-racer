@@ -37,6 +37,7 @@ public partial class StreetGame : Node3D
     private readonly bool wetSunsetRequested = OS.GetCmdlineUserArgs().Contains(WetSunset.Argument);
     private WetSunset? wetSunset;
     internal Drive View { get; set; } = null!;
+    internal Rx7Differential PlayerDifferential { get; init; } = Rx7Differential.Torsen;
 
     public override void _Ready()
     {
@@ -167,7 +168,7 @@ public partial class StreetGame : Node3D
         catch (Exception error) { ShowError(error.Message); return; }
         var model = GD.Load<PackedScene>("res://assets/traffic/player.glb");
         if (model == null) { ShowError("Модель машины отсутствует."); return; }
-        car = new PlayerCar { Name = "Car", StreetMode = true, WaterLevel = stream!.WaterLevel };
+        car = CreatePlayerCar(stream!.WaterLevel);
         var body = model.Instantiate<Node3D>();
         VehicleMaterials.Apply(body);
         car.AddChild(body);
@@ -181,6 +182,12 @@ public partial class StreetGame : Node3D
         nextSpawn = .45f;
         ShowDriving();
     }
+
+    internal PlayerCar CreatePlayerCar(Func<Vector3, float?>? waterLevel) => new()
+    {
+        Name = "Car", StreetMode = true, Rx7CombinedTyres = true, RearDifferential = PlayerDifferential,
+        Rx7Abs = absEnabled, Rx7Esp = espEnabled ? Rx7EspMode.Auto : Rx7EspMode.Off, WaterLevel = waterLevel
+    };
 
     private void ClearDistrict()
     {

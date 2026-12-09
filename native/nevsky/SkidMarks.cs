@@ -65,7 +65,7 @@ internal sealed partial class SkidMarks : MultiMeshInstance3D
                     var normal = (point.Normal + sample.Normal).Normalized();
                     var width = direction.Cross(normal).Normalized() * Mathf.Lerp(.16f, .23f, sample.Skid);
                     var center = (point.Position + sample.Position) * .5f + normal * Lift;
-                    var basis = new Basis(width, direction * (length + .045f), normal);
+                    var basis = new Basis(width, direction * (length + .008f), normal);
                     AddMark(new Transform3D(basis, center), Mathf.Lerp(.33f, .75f, sample.Skid));
                 }
             }

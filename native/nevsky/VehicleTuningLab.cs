@@ -7,6 +7,9 @@ public partial class VehicleTuningLab : Node3D
     private const float RunwayZ = -127, RunwayStart = -120, RunwayEnd = 2460, RunwayHalfWidth = 12;
     private const float RunwayWest = RunwayStart - 32, RingHalfStraight = 108, RingRadius = 75, RingHalfWidth = 9;
     private const float PadWidth = 157.4f, PadDepth = 31.4f;
+    private const float AidLampHold = .25f;
+    private static readonly Color ReadoutMuted = new("#b5ccc8"), ReadoutAccent = new("#a6efce"),
+        LampActive = new("#ffd285"), LampPaused = new("#bfe7ee");
     private readonly record struct Exercise(string Name, Vector3 Point, float Speed);
     private static readonly Exercise[] Exercises =
     [
@@ -29,15 +32,38 @@ public partial class VehicleTuningLab : Node3D
     private VehicleTuningPanel tuningPanel = null!;
     private StreetWeatherEffects? weatherEffects;
     private Label telemetry = null!, gripTelemetry = null!;
+    private Label speedReadout = null!, rpmReadout = null!, gearReadout = null!;
+    private Label absLamp = null!, espLamp = null!;
+    private ProgressBar rpmMeter = null!;
+    private float absLampTime, espCorrectionLampTime, tractionLampTime;
     private int exercise;
     private float demoDistance, elapsed;
     private bool restart, wet, dirt;
+    private StreetAudioSynth? rx7Audio;
+    private AudioStreamPlayer? rx7Player;
+    private AudioStreamGeneratorPlayback? rx7Playback;
+    private readonly Vector2[] audioBuffer = new Vector2[StreetAudioSynth.BufferSize];
     internal Drive View { get; set; } = null!;
+    internal Rx7DriveAxle? Rx7Axle { get; init; }
+    internal bool Rx7CombinedTyres { get; init; }
+    internal Rx7Differential RearDifferential { get; init; }
+    internal Rx7EspMode Rx7Esp { get; init; }
+    internal bool Rx7Abs { get; init; }
+    internal bool Rx7AdaptiveGears { get; init; }
 
     public override void _Ready()
     {
         BuildCourse();
-        car = new PlayerCar { Name = "Car", StreetMode = true, Handling = CarHandling.Parabola, IsLabAsphalt = PavedAt };
+        car = new PlayerCar
+        {
+            Name = "Car", StreetMode = true, Handling = CarHandling.Parabola, IsLabAsphalt = PavedAt,
+            Rx7 = Rx7Axle is { } axle ? new Rx7Powertrain(axle) : null,
+            Rx7CombinedTyres = Rx7CombinedTyres,
+            RearDifferential = RearDifferential,
+            Rx7Esp = Rx7Esp,
+            Rx7Abs = Rx7Abs,
+            Rx7AdaptiveGears = Rx7AdaptiveGears,
+        };
         car.AddChild(GD.Load<PackedScene>("res://assets/traffic/player.glb").Instantiate<Node3D>());
         AddChild(car);
         var ui = new CanvasLayer { Name = "TuningHud" };
@@ -58,14 +84,51 @@ public partial class VehicleTuningLab : Node3D
             weatherEffects = new StreetWeatherEffects { Name = "LabWeather", SkidMarkLift = .033f };
             AddChild(weatherEffects);
         }
+        if (car.Rx7 != null && DisplayServer.GetName() != "headless") StartRx7Audio();
+        SetProcess(rx7Audio != null);
         ResetExercise();
         View.FollowPlayer(car, 0, true);
+    }
+
+    private void StartRx7Audio()
+    {
+        rx7Audio = new StreetAudioSynth();
+        rx7Player = new AudioStreamPlayer
+        {
+            Name = "Rx7Audio",
+            Stream = new AudioStreamGenerator { MixRate = StreetAudioSynth.SampleRate, BufferLength = .08f },
+        };
+        AddChild(rx7Player);
+        rx7Player.Play();
+        rx7Playback = (AudioStreamGeneratorPlayback)rx7Player.GetStreamPlayback();
+    }
+
+    public override void _Process(double delta)
+    {
+        if (rx7Audio == null || rx7Playback == null) return;
+        FeedRx7Audio(rx7Audio, (float)delta);
+        while (rx7Playback.GetFramesAvailable() >= audioBuffer.Length)
+        {
+            rx7Audio.Fill(audioBuffer);
+            if (!rx7Playback.PushBuffer(audioBuffer)) break;
+        }
+    }
+
+    internal void FeedRx7Audio(StreetAudioSynth synth, float dt)
+    {
+        var speed = car.LinearVelocity.Dot(-car.GlobalBasis.Z);
+        var input = new DriveAudioInput(speed, car.AudioThrottle, car.Grounded, car.DriftAngle, car.Wetness,
+            car.OffRoad, car.Boosting, car.Impact, car.RearBrakeForce, car.Rx7?.Frame);
+        synth.SetFrame(input, default, 0, 0, [], 0, new DriveAudioMix(.7f, 1, .42f), dt);
     }
 
     public override void _ExitTree()
     {
         GetWindow().FocusExited -= ReleaseInputs;
         GetViewport().SizeChanged -= FrameCamera;
+        rx7Player?.Stop();
+        rx7Playback?.Dispose();
+        rx7Playback = null;
     }
 
     private void FrameCamera()
@@ -98,16 +161,21 @@ public partial class VehicleTuningLab : Node3D
         weatherEffects?.Spray(dt, car, 1);
         var horizontal = new Vector2(car.LinearVelocity.X, car.LinearVelocity.Z).Length();
         var grip = car.Grip.ToString("0.##", System.Globalization.CultureInfo.GetCultureInfo("ru-RU"));
-        telemetry.Text = $"{horizontal * 3.6f:0} км/ч   ·   Занос {Mathf.RadToDeg(car.Slip):0.0}°   ·   {elapsed:0.0} с";
+        var speedText = $"{horizontal * 3.6f:0} км/ч";
+        var courseText = $"Занос {Mathf.RadToDeg(car.DriftAngle):0.0}°   ·   {elapsed:0.0} с";
+        telemetry.Text = car.Rx7 != null ? courseText : $"{speedText}   ·   {courseText}";
         gripTelemetry.Text = $"Зацеп шин ×{grip}";
+        if (car.Rx7 != null) UpdateInstruments(speedText, dt);
     }
 
     private void ResetExercise()
     {
         restart = false;
         elapsed = demoDistance = 0;
+        absLampTime = espCorrectionLampTime = tractionLampTime = 0;
         var start = Exercises[exercise];
         car.StartExercise(start.Point, -Mathf.Pi / 2, start.Speed / 3.6f);
+        rx7Audio?.ResetDrive();
         foreach (var (cone, pose) in cones)
         {
             cone.GlobalTransform = pose;
@@ -167,29 +235,116 @@ public partial class VehicleTuningLab : Node3D
         top.AddChild(options);
         screen.AddChild(top);
 
-        var bottom = new PanelContainer();
-        bottom.AddThemeStyleboxOverride("panel", VehicleTuningPanel.Plate());
+        var rx7 = car.Rx7 != null;
+        var bottom = new PanelContainer { Name = "CourseStatus" };
+        var bottomStyle = VehicleTuningPanel.Plate();
+        if (rx7) bottomStyle.ContentMarginTop = bottomStyle.ContentMarginBottom = 8;
+        bottom.AddThemeStyleboxOverride("panel", bottomStyle);
         var status = new VBoxContainer();
+        if (rx7) status.AddChild(BuildInstruments());
         var actions = new HBoxContainer();
         actions.AddThemeConstantOverride("separation", 12);
-        telemetry = new Label { Name = "Telemetry", Text = "Скорость — · занос —", CustomMinimumSize = new Vector2(252, 0) };
+        telemetry = new Label { Name = "Telemetry", Text = rx7 ? "Занос — · — с" : "Скорость — · занос —",
+            CustomMinimumSize = new Vector2(rx7 ? 168 : 252, 0) };
         var reset = new Button { Name = "Repeat", Text = "Повторить старт · R", FocusMode = Control.FocusModeEnum.None };
         reset.Pressed += () => restart = true;
         actions.AddChild(telemetry);
+        gripTelemetry = new Label { Name = "GripTelemetry", Text = "Зацеп шин ×1" };
+        gripTelemetry.AddThemeColorOverride("font_color", ReadoutMuted);
+        if (rx7)
+        {
+            gripTelemetry.AddThemeFontSizeOverride("font_size", 13);
+            actions.AddChild(gripTelemetry);
+        }
         actions.AddChild(reset);
         status.AddChild(actions);
-        gripTelemetry = new Label { Name = "GripTelemetry", Text = "Зацеп шин ×1" };
-        gripTelemetry.AddThemeColorOverride("font_color", new Color("#b5ccc8"));
-        status.AddChild(gripTelemetry);
+        if (!rx7) status.AddChild(gripTelemetry);
         var keys = new Label { Text = "WASD или стрелки · пробел — ручник · газ + Shift — нитро" };
-        keys.AddThemeColorOverride("font_color", new Color("#b5ccc8"));
+        keys.AddThemeColorOverride("font_color", ReadoutMuted);
+        if (rx7) keys.AddThemeFontSizeOverride("font_size", 13);
         status.AddChild(keys);
         bottom.AddChild(status);
         screen.AddChild(bottom);
         bottom.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.BottomLeft);
         bottom.OffsetLeft = 18;
         bottom.OffsetBottom = -18;
-        bottom.OffsetTop = -123;
+        bottom.OffsetTop = rx7 ? -18 : -123;
+        if (rx7) bottom.GrowVertical = Control.GrowDirection.Begin;
+    }
+
+    private HBoxContainer BuildInstruments()
+    {
+        var instruments = new HBoxContainer { Name = "Rx7Instruments" };
+        instruments.AddThemeConstantOverride("separation", 7);
+        speedReadout = InstrumentLabel("Rx7Speed", "— км/ч", 74, 16);
+        instruments.AddChild(speedReadout);
+        var tachometer = new VBoxContainer();
+        tachometer.AddThemeConstantOverride("separation", 0);
+        rpmReadout = InstrumentLabel("Rx7Rpm", "— об/мин", 88, 14);
+        tachometer.AddChild(rpmReadout);
+        rpmMeter = new ProgressBar { Name = "Rx7RpmMeter", AccessibilityName = "Обороты двигателя", ShowPercentage = false,
+            MaxValue = Rx7Powertrain.Redline, CustomMinimumSize = new Vector2(0, 3), MouseFilter = Control.MouseFilterEnum.Ignore };
+        rpmMeter.AddThemeStyleboxOverride("background", new StyleBoxFlat { BgColor = new Color("#365358") });
+        rpmMeter.AddThemeStyleboxOverride("fill", new StyleBoxFlat { BgColor = ReadoutAccent });
+        tachometer.AddChild(rpmMeter);
+        instruments.AddChild(tachometer);
+        gearReadout = InstrumentLabel("Rx7Gear", "Передача —", 78, 14);
+        gearReadout.AddThemeColorOverride("font_color", ReadoutAccent);
+        instruments.AddChild(gearReadout);
+        if (car.Rx7CombinedTyres)
+        {
+            absLamp = InstrumentLabel("Rx7AbsLamp", "АБС", 79, 13);
+            espLamp = InstrumentLabel("Rx7EspLamp", "ЕСП", 103, 13);
+            instruments.AddChild(absLamp);
+            instruments.AddChild(espLamp);
+        }
+        return instruments;
+    }
+
+    private static Label InstrumentLabel(string name, string text, float width, int fontSize)
+    {
+        var label = new Label { Name = name, Text = text, CustomMinimumSize = new Vector2(width, 0),
+            MouseFilter = Control.MouseFilterEnum.Ignore };
+        label.AddThemeFontSizeOverride("font_size", fontSize);
+        return label;
+    }
+
+    private void UpdateInstruments(string speedText, float dt)
+    {
+        speedReadout.Text = speedText;
+        rpmReadout.Text = $"{car.Rx7Rpm:0} об/мин";
+        rpmMeter.Value = car.Rx7Rpm;
+        gearReadout.Text = car.Rx7Gear switch
+        {
+            < 0 => "Передача R",
+            0 => "Передача —",
+            _ => $"Передача {car.Rx7Gear}"
+        };
+        if (!car.Rx7CombinedTyres) return;
+
+        absLampTime = car.Rx7Abs ? LampTime(car.Rx7AbsReleasing, absLampTime, dt) : 0;
+        SetAidLamp(absLamp, !car.Rx7Abs ? "АБС · выкл." : absLampTime > 0 ? "АБС · сброс" : "АБС",
+            absLampTime > 0 ? LampActive : ReadoutMuted);
+        var autoDrift = car.Rx7Esp == Rx7EspMode.Auto && car.Rx7DriftIntent;
+        var espEnabled = car.Rx7Esp != Rx7EspMode.Off && !autoDrift;
+        espCorrectionLampTime = espEnabled ? LampTime(car.Rx7EspCorrecting, espCorrectionLampTime, dt) : 0;
+        tractionLampTime = espEnabled ? LampTime(car.Rx7TractionLimited, tractionLampTime, dt) : 0;
+        if (!espEnabled)
+            SetAidLamp(espLamp, autoDrift ? "ЕСП · дрифт" : "ЕСП · выкл.", autoDrift ? LampPaused : ReadoutMuted);
+        else if (espCorrectionLampTime > 0 || tractionLampTime > 0)
+            SetAidLamp(espLamp, espCorrectionLampTime > 0 ? "ЕСП · коррекция" : "ЕСП · тяга", LampActive);
+        else
+            SetAidLamp(espLamp, car.Rx7EspRecovering ? "ЕСП · возврат" : "ЕСП", car.Rx7EspRecovering ? LampPaused : ReadoutMuted);
+    }
+
+    private static float LampTime(bool active, float remaining, float dt) =>
+        active ? AidLampHold : Mathf.Max(0, remaining - dt);
+
+    private static void SetAidLamp(Label lamp, string text, Color color)
+    {
+        if (lamp.Text == text && lamp.HasThemeColorOverride("font_color")) return;
+        lamp.Text = text;
+        lamp.AddThemeColorOverride("font_color", color);
     }
 
     private static void AddCondition(HBoxContainer row, string name, string title, string first, string second, Action<bool> change)

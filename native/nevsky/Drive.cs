@@ -44,7 +44,23 @@ public partial class Drive : Node3D
             GetNode<WorldEnvironment>("Day").Environment = null;
             GetNode<DirectionalLight3D>("Sun").Hide();
             SetPhysicsProcess(false);
-            AddChild(new VehicleTuningLab { Name = "VehicleTuningLab", View = this });
+            Rx7DriveAxle? axle = args.Contains("--rx7=fwd") ? Rx7DriveAxle.Front :
+                args.Contains("--rx7=rwd") ? Rx7DriveAxle.Rear : null;
+            var combinedTyres = axle.HasValue && args.Contains("--rx7-tyres=combined");
+            var differential = args.Contains("--rx7-diff=welded") ? Rx7Differential.Welded :
+                args.Contains("--rx7-diff=torsen") ? Rx7Differential.Torsen :
+                args.Contains("--rx7-diff=equal") ? Rx7Differential.EqualTorque : Rx7Differential.Open;
+            var esp = args.Contains("--rx7-esp=off") ? Rx7EspMode.Off :
+                args.Contains("--rx7-esp=on") ? Rx7EspMode.On : Rx7EspMode.Auto;
+            AddChild(new VehicleTuningLab
+            {
+                Name = "VehicleTuningLab", View = this, Rx7Axle = axle,
+                Rx7CombinedTyres = combinedTyres,
+                RearDifferential = combinedTyres && axle == Rx7DriveAxle.Rear ? differential : Rx7Differential.EqualTorque,
+                Rx7Esp = combinedTyres ? esp : Rx7EspMode.Off,
+                Rx7Abs = combinedTyres && args.Contains("--rx7-abs"),
+                Rx7AdaptiveGears = combinedTyres && !args.Contains("--rx7-gearbox=legacy"),
+            });
             return;
         }
         if (args.Any(arg => arg.StartsWith("--palace-drive-check=", StringComparison.Ordinal)))
@@ -183,7 +199,7 @@ public partial class Drive : Node3D
         var desired = p - followDirection * (6.6f + Math.Min(.7f, car.LinearVelocity.Length() * .012f)) + Vector3.Up * 1.85f;
         if (!snap)
         {
-            var query = PhysicsRayQueryParameters3D.Create(target, desired, 1);
+            using var query = PhysicsRayQueryParameters3D.Create(target, desired, 1);
             var hit = GetWorld3D().DirectSpaceState.IntersectRay(query);
             if (hit.Count != 0) desired = (Vector3)hit["position"] + (target - desired).Normalized() * .3f;
         }

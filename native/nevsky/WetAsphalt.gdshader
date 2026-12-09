@@ -45,15 +45,23 @@ float puddle_hash(ivec2 cell, int salt) {
 	return float((n * n + 47 * n + 113) % 257) / 257.0;
 }
 
-float pothole(vec2 point, float footprint) {
+// Keep the basins and wheel tracks in sync with RoadSurfaceProfile.
+float pothole(vec2 point) {
 	vec2 grid = point / 7.5;
 	ivec2 cell = ivec2(floor(grid));
 	if (puddle_hash(cell, 161) < .79) return 0.0;
 	vec2 center = mix(vec2(.20), vec2(.80), vec2(puddle_hash(cell, 5), puddle_hash(cell, 18)));
 	vec2 radius = mix(vec2(.035, .028), vec2(.071, .049), vec2(puddle_hash(cell, 29), puddle_hash(cell, 40)));
 	vec2 shape = (fract(grid) - center) / radius;
-	float edge = length(shape) + (road_noise(point * 14.0) - .5) * .32;
-	return 1.0 - smoothstep(.43, 1.02 + footprint * 1.8, edge);
+	return 1.0 - smoothstep(.43, 1.02, length(shape));
+}
+
+float rut_wear(vec2 point) {
+	vec2 grid = point / 14.0;
+	ivec2 cell = ivec2(floor(grid));
+	vec2 blend = smoothstep(vec2(0.0), vec2(1.0), fract(grid));
+	return mix(mix(puddle_hash(cell, 211), puddle_hash(cell + ivec2(1, 0), 211), blend.x),
+		mix(puddle_hash(cell + ivec2(0, 1), 211), puddle_hash(cell + ivec2(1, 1), 211), blend.x), blend.y);
 }
 
 float puddle_mask(vec2 point) {
@@ -103,12 +111,16 @@ void fragment() {
 		vec2 st = road_position / 4.0;
 		surface_grain = mix(surface_grain, textureGrad(local_data, st, road_dx / 4.0, road_dy / 4.0).rg, local_mix);
 	}
-	float pit = small_street ? pothole(road_position, footprint) * edge * wear_visibility : 0.0;
+	float pit_shape = small_street ? pothole(road_position) * edge : 0.0;
 	float wheel = abs(abs(fract(UV.x) - .5) - .235);
-	float rut = UV.x >= 1.0 ? (1.0 - smoothstep(.013, .086, wheel)) * wear_visibility *
-		mix(.35, 1.0, smoothstep(.12, .72, patches)) : 0.0;
+	float rut_shape = UV.x >= 1.0 ? 1.0 - smoothstep(.013, .086, wheel) : 0.0;
+	float rut_capacity = rut_shape > 0.0 ? mix(.008, .018, rut_wear(road_position)) : 0.0;
+	float pit_depth = .052 * pit_shape;
+	float rut_depth = rut_capacity * rut_shape;
+	float pit = pit_shape * wear_visibility;
+	float rut = rut_shape * wear_visibility;
 	float repaired = repair(road_position, footprint) * wear_visibility;
-	float relief = -(.011 * rut + .042 * pit) * (1.0 - .78 * wetness);
+	float relief = -max(pit_depth, rut_depth) * wear_visibility;
 	vec3 up = mat3(VIEW_MATRIX) * vec3(0.0, 1.0, 0.0);
 	float incline = length(cross(NORMAL, up));
 	NORMAL = normalize(mix(up, NORMAL, smoothstep(.032, .15, incline)));
@@ -122,7 +134,9 @@ void fragment() {
 	vec3 micro = mat3(VIEW_MATRIX) * vec3(grain.x, 0.0, -grain.y);
 	micro -= NORMAL * dot(micro, NORMAL);
 	float film = smoothstep(0.26, 0.74, patches) * wetness;
-	float puddle = rain > .15 ? puddle_mask(road_position) * smoothstep(.15, .55, rain) : 0.0;
+	float rain_fill = smoothstep(.15, .55, rain);
+	float basin_water = max(0.0, max(pit_depth - .052 * (1.0 - rain_fill), rut_depth - rut_capacity * (1.0 - rain_fill)));
+	float puddle = max(puddle_mask(road_position) * rain_fill, basin_water / .055);
 	NORMAL = normalize(NORMAL - slope * (1.0 - puddle * .90) + micro * detail *
 		mix(.30, .49, local_mix) * (1.0 - .78 * max(puddle, film * .73)));
 	aggregate *= 1.0 + .18 * (patches - .5) - .10 * rut - .36 * pit - .16 * repaired;

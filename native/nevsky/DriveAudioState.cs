@@ -2,7 +2,7 @@ using System;
 using Godot;
 
 internal readonly record struct DriveAudioInput(float Speed, float Throttle, bool Grounded, float Slip,
-    float Wetness, bool OffRoad, bool Boost, float Impact, float RearBrakeForce = 0);
+    float Wetness, bool OffRoad, bool Boost, float Impact, float RearBrakeForce = 0, PowertrainFrame? Powertrain = null);
 
 internal readonly record struct RoadAudio(float Roll, float Wet, float Gravel, float Slip, float Wind, float Speed);
 internal readonly record struct DriveAudioMix(float Master, float Engine = 1, float Effects = 1);
@@ -21,6 +21,13 @@ internal sealed class DriveAudioState
 
     internal void Step(DriveAudioInput input, float dt)
     {
+        if (input.Powertrain is { } powertrain)
+        {
+            (Rpm, Load, Gear) = (powertrain.Rpm, powertrain.Load, powertrain.Gear);
+            shiftTime = powertrain.Shifting ? dt : 0;
+            return;
+        }
+        if (Gear < 1) Reset();
         var speed = Math.Abs(input.Speed);
         var throttle = Mathf.Clamp(input.Throttle, 0, 1);
         var next = Gear;

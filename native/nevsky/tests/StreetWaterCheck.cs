@@ -49,6 +49,8 @@ public partial class StreetWaterCheck : Node
             StreetWater.PuddleDepth(dry[0], 1) == 0 && StreetWater.PuddleDepth(wet[0], .4f) > 0,
             "Лужи появляются с дождём и действуют только внутри своей границы");
 
+        CheckRoadRelief();
+        CheckRoadUv();
         var velocity = new Vector3(12, -4, 4);
         var shallow = StreetWater.Drag(velocity, .2f);
         var deep = StreetWater.Drag(velocity, 1.3f);
@@ -63,6 +65,42 @@ public partial class StreetWaterCheck : Node
             StreetWater.DeepFor(0, .35f, .1f) == 0,
             "Задержка возврата на дорогу накапливается в глубокой воде и сбрасывается на мелководье");
         GetTree().Quit(failures == 0 ? 0 : 1);
+    }
+
+    private void CheckRoadRelief()
+    {
+        var flat = RoadSurfaceProfile.Relief(Vector3.Zero, new Vector2(1.5f, .5f));
+        var rut = RoadSurfaceProfile.Relief(Vector3.Zero, new Vector2(1.265f, .5f));
+        Check(flat.Depth == 0 && rut.Depth is > .006f and <= .018f,
+            "Колея заглубляет контакт в следе шин, между следами полотно ровное");
+        Check(rut.WaterDepth(0) == 0 && rut.WaterDepth(.4f) > 0 && Mathf.IsEqualApprox(rut.WaterDepth(.8f), rut.Depth),
+            "Лужа накапливается в той же колее, которую ощущает колесо");
+
+        var pitCenter = new Vector3(11.626f, 0, -3.409f);
+        var localStreet = new Vector2(-1, .5f);
+        var pit = RoadSurfaceProfile.Relief(pitCenter, localStreet);
+        Check(pit.Depth > .045f && pit.WaterDepth(0) == 0 && Mathf.IsEqualApprox(pit.Depth, pit.WaterDepth(1)),
+            "Яма глубже колеи и заполняется водой до своих краёв");
+        Check(pit == RoadSurfaceProfile.Relief(pitCenter + Vector3.Up * 10, localStreet) &&
+            RoadSurfaceProfile.Relief(pitCenter + Vector3.Right, localStreet).Depth == 0,
+            "Форма ямы стабильно привязана к горизонтальным координатам и имеет границу");
+    }
+
+    private void CheckRoadUv()
+    {
+        var surface = new SurfaceData(
+            [new(0, 0, 0), new(4, 0, 0), new(0, 0, 4), new(0, 5, 0), new(4, 5, 0), new(0, 5, 4)],
+            [], UV: [new(1, 0), new(2, 0), new(1, 1), new(-1, 0), new(-1, 0), new(-1, 1)],
+            Indices: [3, 4, 5, 0, 1, 2]);
+        var mesh = new RoadSurfaceMesh(surface);
+        Check(mesh.TryUv(new(1, .02f, 1), out var street) &&
+            street == new RoadSurfaceUv(new(1.25f, .25f), new(.25f, 0), new(0, .25f)),
+            "Развёртка дороги и её градиент определяются по индексированным треугольникам");
+        Check(mesh.TryUv(new(1, 5, 1), out var bridge) && bridge.Uv == new Vector2(-1, .25f) &&
+            !mesh.TryUv(new(1, 2.5f, 1), out _) && !mesh.TryUv(new(4, 0, 4), out _),
+            "Профили моста и дороги не смешиваются на разных высотах и за границей покрытия");
+        Check(!new RoadSurfaceMesh(surface with { UV = null }).TryUv(Vector3.Zero, out _),
+            "Дорога без развёртки использует исходную коллизию");
     }
 
     private void CheckJoinedWater()
