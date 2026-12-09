@@ -57,6 +57,7 @@ public partial class StreetGame
     private TrafficTurns trafficTurns = null!;
     private int trafficNetworkVersion;
     private readonly Dictionary<long, (int Occupant, float Until)> junctions = new();
+    private readonly DriveAudioState cityEngine = new();
     private StreetDriveAudio? driveAudio;
     private RailTraffic? trains;
     private TramTraffic? trams;
@@ -1084,7 +1085,13 @@ public partial class StreetGame
 
     private void UpdateDrivingAudio(float dt, bool held)
     {
-        if (driveAudio == null || car == null || city == null) return;
+        if (car == null || city == null) return;
+        var velocity = held ? Vector3.Zero : car.LinearVelocity with { Y = 0 };
+        var speed = velocity.Length() * (velocity.Dot(-car.GlobalBasis.Z) >= 0 ? 1 : -1);
+        var input = new DriveAudioInput(speed, held ? 0 : car.AudioThrottle, held || car.Grounded, held ? 0 : car.Slip,
+            car.Wetness, car.OffRoad, !held && car.Boosting, held ? 0 : car.Impact, held ? 0 : car.RearBrakeForce);
+        cityEngine.Step(input, dt);
+        if (driveAudio == null) return;
         driveAudio.BeginFrame(car, held);
         if (!held)
         {
@@ -1095,7 +1102,7 @@ public partial class StreetGame
             foreach (var racer in racers) driveAudio.AddRival(racer.Vehicle);
             if (trains?.AudibleTrain is { } train) driveAudio.AddTrain(train);
         }
-        driveAudio.Step(car, city, road, CityWeather.At(seconds, hour, weather), audioMix, held, dt);
+        driveAudio.Step(car, city, road, CityWeather.At(seconds, hour, weather), input with { Powertrain = cityEngine.Frame }, audioMix, dt);
     }
 
 }

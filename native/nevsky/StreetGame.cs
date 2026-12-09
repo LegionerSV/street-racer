@@ -210,7 +210,9 @@ public partial class StreetGame : Node3D
     {
         var point = CityData.Point(pose);
         car!.ResetPose(point, pose[3]);
+        cityEngine.Reset();
         driveAudio?.ResetDrive();
+        instruments.Reset();
         lastPose = pose;
         lastPosition = point;
         streamHolding = false;
@@ -314,6 +316,7 @@ public partial class StreetGame : Node3D
         {
             trafficDriveCheck?.Tick(this, dt);
             UpdateDrivingAudio(dt, held: true);
+            instruments.Suspend(cityEngine);
             stream.Held();
             return;
         }
@@ -332,7 +335,11 @@ public partial class StreetGame : Node3D
         }
         TickCity(dt);
         trafficDriveCheck?.Tick(this, dt);
-        if (stage == Stage.Driving) UpdateDrivingAudio(dt, car.Freeze);
+        if (stage == Stage.Driving)
+        {
+            UpdateDrivingAudio(dt, car.Freeze);
+            instruments.Step(car, cityEngine, dt);
+        }
         View.FollowPlayer(car, dt, false);
         UpdateDrivingHud();
     }

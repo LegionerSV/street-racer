@@ -89,11 +89,9 @@ internal sealed class StreetDriveAudio : IDisposable
         count = Math.Min(nearby.Length, count + 1);
     }
 
-    internal void Step(PlayerCar car, CityData city, RoadInfo? road, CityWeather weather, DriveAudioMix mix, bool held, float dt)
+    internal void Step(PlayerCar car, CityData city, RoadInfo? road, CityWeather weather, DriveAudioInput input, DriveAudioMix mix, float dt)
     {
         var speed = velocity.Length();
-        var forward = -car.GlobalBasis.Z;
-        var signedSpeed = velocity.Dot(forward) >= 0 ? speed : -speed;
         var space = car.GetWorld3D().DirectSpaceState;
         var underCover = car.InTunnel || roof;
         coverTime -= dt;
@@ -138,9 +136,6 @@ internal sealed class StreetDriveAudio : IDisposable
             ambientTime = .20f;
         }
 
-        var throttle = held ? 0 : car.AudioThrottle;
-        var input = new DriveAudioInput(signedSpeed, throttle, held || car.Grounded, held ? 0 : car.Slip,
-            car.Wetness, car.OffRoad, !held && car.Boosting, held ? 0 : car.Impact, held ? 0 : car.RearBrakeForce);
         audibleRain = weather.Rain * (underCover ? .15f : 1);
         synth.SetFrame(input, ambient, left, rightEdge, nearby.AsSpan(0, count), 1 - weather.Daylight, mix, dt, audibleRain);
     }

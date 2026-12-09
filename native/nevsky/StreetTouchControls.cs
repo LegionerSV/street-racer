@@ -37,11 +37,13 @@ public partial class StreetGame
         }
 
         Pin(mini, 0, 1, 24, -192, 239, -28);
-        Pin(meter, 1, 1, -194, -110, -24, -42);
-        Pin(nitro, 1, 1, -194, -31, -24, -22);
+        PlaceDesktopInstruments();
         Pin(pauseButton, 1, 0, -151, 21, -25, 54);
         pauseButton.Text = "Esc · Пауза";
     }
+
+    private void PlaceDesktopInstruments() =>
+        Pin(instruments, 1, 1, -24 - StreetInstruments.Width, -22 - StreetInstruments.Height, -24, -22);
 
     private Rect2 InterfaceSafeRect()
     {
@@ -87,8 +89,14 @@ public partial class StreetGame
 
         var meterTop = (roster.Visible ? roster.Position.Y + roster.Size.Y : weatherLine.Position.Y + weatherLine.Size.Y) + 10;
         meterTop = Mathf.Max(top + 50, meterTop);
-        Pin(meter, 1, 0, inset - 194, meterTop, inset - 24, meterTop + 68);
-        Pin(nitro, 1, 0, inset - 194, meterTop + 75, inset - 24, meterTop + 83);
+        var meterRight = safe.End.X - 24;
+        if (meterTop + StreetInstruments.Height > bottom - gasHeight - gap - extraHeight - 8)
+        {
+            meterRight = right - 2 * width - gap - 10;
+            meterTop = bottom - StreetInstruments.Height;
+        }
+        Pin(instruments, 0, 0, meterRight - StreetInstruments.Width, meterTop,
+            meterRight, meterTop + StreetInstruments.Height);
 
         void Place(string action, float x, float y, float height)
         {

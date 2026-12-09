@@ -56,8 +56,15 @@ public partial class StreetVehicleCheck : Node3D
         var floor = new StaticBody3D { Position = new Vector3(0, -.5f, 0) };
         floor.AddChild(new CollisionShape3D { Shape = new BoxShape3D { Size = new Vector3(90, 1, 200) } });
         AddChild(floor);
+        var instruments = new StreetInstruments();
+        AddChild(instruments);
+        var engine = new DriveAudioState();
+        const float step = 1f / 60;
         Check(car.Rx7 == null && car.Rx7CombinedTyres && car.RearDifferential == Rx7Differential.Torsen &&
             car.Rx7Abs && car.Rx7Esp == Rx7EspMode.Auto, "Городская машина использует новые шины, Торсен и помощники с игровой тягой");
+        instruments.Step(car, engine, step);
+        Check(instruments.Frame is { Speed: 0, Rpm: 920, Gear: 1, Abs: false, Esp: false },
+            "Приборы показывают холостые обороты и погашенные лампы до старта");
 
         car.Wetness = 1;
         car.StartExercise(new Vector3(0, .88f, 80), 0, 0);
@@ -69,7 +76,10 @@ public partial class StreetVehicleCheck : Node3D
             for (var i = 0; i < 80; i++)
             {
                 await Physics(1);
-                controlled |= car.Rx7TractionLimited;
+                instruments.Step(car, engine, step);
+                if (!car.Rx7TractionLimited) continue;
+                Check(instruments.Frame is { Esp: true, Abs: false }, "При ограничении тяги горит только ЕСП");
+                controlled = true;
             }
         }
         finally { Input.ActionRelease("accelerate"); }
@@ -77,6 +87,12 @@ public partial class StreetVehicleCheck : Node3D
 
         car.StartExercise(new Vector3(0, .88f, 80), 0, 22);
         await Physics(12);
+        var speed = car.LinearVelocity.Length();
+        engine.Step(new DriveAudioInput(speed, 1, true, 0, 1, false, false, 0), step);
+        instruments.Step(car, engine, step);
+        Check(instruments.Frame.Rpm == engine.Rpm && instruments.Frame.Gear == engine.Gear && engine.Gear == 2 &&
+            instruments.Frame.Speed == Mathf.RoundToInt(new Vector2(car.LinearVelocity.X, car.LinearVelocity.Z).Length() * 3.6f),
+            "Тахометр и передача используют данные звуковой модели, спидометр показывает скорость машины");
         Input.ActionPress("brake");
         var released = false;
         try
@@ -84,11 +100,28 @@ public partial class StreetVehicleCheck : Node3D
             for (var i = 0; i < 42; i++)
             {
                 await Physics(1);
-                released |= car.Rx7AbsReleasing;
+                instruments.Step(car, engine, step);
+                if (!car.Rx7AbsReleasing) continue;
+                Check(instruments.Frame.Abs, "Лампа АБС загорается при сбросе давления");
+                if (!released)
+                {
+                    var displayedSpeed = instruments.Frame.Speed;
+                    instruments.Suspend(new DriveAudioState());
+                    Check(instruments.Frame is { Rpm: 920, Gear: 1, Abs: false, Esp: false } &&
+                        instruments.Frame.Speed == displayedSpeed,
+                        "При ожидании дороги тахометр следует звуку, скорость сохраняется и лампы гаснут");
+                    instruments.Step(car, engine, step);
+                    Check(!instruments.Frame.Abs, "После снятия паузы лампа ждёт нового кадра физики");
+                }
+                released = true;
             }
         }
         finally { Input.ActionRelease("brake"); }
         Check(released && car.LinearVelocity.Dot(Vector3.Forward) < 22, "При торможении в городе АБС сбрасывает давление");
+        car.Rx7Abs = false;
+        car.Rx7Esp = Rx7EspMode.Off;
+        instruments.Step(car, engine, step);
+        Check(instruments.Frame is { Abs: false, Esp: false }, "Выключенные помощники сразу гасят лампы");
 
         car.StartExercise(new Vector3(0, .88f, 0), 0, 0);
         await Physics(15);
@@ -96,6 +129,11 @@ public partial class StreetVehicleCheck : Node3D
         try { await Physics(55); }
         finally { Input.ActionRelease("brake"); }
         Check(car.LinearVelocity.Dot(Vector3.Back) > 2, "С места городская машина по-прежнему включает задний ход");
+        instruments.Step(car, engine, step);
+        Check(instruments.Frame is { Speed: > 0, Gear: < 0 }, "При движении назад спидометр показывает модуль скорости и передачу R");
+        instruments.Reset();
+        Check(instruments.Frame is { Speed: 0, Rpm: 920, Gear: 1, Abs: false, Esp: false },
+            "После восстановления приборы начинают с холостых оборотов без сигналов");
     }
 
     private async Task CheckRoadContact()

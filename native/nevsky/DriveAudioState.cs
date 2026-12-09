@@ -18,6 +18,7 @@ internal sealed class DriveAudioState
     internal float Rpm { get; private set; } = 920;
     internal float Load { get; private set; }
     internal float Shift => shiftTime;
+    internal PowertrainFrame Frame => new(Rpm, Load, Gear, shiftTime > 0);
 
     internal void Step(DriveAudioInput input, float dt)
     {

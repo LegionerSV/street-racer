@@ -18,7 +18,7 @@ public partial class StreetGame
     private VBoxContainer menu = null!;
     private PanelContainer menuPanel = null!;
     private ColorRect tint = null!;
-    private Label meter = null!;
+    private StreetInstruments instruments = null!;
     private Label street = null!;
     private Label timing = null!;
     private Label raceCountdown = null!;
@@ -31,7 +31,6 @@ public partial class StreetGame
     private Label invitation = null!;
     private Label loadingProgress = null!;
     private Label roadWait = null!;
-    private ProgressBar nitro = null!;
     private Button pauseButton = null!;
     private ScrollContainer menuScroll = null!;
     private Label startPointLabel = null!;
@@ -83,12 +82,10 @@ public partial class StreetGame
         invitation = HudLabel(.5f, 1, -270, -124, 270, -70, 18);
         roadWait = HudLabel(.5f, .5f, -240, -19, 240, 26, 20);
         roadWait.Text = "Подготовка дороги…";
-        meter = HudLabel(1, 1, -194, -110, -24, -42, 20);
-        nitro = new ProgressBar { ShowPercentage = false, MaxValue = 1, MouseFilter = Control.MouseFilterEnum.Ignore };
-        nitro.AddThemeStyleboxOverride("background", Plate(new Color(.10f, .17f, .21f)));
-        nitro.AddThemeStyleboxOverride("fill", Plate(accent));
-        screen.AddChild(nitro);
-        Pin(nitro, 1, 1, -194, -31, -24, -22);
+        instruments = new StreetInstruments { Name = "Instruments", MouseFilter = Control.MouseFilterEnum.Ignore,
+            AccessibilityName = "Приборная панель" };
+        screen.AddChild(instruments);
+        PlaceDesktopInstruments();
         pauseButton = ButtonFor("Esc · Пауза", OpenPause);
         screen.AddChild(pauseButton);
         Pin(pauseButton, 1, 0, -151, 21, -25, 54);
@@ -354,7 +351,7 @@ public partial class StreetGame
 
     private void DrivingUi(bool show)
     {
-        mini.Visible = street.Visible = meter.Visible = nitro.Visible = pauseButton.Visible = weatherLine.Visible = show;
+        mini.Visible = street.Visible = instruments.Visible = pauseButton.Visible = weatherLine.Visible = show;
         roster.Hide();
         timing.Hide();
         raceCountdown.Hide();
@@ -506,6 +503,7 @@ public partial class StreetGame
     {
         pauseMotion = !streamHolding && !RaceHoldsCar ? (car!.LinearVelocity, car.AngularVelocity) : null;
         car!.Freeze = true;
+        instruments.Suspend();
         HoldTraffic();
     }
 
@@ -638,12 +636,8 @@ public partial class StreetGame
     private void UpdateDrivingHud()
     {
         if (car == null) return;
-        var speed = new Vector2(car.LinearVelocity.X, car.LinearVelocity.Z).Length();
         street.Text = (string.IsNullOrWhiteSpace(road?.Name) ? "Санкт-Петербург" : road.Name) +
             $" · {odometer / 1000:F2} км" + (road == null ? "" : "\n" + LaneCaption(road));
-        meter.Text = $"{speed * 3.6f:0} км/ч\n{(car.LinearVelocity.Dot(-car.GlobalBasis.Z) < -.4f ? "R" : (Mathf.Clamp((int)(speed / 10) + 1, 1, 6)).ToString())}  ·  {(car.Boosting ? "Ускорение" : "Нитро")}";
-        nitro.Value = car.Nitro;
-        if (Math.Abs(car.DriftAngle) > .32f) meter.Text += " · Занос";
         mini.PositionOnMap = car.Position;
         mini.PlayerHeading = -car.GlobalBasis.Z;
         if (seconds >= mapAt)
