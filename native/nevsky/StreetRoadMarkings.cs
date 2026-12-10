@@ -195,6 +195,10 @@ internal sealed partial class StreetMapBuilder
         var mesh = new MeshTriangles();
         var face = Signpost(mesh, Vector3.Zero, Vector3.Forward, .78f, .78f, true);
         PedestrianSymbol(mesh, face, Vector3.Forward);
+        var reverse = face + Vector3.Forward * .021f;
+        SignBoard(mesh, reverse - Vector3.Forward * .006f, .78f, .78f, new Color("#dbe64f"), Vector3.Back);
+        SignBoard(mesh, reverse - Vector3.Forward * .002f, .66f, .66f, new Color("#23599a"), Vector3.Back);
+        PedestrianSymbol(mesh, reverse, Vector3.Back);
         return mesh.Finish();
     }
 

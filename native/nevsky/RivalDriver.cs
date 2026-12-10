@@ -58,6 +58,30 @@ internal sealed class RivalDriver(StationPath route, int laps, RacerTraits trait
         }
     }
 
+    internal static bool CanContinuePass(IReadOnlyList<RivalObstacle> obstacles, float home, float passing, float speed)
+    {
+        var blockedHome = false;
+        var reach = Mathf.Clamp(24 + speed * 1.65f, 35, 75);
+        foreach (var obstacle in obstacles)
+        {
+            if (obstacle.Ahead < -7) continue;
+            if (Mathf.Abs(obstacle.Lane - passing) < 2.45f && obstacle.Ahead > 0 &&
+                obstacle.Ahead < 14 + Mathf.Max(0, speed - obstacle.Speed) * 2.5f)
+                return false;
+            if (Mathf.Abs(obstacle.Lane - home) < 2.45f && obstacle.Ahead < reach &&
+                (obstacle.Ahead < 12 || obstacle.Speed < speed + .75f))
+                blockedHome = true;
+        }
+        return blockedHome;
+    }
+
+    internal void RecoverAt(PlayerCar car, float distance, float lane)
+    {
+        Distance = distance;
+        Speed = 0;
+        Place(car, lane);
+    }
+
     internal (Vector3 Point, Vector3 Forward) Sample(float distance)
     {
         distance = Mathf.Clamp(distance, 0, End);

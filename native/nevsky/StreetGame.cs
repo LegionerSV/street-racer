@@ -157,7 +157,7 @@ public partial class StreetGame : Node3D
         }
         stage = Stage.Loading;
         ShowLoading();
-        stream = new CityStream(city!) { Name = "City", Radius = QualityRadius };
+        stream = new CityStream(city!) { Name = "City", Radius = QualityRadius, SplitFacadeUploads = measureSplit };
         if (TestRun && OS.GetCmdlineUserArgs().Contains("--delay-collisions")) stream.PhysicsDelay = 35;
         AddChild(stream);
         lastPose = start;
@@ -230,7 +230,7 @@ public partial class StreetGame : Node3D
 
     public override void _Process(double delta)
     {
-        trafficDriveCheck?.Frame();
+        trafficDriveCheck?.Frame(this);
         stream?.Frame(stage == Stage.Driving);
         if (stage == Stage.Driving)
         {

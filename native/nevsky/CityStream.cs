@@ -29,12 +29,14 @@ internal partial class CityStream : Node3D
         internal int DetailedTrees { get; set; }
     }
 
-    private sealed record BuiltBlock(Vector2I Key, StreamGeometry Geometry, StreamWaterSurface? Water, double BuildMs);
+    private sealed record BuiltBlock(Vector2I Key, StreamGeometry Geometry, StreamWaterSurface? Water, double BuildMs,
+        (MapSurface Surface, SurfaceData Data)[]? Slices);
     private sealed class Installation(BuiltBlock source, Block block)
     {
         internal BuiltBlock Source { get; } = source;
         internal Block Block { get; } = block;
-        internal Queue<MapSurface> Surfaces { get; } = new(source.Geometry.Surfaces.Keys);
+        internal Queue<(MapSurface Surface, SurfaceData Data)> Surfaces { get; } =
+            new(source.Slices ?? source.Geometry.Surfaces.Select(pair => (pair.Key, pair.Value)).ToArray());
         internal List<StaticBody3D> Bodies { get; } = [];
         internal double Milliseconds;
         internal double MaxSliceMs;
@@ -49,6 +51,7 @@ internal partial class CityStream : Node3D
     private readonly CityDecoration decoration;
     private readonly StreamScene scene = new();
     private readonly StreetMapBuilder builder;
+    private readonly LandmarkLighting landmarkLighting;
     private readonly PalaceArt? palaceArt;
     private readonly CityTreeArt? treeArt;
     private PalaceWaterReflection? palaceReflection;
@@ -72,6 +75,8 @@ internal partial class CityStream : Node3D
     internal int ReleasedCount { get; private set; }
     internal int GeneratedCount { get; private set; }
     internal int LastInstallRenderFrame { get; private set; } = -1;
+    internal int DeferLargeUploadThrough { get; set; } = -1;
+    internal bool SplitFacadeUploads { get; init; }
     internal int DetailedTrees { get; private set; }
     internal bool IsGeneratedAt(Vector3 p) => IsReady(p);
 
@@ -82,6 +87,7 @@ internal partial class CityStream : Node3D
         lakhtaLocation = city.ToLocal(LakhtaTowerArt.Latitude, LakhtaTowerArt.Longitude);
         var cache = city.TileCache ?? throw new InvalidOperationException("Кэш карты Петербурга не открыт.");
         builder = new StreetMapBuilder(cache, city);
+        landmarkLighting = new LandmarkLighting(this, city);
         PalaceLook = withPalaceLook ? new PalaceSite(city) : null;
         palaceArt = withPalaceArt && DisplayServer.GetName() != "headless" ? new PalaceArt(city, withPalaceLook) : null;
         treeArt = withTreeArt && DisplayServer.GetName() != "headless" ? new CityTreeArt() : null;
@@ -148,6 +154,7 @@ internal partial class CityStream : Node3D
         decoration.Night = daylight < .35f;
         var dusk = 1 - Mathf.SmoothStep(.15f, .52f, daylight);
         scene.SetWindowLight(dusk);
+        landmarkLighting.Update(player, seconds, localLights ? dusk : 0, mobile);
         if (!localLights || dusk <= 0)
         {
             foreach (var light in lamps) light.Hide();
@@ -344,7 +351,10 @@ internal partial class CityStream : Node3D
                     var data = builder.Build(key, token, replacePalace: replacePalace, withPalaceLook: PalaceLook != null);
                     var water = data.Surfaces.TryGetValue(MapSurface.Water, out var surface)
                         ? new StreamWaterSurface(surface.Vertices) : null;
-                    return new BuiltBlock(key, data, water, Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+                    var slices = SplitFacadeUploads ? data.Surfaces.SelectMany(pair =>
+                        (pair.Key is MapSurface.FacadeArchitecture or MapSurface.FacadeWindowTrim
+                            ? SplitMesh(pair.Value) : [pair.Value]).Select(mesh => (pair.Key, mesh))).ToArray() : null;
+                    return new BuiltBlock(key, data, water, Stopwatch.GetElapsedTime(start).TotalMilliseconds, slices);
                 }, token);
                 break;
             }
@@ -360,14 +370,17 @@ internal partial class CityStream : Node3D
 
     private void InstallSlice(ulong frame)
     {
-        LastInstallRenderFrame = Engine.GetFramesDrawn();
         var part = installation!;
+        var renderFrame = Engine.GetFramesDrawn();
+        if (renderFrame <= DeferLargeUploadThrough && part.Surfaces.TryPeek(out var queued) &&
+            queued.Data.Vertices.Length > 12000) return;
+        LastInstallRenderFrame = renderFrame;
         var data = part.Source.Geometry;
         var node = part.Block.Scene!;
         var start = Stopwatch.GetTimestamp();
-        if (part.Surfaces.TryDequeue(out var surface))
+        if (part.Surfaces.TryDequeue(out var item))
         {
-            var geometry = data.Surfaces[surface];
+            var (surface, geometry) = item;
             if (surface == MapSurface.Water && geometry.Vertices.Length > 0)
             {
                 var bounds = new Rect2(geometry.Vertices[0].X, geometry.Vertices[0].Z, 0, 0);
@@ -416,6 +429,42 @@ internal partial class CityStream : Node3D
             if (elapsed <= part.MaxSliceMs) return;
             part.MaxSliceMs = elapsed;
             part.MaxSlicePart = surface?.ToString() ?? "scenery";
+        }
+    }
+
+    private static IEnumerable<SurfaceData> SplitMesh(SurfaceData surface)
+    {
+        const int partitionSize = 48000;
+        var indices = surface.Indices;
+        var count = indices?.Length ?? surface.Vertices.Length;
+        if (count <= partitionSize || surface.CollisionVertices != null)
+        {
+            yield return surface;
+            yield break;
+        }
+        for (var start = 0; start < count; start += partitionSize)
+        {
+            var length = Math.Min(partitionSize, count - start);
+            if (indices == null)
+            {
+                var span = start..(start + length);
+                yield return new SurfaceData(surface.Vertices[span], surface.Normals[span],
+                    surface.Colors?[span], surface.UV?[span]);
+                continue;
+            }
+            var local = new int[length];
+            var remap = new Dictionary<int, int>();
+            var source = new List<int>();
+            for (var i = 0; i < length; i++)
+            {
+                var original = indices[start + i];
+                if (remap.TryAdd(original, source.Count)) source.Add(original);
+                local[i] = remap[original];
+            }
+            yield return new SurfaceData(Copy(surface.Vertices), Copy(surface.Normals), Copy(surface.Colors),
+                Copy(surface.UV), Indices: local);
+
+            T[] Copy<T>(T[]? values) => values == null ? null! : source.Select(index => values[index]).ToArray();
         }
     }
 

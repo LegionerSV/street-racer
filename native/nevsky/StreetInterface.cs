@@ -190,7 +190,9 @@ public partial class StreetGame
     {
         rosterTitle.Text = heading;
         var rank = 1;
-        var order = racers.OrderByDescending(racer => racer.Distance).ToArray();
+        var order = racers.OrderByDescending(racer => racer.Run.Passed)
+            .ThenBy(racer => racer.Run.Finished ? racer.Run.Seconds : double.PositiveInfinity)
+            .ThenByDescending(racer => racer.Distance).ToArray();
         for (int i = 0; i < order.Length; i++)
         {
             if (rank == racePosition) rank++;
@@ -483,7 +485,7 @@ public partial class StreetGame
         regionMap.PositionOnMap = car.Position;
         regionMap.PlayerHeading = -car.GlobalBasis.Z;
         regionMap.Route = race?.Route;
-        regionMap.NextGate = race?.Next ?? 0;
+        regionMap.NextGate = race is { Finished: false } ? raceSites[race.Next - 1].Point : null;
         regionMap.Opponents = mini.Opponents;
         regionStreet.Text = string.IsNullOrWhiteSpace(road?.Name) ? "Санкт-Петербург" : road.Name;
         regionPanel.Show();

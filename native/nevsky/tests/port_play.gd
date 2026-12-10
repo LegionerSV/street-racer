@@ -7,6 +7,9 @@ var report: FileAccess
 var report_path := ""
 var flow_paused := false
 var capture := ""
+var capture_finish := false
+var capture_side_guide := false
+var capture_both_side_guides := false
 var capture_yaw := INF
 var ticks := 0
 var stage := 0
@@ -58,6 +61,9 @@ var spin_before_pause: Vector3
 func _ready() -> void:
 	verification_started=Time.get_ticks_msec()
 	wet_sunset = "--wet-sunset" in OS.get_cmdline_user_args()
+	capture_finish = "--capture-finish" in OS.get_cmdline_user_args()
+	capture_both_side_guides = "--capture-both-side-guides" in OS.get_cmdline_user_args()
+	capture_side_guide = capture_both_side_guides or "--capture-side-guide" in OS.get_cmdline_user_args()
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--port-check="):
 			mode = arg.trim_prefix("--port-check=")
@@ -75,7 +81,7 @@ func _ready() -> void:
 			profile_name = arg.trim_prefix("--test-profile=")
 		if arg.begins_with("--expect-record-title="):
 			expected_record_title = arg.trim_prefix("--expect-record-title=")
-	if mode not in ["drive", "race", "race-restart", "streamed-race", "record", "menu", "flow", "scenery", "circuit", "focus", "weather", "reopen", "reopen-legacy", "stream", "stream-raw", "map-coverage", "highway", "pause-speed", "underpass", "cache-missing", "cache-invalid"]:
+	if mode not in ["drive", "race", "race-restart", "streamed-race", "record", "menu", "flow", "scenery", "circuit", "focus", "weather", "reopen", "reopen-legacy", "stream", "stream-raw", "map-coverage", "highway", "pause-speed", "underpass", "cache-missing", "cache-invalid", "finish-look"]:
 		set_physics_process(false)
 		return
 	if not report_path.is_empty():
@@ -194,6 +200,9 @@ func key(code: Key) -> void:
 	Input.parse_input_event(released)
 
 func _physics_process(_delta: float) -> void:
+	if game != null and mode == "finish-look":
+		check_finish_look()
+		return
 	if game == null or mode not in ["drive", "race", "race-restart", "streamed-race", "flow", "scenery", "circuit", "focus", "weather", "reopen", "reopen-legacy", "stream", "stream-raw", "highway", "pause-speed", "underpass"]:
 		return
 	ticks += 1
@@ -343,8 +352,37 @@ func _physics_process(_delta: float) -> void:
 		stage=3
 		last_progress_tick=ticks
 		previous=p
+	if capture_side_guide and not screenshot_saved:
+		var camera := get_viewport().get_camera_3d()
+		if camera != null:
+			var left_visible := false
+			var right_visible := false
+			var guide_range := 67.0 if capture_both_side_guides else 28.0
+			for panel: MeshInstance3D in get_tree().get_nodes_in_group("race_branch_guide"):
+				if not panel.is_visible_in_tree() or panel.global_position.distance_to(p) > guide_range:
+					continue
+				var view := get_viewport().get_visible_rect().size
+				var screen := camera.unproject_position(panel.global_position) / view
+				if camera.is_position_behind(panel.global_position) or screen.x < .09 or screen.x > .91 or screen.y < .21 or screen.y > .76:
+					continue
+				var sight := PhysicsRayQueryParameters3D.create(camera.global_position, panel.global_position, 1)
+				if not car.get_world_3d().direct_space_state.intersect_ray(sight).is_empty():
+					continue
+				if not check_side_guide_clearance(panel):
+					finish("FAIL: препятствие на месте направляющей", 1)
+					return
+				left_visible = left_visible or screen.x < .47
+				right_visible = right_visible or screen.x > .53
+				if capture_both_side_guides and not (left_visible and right_visible):
+					continue
+				screenshot_saved = true
+				finish_side_guide.call_deferred()
+				return
 	if find_label(game,"Новый личный рекорд") or find_label(game,"Лучшее время:"):
 		if stage == 3:
+			if mode == "race" and game.VerificationRivalGates() <= 0:
+				finish("FAIL: соперники не засчитали ни одной контрольной точки",1)
+				return
 			stage = 4
 			stage_tick = ticks
 		if ticks - stage_tick < 4:
@@ -445,9 +483,30 @@ func _physics_process(_delta: float) -> void:
 	var next_tangent := (future-target).normalized()
 	var corner:=clampf(tangent.angle_to(next_tangent)/1.2,0,1)
 	steer(target,lerpf(8.2 if avoiding else 16.5,5.6,maxf(corner,bend)))
-	if projected>125 and not screenshot_saved and not capture.is_empty():
+	var capture_at: float = lengths.back()-65 if capture_finish else 125.0
+	if not capture_side_guide and projected>capture_at and not screenshot_saved and not capture.is_empty() and (not capture_finish or find_label(game,"Финиш")):
 		capture_after_draw.call_deferred()
 
+
+func check_finish_look() -> void:
+	ticks += 1
+	if ticks > 2800:
+		finish("FAIL: финишная арка не появилась", 1)
+		return
+	car = game.get_node_or_null("Car")
+	if car == null or car.freeze:
+		return
+	if stage == 0:
+		stage = 1
+		game.call_deferred("VerificationStartFinishLook")
+	elif stage == 1 and game.VerificationFinishVisible() and find_label(game,"Финиш"):
+		stage = 2
+		save_finish_look.call_deferred()
+
+func save_finish_look() -> void:
+	await RenderingServer.frame_post_draw
+	take_frame()
+	finish("PASS: высокая финишная арка с полупрозрачным флагом", 0)
 
 func check_map_selection() -> void:
 	var reset := find_button(game,"Весь город")
@@ -911,6 +970,24 @@ func take_frame() -> void:
 		trace("FAIL: кадр не сохранён")
 	else:
 		trace("Кадр: %s × %s" % [image.get_width(),image.get_height()])
+
+func check_side_guide_clearance(panel: MeshInstance3D) -> bool:
+	var normal := panel.global_basis.z.normalized()
+	var center := panel.global_position - Vector3.UP * .72
+	for direction in [-1, 1]:
+		var start_ray: Vector3 = center + normal * direction * 2.5
+		var end_ray: Vector3 = center - normal * direction * 2.5
+		var ray := PhysicsRayQueryParameters3D.create(start_ray, end_ray, 1)
+		if not car.get_world_3d().direct_space_state.intersect_ray(ray).is_empty():
+			return false
+	return true
+
+func finish_side_guide() -> void:
+	await RenderingServer.frame_post_draw
+	take_frame()
+	await get_tree().process_frame
+	finish("PASS: в заезде видны стрелки слева и справа, оба проезда открыты" if capture_both_side_guides else
+		"PASS: направляющая видна в заезде, проезд открыт с обеих сторон", 0)
 
 func finish_scenery() -> void:
 	await RenderingServer.frame_post_draw

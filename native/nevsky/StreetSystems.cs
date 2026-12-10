@@ -95,7 +95,7 @@ public partial class StreetGame
             horizonLayer = StreetHorizon.Open(city.TileCache!, city.ToLocal(LakhtaTowerArt.Latitude, LakhtaTowerArt.Longitude));
             if (horizonLayer != null) AddChild(horizonLayer);
             if (forwardPlus)
-                reflections = new StreetReflections(this, stream!.IsReflectionAreaReady);
+                reflections = new StreetReflections(this, stream!.IsReflectionAreaReady) { SeparateUploads = measureSeparated };
         }
         ApplyQuality();
         Sky.TonemapMode = Godot.Environment.ToneMapper.Agx;
@@ -485,12 +485,13 @@ public partial class StreetGame
     private string? JunctionLimit(Driver driver, float gap, float conflict, float remaining, float stop, TrafficMotion player)
     {
         var next = driver.Next!;
-        var (outgoingLane, _, _, _) = TrafficDeparture(driver, next);
         var approach = driver.Road;
-        var spec = driver.Appearance.Spec;
         junctions.TryGetValue(approach.To, out var passes);
-        if (passes?.Any(pass => pass.Driver == driver) == true || !float.IsPositiveInfinity(stop)) return null;
+        var passIndex = passes?.FindIndex(pass => pass.Driver == driver) ?? -1;
+        if (!float.IsPositiveInfinity(stop) || passIndex >= 0 && driver.Travel > driver.Path.Length - 5) return null;
 
+        var spec = driver.Appearance.Spec;
+        var (outgoingLane, _, _, _) = TrafficDeparture(driver, next);
         var length = Mathf.Min(next.TrafficPath.Length, Mathf.Max(approach.Width, next.Width) * .5f + spec.Length + 4);
         NearbyTraffic(CityData.Point(next.Points[0]));
         var departure = next.TrafficPath.Sample(length * .5f);
@@ -500,9 +501,16 @@ public partial class StreetGame
         if (trafficNeighbors.Any(other => other != driver && other.Observed.Speed < 2.5f &&
             (other.Road.Id == next.Id || other.Observed.Forward.Dot(departure.Forward) > .72f) &&
             TrafficFlow.Overlaps(exitSpace, Footprint(other))))
+        {
+            if (passIndex >= 0)
+            {
+                passes!.RemoveAt(passIndex);
+                if (passes.Count == 0) junctions.Remove(approach.To);
+            }
             return "нет места за перекрёстком";
+        }
 
-        if (remaining > 11 && junctions.Count == 0) return null;
+        if (passIndex >= 0 || remaining > 11 && junctions.Count == 0) return null;
         var movement = new TrafficFootprint[5];
         var guideEnd = driver.GuideOffset + driver.Path.Length;
         for (var i = 0; i < movement.Length; i++)
@@ -723,11 +731,13 @@ public partial class StreetGame
             var group = Group(item.Road);
             var center = CityData.Point(item.Road.Points[item.Road.Points.Length / 2]);
             var direction = (CityData.Point(item.Road.Points[^1]) - CityData.Point(item.Road.Points[0])).Normalized();
+            if (measureClearDirection && item.Road.Category == "motorway" && direction.Dot(heading) > .6f) continue;
             var flow = Flow(item.Road, center, direction);
             var meters = TrafficFlow.LaneMeters(item.Meters, item.Road.Offsets.Length, item.Road.Shared);
             laneGroups[group] = laneGroups.GetValueOrDefault(group) + meters;
             choices.Add((item.Road, meters * (TrafficRouting.IsAccess(item.Road) ? .015f : 1), flow));
         }
+        if (choices.Count == 0) return;
         var sectors = choices.GroupBy(x => x.Flow).ToDictionary(group => group.Key, group =>
             (Choices: group.ToArray(), Weight: group.Sum(item => item.Weight)));
         capacity = Math.Min(capacity, TrafficFlow.Budget(choices.Sum(x => x.Weight), density, quality == 3));
@@ -1171,6 +1181,8 @@ public partial class StreetGame
         var (sun, clouds, wetness) = reflectionLight;
         reflections.Update(car.GlobalPosition, car.LinearVelocity, sun, clouds, wetness, frame,
             frame != lastSkyRenderFrame && frame != stream.LastInstallRenderFrame);
+        if (measureSeparated && reflections.LastCaptureFrame == frame)
+            stream.DeferLargeUploadThrough = frame + 2;
     }
 
     private void MuteAudio(bool mute) => driveAudio?.Pause(mute);

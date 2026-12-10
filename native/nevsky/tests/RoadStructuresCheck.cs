@@ -646,6 +646,10 @@ public partial class RoadStructuresCheck : Node3D
             var edges = new MeshTriangles();
             var passage = new StreamBuildingCuts.Passage(Vector3.Zero, new Vector3(6, .06f, 0), 5, 3.2f,
                 FitA: true, FitB: true);
+            Check(passage.CoversApproach(new Vector3(-4, 0, 0), new Vector3(.3f, 0, 0)) &&
+                !passage.CoversApproach(new Vector3(-4, 0, 4), new Vector3(.3f, 0, 4)) &&
+                !passage.CoversApproach(new Vector3(-4, 5, 0), new Vector3(.3f, 5, 0)),
+                "У входа в арку повторный вырез не захватывает фасад шире облицовки; соседний и верхний проезды независимы");
             StreamBuildingCuts.AddLining(passage.FitToFacades(building), building, 0, 5, walls, edges, _ => 0);
             var liningPoints = walls.Finish().Vertices;
             var floorEdges = edges.Finish().Vertices;

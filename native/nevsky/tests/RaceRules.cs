@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Threading;
 using Godot;
 
 public partial class RaceRules : Node
@@ -14,6 +15,9 @@ public partial class RaceRules : Node
             CheckCheckpoints(sprint);
             CheckRoadWidthCheckpoint();
             CheckCornerCheckpoint();
+            CheckSharedStraightGates();
+            CheckRivalHandoff();
+            CheckBranchGuides();
             CheckNavigation();
             CheckMissedNavigation();
             CheckGridAndPassing();
@@ -34,6 +38,7 @@ public partial class RaceRules : Node
                 var start = CityData.Point(sprint.Points[0]);
                 var startCell = new Vector2I(Mathf.FloorToInt(start.X / city.Size), Mathf.FloorToInt(-start.Z / city.Size));
                 Require(city.HasCuratedRouteCell(startCell) != partial, "Зона готовых гонок сохранена без доступных маршрутов.");
+                if (!partial) CheckDividedStreetGuides(city, cache, sprint);
                 GD.Print(partial ? "PASS: при неполном кэше недоступный спринт скрыт" :
                     "PASS: спринт доступен при полном покрытии маршрута");
             }
@@ -43,6 +48,133 @@ public partial class RaceRules : Node
         {
             GD.PushError("FAIL: " + error.Message);
             GetTree().Quit(1);
+        }
+    }
+
+    private static void CheckSharedStraightGates()
+    {
+        var route = new RaceInfo("straight-gates", "sprint", "Прямые участки", 1, 200,
+            [[0, 0, 0], [0, 0, -80], [120, 0, -80]], []);
+        var path = new TravelPath(route.Points);
+        var sites = RaceGateSite.Along(route, path, RaceTurn.Along(path, route), []);
+        Require(sites.Select(site => site.Station).SequenceEqual([40f, 140f, 200f]),
+            "Ворота стоят в середине прямых, в повороте зачёта нет.");
+        var player = new RaceRun(route, sites);
+        var rival = new RaceRun(route, sites);
+        foreach (var run in new[] { player, rival }) run.Step(Vector3.Zero, Vector3.Zero, RaceRun.StartCountdown);
+        var gate = sites[0].Resolve([]);
+        rival.Step(gate.Point - gate.Forward * 2, gate.Point + gate.Forward * 2, .016f, gate);
+        player.Step(gate.Point - gate.Forward * 2 + gate.Across * 12,
+            gate.Point + gate.Forward * 2 + gate.Across * 12, .016f, gate);
+        Require(rival.Passed == 1 && player.Passed == 0 && player.Missed,
+            "Соперник и игрок проходят общий створ с отдельным зачётом.");
+        foreach (var site in sites.Skip(1))
+            rival.Step(site.Point - site.Forward * 2, site.Point + site.Forward * 2, .016f, site.Resolve([]));
+        Require(rival.Finished && rival.Passed == sites.Length && !player.Finished,
+            "Финиш засчитывается только участнику, который прошёл все общие ворота.");
+        Require(RivalDriver.CanContinuePass([new(38, 1.7f, 6)], 1.7f, -2.3f, 17) &&
+            !RivalDriver.CanContinuePass([], 1.7f, -2.3f, 17) &&
+            !RivalDriver.CanContinuePass([new(38, 1.7f, 6), new(48, -2.3f, -16)], 1.7f, -2.3f, 17),
+            "Соперник остаётся на свободной встречной рядом с очередью и возвращается при свободной своей полосе или встречной машине.");
+        GD.Print("PASS: ворота на прямых, отдельный зачёт и продолжение обгона");
+    }
+
+    private static void CheckRivalHandoff()
+    {
+        var route = new RaceInfo("handoff", "sprint", "Смена режима", 1, 120,
+            [[0, 0, 20], [0, 0, -40], [0, 0, -100]], []);
+        RaceGateSite[] sites = [new(20, Vector3.Zero, Vector3.Forward), new(120, Vector3.Forward * 100, Vector3.Forward)];
+        var step = .02f;
+        var before = Vector3.Back;
+        var after = Vector3.Forward;
+        var vehicle = Start();
+        vehicle.Step(before * 2, before, step, afterHandoff: (before, after));
+        Require(vehicle.Passed == 1 && vehicle.Seconds == step,
+            "Первый виртуальный шаг засчитывает створ, а время учитывается один раз.");
+
+        var jump = Start();
+        jump.Step(before * 2, before, step, afterHandoff: (after, after * 2));
+        Require(jump.Passed == 0 && !jump.Missed, "Смена координат между физической и виртуальной позой не пересекает створ.");
+
+        var both = Start();
+        both.Step(before, after, step, afterHandoff: (before, after));
+        Require(both.Passed == 1 && !both.Finished, "Два отрезка одного кадра засчитывают створ один раз.");
+        GD.Print("PASS: зачёт соперника при переходе из физического режима в виртуальный");
+
+        RaceRun Start()
+        {
+            var run = new RaceRun(route, sites);
+            run.Step(before, before, RaceRun.StartCountdown);
+            return run;
+        }
+    }
+
+    private static void CheckBranchGuides()
+    {
+        var approach = Edge("подход", 1, 2, Vector3.Back * 70, Vector3.Zero, 10);
+        var straight = Edge("прямо", 2, 3, Vector3.Zero, Vector3.Forward * 50, 8);
+        var right = Edge("направо", 2, 4, Vector3.Zero, Vector3.Right * 30, 6);
+        var left = Edge("налево", 2, 5, Vector3.Zero, Vector3.Left * 30, 6);
+
+        var rightPanel = RaceBranchGuides.TryPlace(approach, straight, right);
+        var leftPanel = RaceBranchGuides.TryPlace(approach, straight, left);
+        var missedTurn = RaceBranchGuides.TryPlace(approach, right, straight);
+        var shortRight = right with { Points = [[0, 0, 0], [8, 0, 0]] };
+        var rightBeyond = Edge("продолжение", 4, 6, Vector3.Right * 8, Vector3.Right * 30, 7);
+        var joined = RaceBranchGuides.TryPlace(approach, straight, shortRight, edge => edge == shortRight ? rightBeyond : null);
+        Require(rightPanel is { Arrow: -1, Width: 6 } && rightPanel.Value.Position.IsEqualApprox(Vector3.Right * 9) &&
+            leftPanel is { Arrow: 1 } && missedTurn is { Arrow: 1 } &&
+            joined is { Arrow: -1, Width: 7 } && joined.Value.Position.IsEqualApprox(Vector3.Right * 9),
+            "Подсказки стоят за перекрёстком и указывают к маршруту при проезде прямо и с поворотом.");
+        Require(RaceBranchGuides.TryPlace(approach, straight, straight) is null &&
+            RaceBranchGuides.TryPlace(approach, straight, right with { From = 0 }) is null &&
+            RaceBranchGuides.TryPlace(approach, straight, right with { Offsets = [] }) is null &&
+            RaceBranchGuides.TryPlace(approach, straight, right with { Bridge = true }) is null &&
+            RaceBranchGuides.TryPlace(approach, straight, shortRight) is null,
+            "Подсказка отсутствует на маршруте, вне общего узла, на другом уровне и посреди короткого стыка.");
+
+        var diagonal = Edge("косой съезд", 2, 7, Vector3.Zero, new Vector3(18, 0, -24), 6);
+        var guide = RaceBranchGuides.TryPlace(approach, straight, diagonal);
+        Require(guide is { Arrow: -1 } && guide.Value.Forward.IsEqualApprox(Vector3.Right) &&
+            guide.Value.Position.X >= approach.Width * .5f + .499f &&
+            Mathf.IsEqualApprox(guide.Value.Width * .6f, diagonal.Width),
+            "На косом съезде направляющая продолжает линию тротуара, перекрывая ширину проезда.");
+        var merge = Edge("пологий съезд", 2, 8, Vector3.Zero, new Vector3(7, 0, -25), 6);
+        var mergeGuide = RaceBranchGuides.TryPlace(approach, straight, merge);
+        Require(mergeGuide is { } && mergeGuide.Value.Forward.IsEqualApprox(merge.TrafficPath.Sample(0).Forward),
+            "Пологий съезд сохраняет поперечную направляющую в пределах ширины проезда.");
+        GD.Print("PASS: направляющие на боковых проездах");
+
+        static RoadInfo Edge(string id, long from, long to, Vector3 a, Vector3 b, float width) =>
+            new(id, id, width, 1, false, [0], 10, false, false,
+                [[a.X, a.Y, a.Z], [b.X, b.Y, b.Z]], -1, [], from, to, from, "residential");
+    }
+
+    private static void CheckDividedStreetGuides(CityData city, MapTileCache cache, RaceInfo route)
+    {
+        var junction = new Vector3(-18.7f, 0, 32.75f);
+        var (roads, restrictions) = new StreetMapBuilder(cache, city).RoadNetwork(junction, 110, CancellationToken.None);
+        var crossing = roads.Single(road => road.Id == "1086013691/9950956455/9950956454/0");
+        var incoming = roads.Single(road => road.Id == "576484874/5083898395/9950956455/2");
+        var opposite = roads.Single(road => road.Id == "1214997059/9950956454/5083898392/0");
+        var cell = new Vector2I(-1, -1);
+        city.AddGenerated(cell, new StreamGeometry(new(), roads, [], [], [], [], [], restrictions, []));
+        var owner = new Node3D();
+        try
+        {
+            Require(!city.TrafficConnects(incoming, crossing), "На Невском поворот на левый съезд ограничен для трафика.");
+            var panels = new RaceBranchGuides(owner, route.Edges, false).Find(city, roads);
+            var farSide = opposite.TrafficPath.Sample(0);
+            var north = farSide.Forward.Cross(Vector3.Up);
+            Require(panels.Any(panel => (panel.Position - farSide.Point).Dot(north) >= opposite.Width * .5f) &&
+                panels.Any(panel => panel.Position.Z > 31 && panel.Position.Z < 55),
+                "Садовая: направляющие на обоих съездах, левая за встречной проезжей частью Невского.");
+            GD.Print("PASS: направляющие на обоих съездах с Невского на Садовую");
+        }
+        finally
+        {
+            owner.Free();
+            city.RemoveGenerated(cell);
         }
     }
 
@@ -210,6 +342,22 @@ public partial class RaceRules : Node
         Require(Math.Abs(RaceCheckpoint.FinishStation(loop, loopPath.Length) - 113) < .001f &&
             RaceCheckpoint.FinishStation(route, 60) == 60,
             "Финишная отметка для сравнения с соперниками совпадает с линией кольца и спринта.");
+        var sites = RaceGateSite.Along(loop, loopPath, RaceTurn.Along(loopPath, loop), []);
+        var racer = new RaceRun(loop, sites);
+        racer.Step(from, from, RaceRun.StartCountdown);
+        for (int lapNumber = 1; lapNumber <= loop.Laps; lapNumber++)
+        {
+            racer.Step(from, afterGate, .016f);
+            Require(lapNumber == loop.Laps ? racer.Finished : !racer.Finished && racer.Lap == lapNumber + 1,
+                "Общие ворота засчитывают каждый круг до правого поворота, включая финиш соперника.");
+        }
+        var player = new RaceRun(loop, sites);
+        player.Step(from, from, RaceRun.StartCountdown);
+        player.Step(from, afterGate, .016f);
+        var beforeTurn = player.Progress(loopPath, afterGate);
+        Require(beforeTurn < 0 && player.Progress(loopPath, new Vector3(-2, .8f, 9)) > 0 &&
+            RaceTurn.Ahead(RaceTurn.Along(loopPath, loop), beforeTurn, loopPath.Length, true).Arrow == "↱",
+            "После общего створа навигация показывает замыкающий поворот до выезда на новый круг.");
         GD.Print("PASS: правый поворот по своей полосе после контрольной линии");
     }
 

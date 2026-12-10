@@ -34,8 +34,8 @@ internal readonly record struct RaceCheckpoint(Vector3 Point, Vector3 Forward, f
     {
         var start = Depth(from);
         var end = Depth(to);
-        if (start > 0 || end < 0 || end - start < .001f) return false;
-        var at = from.Lerp(to, -start / (end - start)) - Point;
+        if (start > 0 || end < -.015f || end - start < .001f) return false;
+        var at = from.Lerp(to, Mathf.Min(1, -start / (end - start))) - Point;
         var side = at.Dot(Across);
         return side >= Left && side <= Right && Mathf.Abs(at.Y) < 2.5f;
     }
@@ -95,7 +95,48 @@ internal readonly record struct RaceCheckpoint(Vector3 Point, Vector3 Forward, f
     }
 }
 
-internal sealed class RaceRun(RaceInfo route)
+internal readonly record struct RaceGateSite(float Station, Vector3 Point, Vector3 Forward)
+{
+    internal static RaceGateSite[] Along(RaceInfo route, TravelPath path, RaceTurn[] turns, IEnumerable<RoadInfo> roads)
+    {
+        var finish = RaceCheckpoint.FinishStation(route, path.Length);
+        var junctions = roads.Where(road => road.Points.Length >= 2 && (road.Next.Length > 1 || road.Signal >= 0))
+            .Select(road => path.Project(CityData.Point(road.Points[^1]), 0, path.Length))
+            .Where(station => turns.All(turn => Math.Abs(turn.Station - station) >= 13));
+        var ends = junctions.Concat(turns.Select(turn => turn.Station)).Where(station => station < finish)
+            .Append(0).Append(finish)
+            .Distinct().Order().ToArray();
+        var gates = new List<RaceGateSite>();
+        for (var i = 1; i < ends.Length; i++)
+        {
+            var start = ends[i - 1];
+            var length = ends[i] - start;
+            if (length < 31) continue;
+            var sections = Math.Max(1, Mathf.CeilToInt(length / 155));
+            for (var section = 0; section < sections; section++)
+            {
+                var middle = start + length * (section + .5f) / sections;
+                if (middle < 24 || finish - middle < 18) continue;
+                var before = path.Sample(middle - 9).Forward;
+                var after = path.Sample(middle + 9).Forward;
+                if (before.Dot(after) >= .99f) gates.Add(Site(middle));
+            }
+        }
+        gates.Add(Site(finish));
+        return gates.ToArray();
+
+        RaceGateSite Site(float station)
+        {
+            var (point, forward) = path.Sample(station);
+            return new RaceGateSite(station, point, forward);
+        }
+    }
+
+    internal RaceCheckpoint Resolve(IEnumerable<RoadInfo> roads) =>
+        RaceCheckpoint.At(Point - Forward, Point, roads) ?? RaceCheckpoint.Unmapped(Point - Forward, Point);
+}
+
+internal sealed class RaceRun(RaceInfo route, RaceGateSite[]? sites = null)
 {
     internal const float StartCountdown = 5;
     internal RaceInfo Route { get; } = route;
@@ -103,35 +144,63 @@ internal sealed class RaceRun(RaceInfo route)
     internal double Seconds { get; private set; }
     internal int Next { get; private set; } = 1;
     internal int Lap { get; private set; } = 1;
+    internal int GateCount => sites?.Length ?? Route.Points.Length - 1;
+    internal int Passed => (Lap - 1) * GateCount + Next - 1;
     internal bool Finished { get; private set; }
     internal bool Missed { get; private set; }
     internal bool OnReturnApproach { get; private set; }
-    internal void Step(Vector3 from, Vector3 to, float dt, RaceCheckpoint? checkpoint = null)
+    internal void ResumeBeforeGate()
+    {
+        Missed = false;
+        OnReturnApproach = false;
+    }
+
+    internal float Progress(TravelPath path, Vector3 position)
+    {
+        if (Finished) return path.Length;
+        var wrapping = Lap > 1 && Next == 1;
+        if (sites == null || wrapping)
+        {
+            var nearby = path.ProgressNear(position, Next, wrapping);
+            if (sites == null || nearby < 0) return nearby;
+        }
+        var lower = Next > 1 ? sites[Next - 2].Station : 0;
+        return path.Project(position, lower, sites[Next - 1].Station);
+    }
+
+    internal void Step(Vector3 from, Vector3 to, float dt, RaceCheckpoint? checkpoint = null,
+        (Vector3 From, Vector3 To)? afterHandoff = null)
     {
         if (Finished) return;
         if (Countdown > 0) { Countdown = Mathf.Max(0, Countdown - dt); return; }
         Seconds += dt;
-        var section = checkpoint ?? RaceCheckpoint.Unmapped(CityData.Point(Route.Points[Next - 1]), RaceCheckpoint.ApproachPoint(Route, Next));
-        if (!section.Crossed(from, to))
-        {
-            if (section.Depth(from) <= 0 && section.Depth(to) > 0)
-            {
-                Missed = true;
-                OnReturnApproach = false;
-            }
-            else if (Missed && section.Depth(to) <= -4)
-            {
-                var side = (to - section.Point).Dot(section.Across);
-                OnReturnApproach |= side > section.Left + .7f && side < section.Right - .7f;
-            }
+        var section = checkpoint ?? (sites is { } plan ? plan[Next - 1].Resolve([]) :
+            RaceCheckpoint.Unmapped(CityData.Point(Route.Points[Next - 1]), RaceCheckpoint.ApproachPoint(Route, Next)));
+        if (!Crossed(section, from, to) &&
+            (afterHandoff is not { } movement || !Crossed(section, movement.From, movement.To)))
             return;
-        }
         Missed = false;
         OnReturnApproach = false;
         Next++;
-        if (Next < Route.Points.Length) return;
+        if (Next <= GateCount) return;
         if (Lap >= Route.Laps) Finished = true;
         else { Lap++; Next = 1; }
+    }
+
+    private bool Crossed(RaceCheckpoint section, Vector3 from, Vector3 to)
+    {
+        if (section.Crossed(from, to)) return true;
+        if (section.Depth(from) <= 0 && section.Depth(to) > 0)
+        {
+            Missed = true;
+            OnReturnApproach = false;
+        }
+        else if (Missed && section.Depth(to) <= -4)
+        {
+            var side = (to - section.Point).Dot(section.Across);
+            OnReturnApproach |= side > section.Left + .7f && side < section.Right - .7f;
+        }
+        return false;
     }
 
     internal static (float Station, float Lane)[] Grid(RaceCheckpoint? front, RaceCheckpoint? back)
@@ -220,6 +289,28 @@ internal sealed class TravelPath
     }
 
     internal float DistanceAt(int index) => lengths[Mathf.Clamp(index, 0, lengths.Length - 1)];
+    internal float Project(Vector3 position, float from, float to)
+    {
+        var start = Section(from).Index;
+        var end = Section(to).Index;
+        var station = from;
+        var best = float.PositiveInfinity;
+        for (var i = start; i <= end; i++)
+        {
+            var span = points[i] - points[i - 1];
+            var projected = (position - points[i - 1]).Dot(span) / Mathf.Max(.001f, span.LengthSquared());
+            var low = Math.Max(from, lengths[i - 1]);
+            var high = Math.Min(to, lengths[i]);
+            if (low > high) continue;
+            var candidate = Mathf.Clamp(Mathf.Lerp(lengths[i - 1], lengths[i], projected), low, high);
+            var ratio = (candidate - lengths[i - 1]) / Mathf.Max(.001f, lengths[i] - lengths[i - 1]);
+            var error = position.DistanceSquaredTo(points[i - 1].Lerp(points[i], ratio));
+            if (error >= best) continue;
+            best = error;
+            station = candidate;
+        }
+        return station;
+    }
 
     internal float ProgressNear(Vector3 position, int next, bool wrapping = false)
     {

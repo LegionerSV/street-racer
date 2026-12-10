@@ -58,6 +58,19 @@ public partial class StreamCityDetailsCheck : Node3D
         CheckFacadePaint();
         CheckWindowLayouts();
         CheckLandmarkColour();
+        var (petrikirche, _) = Build(59.93684, 30.32389);
+        var churchFront = city.ToLocal(59.936600, 30.323786);
+        var churchRoof = petrikirche.Surfaces.GetValueOrDefault(MapSurface.RoofSeam)?.Vertices
+            .Where(p => Near(p, churchFront, 20) && p.Y > 27).ToArray() ?? [];
+        Check(churchRoof.Any(p => p.X < churchFront.X - 7) && churchRoof.Any(p => p.X > churchFront.X + 7) &&
+            churchRoof.All(p => Math.Abs(p.X - churchFront.X) > 4),
+            "Петрикирхе: две раздельные квадратные башни над фасадом со стороны Невского");
+        var (kioskBlock, kiosk) = Build(59.935929, 30.323614);
+        var kioskMesh = kioskBlock.Surfaces[MapSurface.Buildings].Vertices.Where(point => Near(point, kiosk, 3)).ToArray();
+        var kioskGround = kioskBlock.Surfaces[MapSurface.Terrain].Vertices.Where(point => Near(point, kiosk, 3)).ToArray();
+        Check(kioskMesh.Length > 0 && kioskGround.Length > 0 &&
+            kioskMesh.Max(point => point.Y) - kioskGround.Max(point => point.Y) is > 2.8f and < 3.4f,
+            "Театральная касса у Петрикирхе: высота киоска соответствует одному этажу");
         CheckJunctionRules();
         CheckWaterfrontRules();
         (Vector3 Point, SurfaceData Mesh)? obeliskSample = null;

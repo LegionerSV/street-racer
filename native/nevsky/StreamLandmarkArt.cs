@@ -40,6 +40,7 @@ internal static class StreamLandmarkArt
             CatherineMonumentArt.Add(origin, surfaces[MapSurface.MonumentStone], surfaces[MapSurface.MonumentBronze])),
         [NarvaGateArt.AreaKey] = new(NarvaGateArt.Add),
         [KazanCathedralArt.AreaKey] = new(KazanCathedralArt.Add, KazanCathedralArt.IsReplacedPart),
+        [PetrikircheArt.AreaKey] = new(PetrikircheArt.Add),
         [GeneralStaffArt.ArchKey] = new(GeneralStaffArt.Add),
         [AdmiraltyArt.Tower] = new(AdmiraltyArt.Add, AdmiraltyArt.IsReplacedPart),
         [PeterPaulCathedralArt.AreaKey] = new(PeterPaulCathedralArt.Add, PeterPaulCathedralArt.IsReplacedPart),

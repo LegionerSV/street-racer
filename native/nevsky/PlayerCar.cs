@@ -158,10 +158,11 @@ public partial class PlayerCar : RigidBody3D
         brakeLamps?.Hide();
         (FindChild("LeftIndicator", true, false) as Node3D)?.Hide();
         (FindChild("RightIndicator", true, false) as Node3D)?.Hide();
-        if (StreetMode && !ComputerControls.HasValue)
+        if (StreetMode && DisplayServer.GetName() != "headless")
         {
-            headlamps = new VehicleHeadlamps(this, player: true, new Vector3(.66f, -.12f, -2.21f));
-            if (DisplayServer.GetName() != "headless")
+            var player = !ComputerControls.HasValue;
+            headlamps = new VehicleHeadlamps(this, player, new Vector3(.66f, -.12f, -2.21f));
+            if (player)
             {
                 AddNitroFlame();
                 AddNitroPurge();
@@ -169,9 +170,9 @@ public partial class PlayerCar : RigidBody3D
         }
     }
 
-    internal void SetHeadlight(bool enabled, bool shadows)
+    internal void SetHeadlight(bool enabled, bool shadows, bool castBeam = true)
     {
-        headlamps?.SetEnabled(enabled, shadows);
+        headlamps?.SetEnabled(enabled, shadows, castBeam);
     }
 
     internal void ShowBrake(bool braking)

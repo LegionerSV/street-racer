@@ -13,8 +13,9 @@ public partial class StreetGame
     private sealed record ProbeLane(float Station, float[] Offsets);
     private sealed record ProbeRoute(StationPath Path, List<ProbeLane> Lanes);
     private TrafficDriveCheck? trafficDriveCheck;
+    private bool measureTrafficRender, measureSplit, measureSeparated, measureAt200, measureClearDirection, measureFixedSpeed;
 
-    internal static bool CheckJunctionClearance()
+    internal static (bool Basic, bool ExitFills) CheckJunctionClearance()
     {
         var game = new StreetGame { seconds = 5 };
         try
@@ -67,8 +68,25 @@ public partial class StreetGame
             waiting.Observed = new TrafficMotion(waiting.Point, waiting.Forward, 0);
             game.trafficBins[TrafficCell(waiting.Point)] = [waiting];
             var waitsForItsLane = Limit(taperDriver) == "нет места за перекрёстком";
-            return waitsOnRed && far && full && freeLane && movesTogether && clearsOnRed && yieldsOnCrossing &&
+            var basic = waitsOnRed && far && full && freeLane && movesTogether && clearsOnRed && yieldsOnCrossing &&
                 released && expired && claimed && removed && waitsForItsLane;
+
+            game.trafficBins.Clear();
+            var queued = Driver(south, north, 0);
+            var commitsOnEmpty = Limit(queued) == null && game.junctions[2].Count == 1;
+
+            waiting.Road = north;
+            waiting.Point = Vector3.Forward * 7;
+            waiting.Observed = new TrafficMotion(waiting.Point, Vector3.Forward, 0);
+            game.trafficBins[TrafficCell(waiting.Point)] = [waiting];
+            var waitsBeforeLine = Limit(queued) == "нет места за перекрёстком" && game.junctions.Count == 0;
+
+            game.trafficBins.Clear();
+            var retries = Limit(queued) == null && game.junctions[2].Count == 1;
+            queued.Travel = queued.Path.Length - 3;
+            game.trafficBins[TrafficCell(waiting.Point)] = [waiting];
+            var keepsCrossing = Limit(queued, remaining: 3) == null && game.junctions[2].Count == 1;
+            return (basic, commitsOnEmpty && waitsBeforeLine && retries && keepsCrossing);
 
             string? Limit(Driver driver, float stop = float.PositiveInfinity, float remaining = 8) =>
                 game.JunctionLimit(driver, float.PositiveInfinity, float.PositiveInfinity, remaining, stop,
@@ -285,16 +303,64 @@ public partial class StreetGame
         if (durationArg != null && float.TryParse(durationArg.AsSpan(19), CultureInfo.InvariantCulture, out var value))
             duration = Math.Clamp(value, 3, 120);
         var quickStart = args.Contains("--traffic-roll-in");
-        trafficDriveCheck = new TrafficDriveCheck(paths[0], log, duration,
-            args.FirstOrDefault(arg => arg.StartsWith("--traffic-capture=", StringComparison.Ordinal))?[18..], quickStart, cityDrive);
-        weather = 0;
+        measureTrafficRender = args.Contains("--traffic-perf");
+        measureSplit = args.Contains("--traffic-perf-split");
+        measureSeparated = args.Contains("--traffic-perf-separated");
+        measureAt200 = measureTrafficRender && !cityDrive && args.Contains("--traffic-perf-200");
+        measureClearDirection = measureAt200 && args.Contains("--traffic-clear-direction");
+        measureFixedSpeed = measureClearDirection && args.Contains("--traffic-fixed-speed");
+        var course = paths[0];
+        var startStation = measureClearDirection ? StraightStart(course.Path) : 12;
+        trafficDriveCheck = new TrafficDriveCheck(course, log, duration,
+            args.FirstOrDefault(arg => arg.StartsWith("--traffic-capture=", StringComparison.Ordinal))?[18..],
+            quickStart, cityDrive, startStation);
+        weather = measureTrafficRender ? 3 : 0;
+        if (measureTrafficRender)
+        {
+            hour = 23;
+            GetWindow().ContentScaleSize = new Vector2I(1920, 1080);
+            GetWindow().ContentScaleMode = Window.ContentScaleModeEnum.Viewport;
+            GetWindow().ContentScaleAspect = Window.ContentScaleAspectEnum.Keep;
+            DisplayServer.WindowSetVsyncMode(DisplayServer.VSyncMode.Disabled);
+            RenderingServer.ViewportSetMeasureRenderTime(GetViewport().GetViewportRid(), true);
+        }
         density = args.Contains("--traffic-rush") || cityDrive ? 2 : 1;
         quality = args.Contains("--traffic-mobile") ? 3 : 0;
-        var (start, direction) = paths[0].Path.Sample(12);
+        var (start, direction) = course.Path.Sample(startStation);
         trafficDriveCheck.Write("route", new { name = cityDrive ? "Невский — канал Грибоедова" : "КАД",
-            meters = paths[0].Path.Length, startX = start.X, startZ = start.Z, duration, quality, density, quickStart });
+            meters = course.Path.Length, startX = start.X, startZ = start.Z, startStation, duration, quality, density, quickStart,
+            clearDirection = measureClearDirection, fixedSpeedKmh = measureFixedSpeed ? 200 : 0 });
         BeginAt([start.X, start.Y + .88f, start.Z, Mathf.Atan2(-direction.X, -direction.Z)]);
         return true;
+
+        static float StraightStart(StationPath path)
+        {
+            const int window = 1150;
+            var best = float.PositiveInfinity;
+            var start = 12f;
+            for (float from = 100; from + window + 320 < path.Length; from += 35)
+            {
+                var worst = 0f;
+                var total = 0f;
+                for (var offset = 0; offset < window; offset += 10)
+                {
+                    var at = from + offset;
+                    var before = path.Sample(at - 12);
+                    var middle = path.Sample(at);
+                    var after = path.Sample(at + 12);
+                    var curve = before.Forward.AngleTo(after.Forward);
+                    var rise = Math.Abs(after.Point.Y + before.Point.Y - 2 * middle.Point.Y) * .1f;
+                    var score = curve + rise;
+                    total += score;
+                    worst = Math.Max(worst, score);
+                }
+                var penalty = worst + total / 40;
+                if (penalty >= best) continue;
+                best = penalty;
+                start = from;
+            }
+            return start;
+        }
 
         ProbeRoute[] CityPaths()
         {
@@ -375,7 +441,8 @@ public partial class StreetGame
         }
     }
 
-    private sealed class TrafficDriveCheck(ProbeRoute course, FileAccess log, float duration, string? capture, bool rollIn, bool cityDrive)
+    private sealed class TrafficDriveCheck(ProbeRoute course, FileAccess log, float duration, string? capture, bool rollIn,
+        bool cityDrive, float startStation)
     {
         private readonly List<double> frames = [];
         private readonly List<double> trafficSteps = [];
@@ -383,7 +450,8 @@ public partial class StreetGame
         private readonly HashSet<int> stopped = [];
         private readonly TrafficLaneChange laneChange = new(0);
         private readonly float[] clearAhead = new float[12], clearBehind = new float[12], leaderSpeed = new float[12];
-        private float station = 12, driveTime, timed, throttleTime, speedSum, topSpeed, heldTime;
+        private readonly float initialStation = startStation;
+        private float station = startStation, driveTime, timed, throttleTime, speedSum, topSpeed, heldTime;
         private float nextReport, originalStation, measureAt = -1;
         private int samples, captures, followingCount, opposingCount;
         private int turns, wrongLaneTurns, courtyardEntries, streetTransitions, visibleBuses;
@@ -396,13 +464,22 @@ public partial class StreetGame
         private float decisionAt, nextImageAt = 18, runPeak;
         private float blockedFor, reversingFor, rejoinFor;
         private int escapeSide;
+        private readonly List<double> gpu = [];
+        private int readinessSamples, incompleteAhead;
+        private int highSpeedSamples, incompleteAt200, incompleteCorridor300;
+        private float highSpeedTime, highSpeedDistance, currentHighSpeedStreak, longestHighSpeedStreak;
 
-        internal void Frame()
+        internal void Frame(StreetGame game)
         {
             if (measureAt < 0 || done) return;
             var now = Stopwatch.GetTimestamp();
             if (previousFrame != 0) frames.Add(Stopwatch.GetElapsedTime(previousFrame, now).TotalMilliseconds);
             previousFrame = now;
+            if (game.measureTrafficRender)
+            {
+                var elapsed = RenderingServer.ViewportGetMeasuredRenderTimeGpu(game.GetViewport().GetViewportRid());
+                if (elapsed > 0) gpu.Add(elapsed);
+            }
         }
 
         internal void TrafficStep(long start)
@@ -431,6 +508,8 @@ public partial class StreetGame
         {
             if (done || game.car is not { } car) return;
             var route = course.Path;
+            if (game.measureClearDirection && driveTime == 0 &&
+                !game.stream!.IsReflectionAreaReady(route.Sample(initialStation + 190).Point, 35)) return;
             if (rollIn && previousFrame == 0 && driveTime == 0 && !game.streamHolding)
                 car.LinearVelocity = route.Sample(station).Forward * (200 / 3.6f);
             var velocity = car.LinearVelocity with { Y = 0 };
@@ -447,6 +526,13 @@ public partial class StreetGame
                 best = distance;
                 station = at;
             }
+            if (game.measureFixedSpeed && !game.streamHolding)
+            {
+                var ahead = (route.Sample(station + 12).Point - position) with { Y = 0 };
+                velocity = ahead.Normalized() * (200 / 3.6f);
+                car.LinearVelocity = velocity with { Y = car.LinearVelocity.Y };
+                speed = velocity.Length();
+            }
             if (game.streamHolding) heldTime += dt;
             else driveTime += dt;
             runPeak = Mathf.Max(runPeak, speed);
@@ -461,6 +547,26 @@ public partial class StreetGame
             }
             var (point, tangent) = route.Sample(station + 5 + speed * .52f);
             var onPath = route.Sample(station);
+            if (game.measureTrafficRender && measureAt >= 0)
+            {
+                readinessSamples++;
+                var ahead = route.Sample(station + 150).Point;
+                if (game.stream!.InBounds(ahead) && !game.stream.IsReady(ahead)) incompleteAhead++;
+                if (game.measureAt200)
+                {
+                    if (!game.streamHolding && speed is >= (195 / 3.6f) and <= (205 / 3.6f))
+                    {
+                        highSpeedSamples++;
+                        highSpeedTime += dt;
+                        highSpeedDistance += speed * dt;
+                        currentHighSpeedStreak += dt;
+                        longestHighSpeedStreak = Math.Max(longestHighSpeedStreak, currentHighSpeedStreak);
+                        if (!game.stream.IsReflectionAreaReady(ahead, 35)) incompleteAt200++;
+                        if (!game.stream.IsReflectionAreaReady(route.Sample(station + 300).Point, 35)) incompleteCorridor300++;
+                    }
+                    else currentHighSpeedStreak = 0;
+                }
+            }
             var pathRight = onPath.Forward.Cross(Vector3.Up);
             var nose = (-car.Basis.Z with { Y = 0 }).Normalized();
             var right = nose.Cross(Vector3.Up);
@@ -476,6 +582,7 @@ public partial class StreetGame
             var curve = Mathf.Abs(route.Sample(station + 8).Forward.SignedAngleTo(tangent, Vector3.Up)) /
                 Mathf.Max(4, speed * .52f - 3);
             var target = Mathf.Sqrt(6 / Mathf.Max(.0005f, curve));
+            if (game.measureAt200) target = Mathf.Min(target, 200 / 3.6f);
             if (cityDrive)
             {
                 target = Mathf.Min(target, 55 / 3.6f);
@@ -559,7 +666,8 @@ public partial class StreetGame
             var steer = Mathf.Clamp(angle / Mathf.Max(.015f, limit), -1, 1);
             if (aim.Dot(nose) < 0 && Mathf.Abs(aim.Dot(right)) > .2f) steer = Mathf.Sign(aim.Dot(right)) * .9f;
             target = Mathf.Min(target, LaneSpeed(lane));
-            var throttle = target >= speed ? 1f : 0f;
+            var throttle = game.measureAt200 ? Mathf.Clamp((target - speed) * .8f + .3f, 0, 1)
+                : target >= speed ? 1f : 0f;
             var brake = Mathf.Clamp((speed - target) * .19f, 0, 1);
             if (cityDrive || speed < 4 || reversingFor > 0 || rejoinFor > 0)
             {
@@ -625,7 +733,17 @@ public partial class StreetGame
                 game.road?.Name.Contains("канала Грибоедова", StringComparison.OrdinalIgnoreCase) == true;
             if (!canalPassed && timed < duration && station < route.Length - 55 && best < 26 * 26) return;
             done = true;
-            var complete = cityDrive ? canalPassed : timed >= duration;
+            var complete = (cityDrive && !game.measureTrafficRender) ? canalPassed : timed >= duration || canalPassed;
+            if (game.measureTrafficRender)
+            {
+                var size = game.GetViewport().GetTexture().GetSize();
+                Write("renderer", new { width = size.X, height = size.Y, frames = frames.Count,
+                    p50FrameMs = Percentile(frames, .5), p95GpuMs = Percentile(gpu, .95),
+                    readinessSamples, incompleteAhead, split = game.measureSplit, separated = game.measureSeparated,
+                    device = RenderingServer.GetVideoAdapterName() });
+                if (game.measureAt200) Write("high-speed", new { highSpeedSamples, highSpeedTime, highSpeedDistance,
+                    longestHighSpeedStreak, incompleteAt200, incompleteCorridor300 });
+            }
             var result = new { complete, timed, meters = station - originalStation, throttleTime, heldTime,
                 meanKmh = 3.6f * speedSum / samples, peakKmh = 3.6f * topSpeed, peakWithRunUpKmh = runPeak * 3.6f, opposingCount, followingCount,
                 stops = stopped.Count, turns, wrongLaneTurns, streetTransitions, courtyardEntries, visibleBuses,

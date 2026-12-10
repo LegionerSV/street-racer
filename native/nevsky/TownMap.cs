@@ -15,7 +15,7 @@ internal partial class TownMap : Control
     internal Vector3 PositionOnMap { get; set; }
     internal Vector3 PlayerHeading { get; set; } = Vector3.Forward;
     internal RaceInfo? Route { get; set; }
-    internal int NextGate { get; set; }
+    internal Vector3? NextGate { get; set; }
     internal (Vector3 Point, Color Color)[] Opponents { get; set; } = [];
     internal event System.Action<Vector3>? Picked;
     private static readonly Color Land = new("#e6dfce"), Outside = new("#2a3d41"), Water = new("#83b8cd"),
@@ -345,8 +345,11 @@ internal partial class TownMap : Control
             var b = ScreenPosition(CityData.Point(Route.Points[i]));
             if (area.HasPoint(a) && area.HasPoint(b)) DrawLine(a, b, new Color(1, .78f, .31f), 3, true);
         }
-        var gate = ScreenPosition(CityData.Point(Route.Points[Mathf.Clamp(NextGate, 0, Route.Points.Length - 1)]));
-        if (area.HasPoint(gate)) DrawCircle(gate, 5, new Color(1, .9f, .5f));
+        if (NextGate is { } next)
+        {
+            var gate = ScreenPosition(next);
+            if (area.HasPoint(gate)) DrawCircle(gate, 5, new Color(1, .9f, .5f));
+        }
         foreach (var opponent in Opponents)
         {
             var point = ScreenPosition(opponent.Point);

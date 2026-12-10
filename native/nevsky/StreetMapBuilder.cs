@@ -1179,8 +1179,9 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
             var anchor = (parent ?? area).Bounds.GetCenter();
             var ground = monument ? MeshHeight(new Vector3(anchor.X, 0, anchor.Y)) : profile[profile.Length / 2];
             var tag = area.Tag("height");
+            var defaultLevels = area.Tag("building") == "kiosk" ? 1 : 3;
             var height = tag.Trim() == "0" ? .1f : Math.Clamp(Number(tag,
-                Math.Clamp(Number(area.Tag("building:levels"), 3), 1, 100) * 3.1f), .1f, 400);
+                Math.Clamp(Number(area.Tag("building:levels"), defaultLevels), 1, 100) * 3.1f), .1f, 400);
             var minHeight = Math.Clamp(Number(area.Tag("min_height"), Number(area.Tag("building:min_level"), 0) * 3.1f), 0, Math.Max(0, height - .1f));
             var baseY = minHeight > .01f ? ground + minHeight : Math.Min(ground, profile[0]) - .7f;
             if (minHeight < 4.5f && Number(area.Tag("layer"), 0) > 0 && !StreamFacades.RoofOnly(area))
@@ -1238,7 +1239,8 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
                 else cuts.AddPassage(passage, passage.Clearance, approach: StreamBuildingCuts.PassageOverlap);
             if (baseY < ground + 4.5f && !StreamFacades.RoofOnly(area))
                 foreach (var road in BuildingRoads(area, owner))
-                    if (ways[road.Way].Tag("tunnel") != "building_passage" && CrossesBuilding(area, road))
+                    if (ways[road.Way].Tag("tunnel") != "building_passage" && CrossesBuilding(area, road) &&
+                        !buildingPassages.Any(passage => passage.CoversApproach(road.A, road.B)))
                         cuts.AddPassage(new StreamBuildingCuts.Passage(road.A, road.B, road.HalfWidth * 2 + .6f), 4.5f, .12f);
             NevaBridgeArt.CutObukhovskyApproach(area, owner, roadside, cuts);
             if (area.Tag("building") == "triumphal_arch") cuts.AddArchedOpening(area, baseY, height);
@@ -1294,6 +1296,12 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
             footprints.Add(polygon.Select(ArrayPoint).ToArray());
             if (StreamFacades.RoofOnly(area)) return;
             var kind = area.Tag("building");
+            var facadeArea = area;
+            if (kind.Length == 0 && area.Tag("building:part") == "yes" && parent is { } envelope)
+            {
+                kind = envelope.Tag("building");
+                facadeArea = area with { Tags = new(area.Tags) { ["building"] = kind } };
+            }
             var windowed = !useModel && StreamFacades.HasWindows(area, parent);
             var facadeSurface = monument && !windowed && material != "marble"
                 ? StreamMaterials.Monument(material) : StreamFacades.Surface(material, kind, windowed);
@@ -1328,7 +1336,7 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
                     if (distance < .01f) continue;
                     if (hasCustomFacade && StreamLandmarkArt.TryAddFacade(area, a, b, ground, city, role, cuts)) continue;
                     var recessed = facadeMode != StreamFacadeMode.Flat && windowed && kind is not ("construction" or "ruins") &&
-                        StreamFacadeWindows.TryAdd(area, a, b, baseY, roof.Eaves,
+                        StreamFacadeWindows.TryAdd(facadeArea, a, b, baseY, roof.Eaves,
                             floorHeight, wall, classical, role[recessedSurface], role[MapSurface.FacadeWindowTrim],
                             role[MapSurface.FacadeGlass], role[MapSurface.FacadeArchitecture], cuts, frontageHeight,
                             stoneBase ? new(role[MapSurface.StoneRecessedFacade], stoneBaseColour) : null,
@@ -1466,18 +1474,27 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
         static bool InOutline(MapArea area, Vector3 point)
         {
             if (area.Contains(point)) return true;
-            if (area.Holes.Any(hole => MapArea.Inside(hole, point))) return false;
             var p = Flat(point);
-            for (var i = 0; i < area.Outer.Length; i++)
+            foreach (var hole in area.Holes)
             {
-                var a = Flat(area.Outer[i]);
-                var edge = Flat(area.Outer[(i + 1) % area.Outer.Length]) - a;
-                var squared = edge.LengthSquared();
-                if (squared < .0001f) continue;
-                var nearest = a + edge * Math.Clamp((p - a).Dot(edge) / squared, 0, 1);
-                if (p.DistanceSquaredTo(nearest) < .25f * .25f) return true;
+                if (NearRing(hole)) return true;
+                if (MapArea.Inside(hole, point)) return false;
             }
-            return false;
+            return NearRing(area.Outer);
+
+            bool NearRing(Vector3[] ring)
+            {
+                for (var i = 0; i < ring.Length; i++)
+                {
+                    var a = Flat(ring[i]);
+                    var edge = Flat(ring[(i + 1) % ring.Length]) - a;
+                    var squared = edge.LengthSquared();
+                    if (squared < .0001f) continue;
+                    var nearest = a + edge * Math.Clamp((p - a).Dot(edge) / squared, 0, 1);
+                    if (p.DistanceSquaredTo(nearest) < .25f * .25f) return true;
+                }
+                return false;
+            }
         }
 
         void SampleDryTerrain()

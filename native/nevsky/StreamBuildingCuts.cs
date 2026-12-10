@@ -14,6 +14,27 @@ internal sealed class StreamBuildingCuts
     {
         internal Rect2 Bounds => new Rect2(Flat(A), Vector2.Zero).Expand(Flat(B)).Grow(Width / 2);
 
+        internal bool CoversApproach(Vector3 from, Vector3 to)
+        {
+            var axis = Flat(B - A);
+            var road = Flat(to - from);
+            var length = axis.Length();
+            if (length < .05f || road.LengthSquared() < .0025f) return false;
+            axis /= length;
+            if (Math.Abs(axis.Dot(road.Normalized())) < .9f) return false;
+            var side = new Vector2(axis.Y, -axis.X);
+            var start = Flat(from - A);
+            var end = Flat(to - A);
+            var first = start.Dot(axis);
+            var last = end.Dot(axis);
+            if (Math.Max(first, last) < -1.25f || Math.Min(first, last) > length + 1.25f) return false;
+            var middle = Math.Clamp((first + last) * .5f, 0, length);
+            var fraction = Math.Clamp((middle - first) / (last - first), 0, 1);
+            var height = Mathf.Lerp(A.Y, B.Y, middle / length);
+            return Math.Abs(start.Lerp(end, fraction).Dot(side)) <= Width * .4f &&
+                Math.Abs(Mathf.Lerp(from.Y, to.Y, fraction) - height) < 1;
+        }
+
         internal Passage FitToFacades(MapArea area)
         {
             if (!FitA && !FitB) return this;

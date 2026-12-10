@@ -10,6 +10,7 @@ internal sealed class VehicleHeadlamps
     private readonly List<SpotLight3D> beams = [];
     private bool enabled;
     private bool shadows;
+    private bool castsBeam = true;
 
     internal VehicleHeadlamps(Node3D car, bool player, Vector3 fallback)
     {
@@ -70,10 +71,11 @@ internal sealed class VehicleHeadlamps
         }
     }
 
-    internal void SetEnabled(bool value, bool castShadows = false)
+    internal void SetEnabled(bool value, bool castShadows = false, bool castBeam = true)
     {
-        if (enabled == value && shadows == castShadows) return;
+        if (enabled == value && shadows == castShadows && castsBeam == castBeam) return;
         shadows = castShadows;
+        castsBeam = castBeam;
         if (enabled != value)
         {
             enabled = value;
@@ -83,7 +85,7 @@ internal sealed class VehicleHeadlamps
         foreach (var beam in beams)
         {
             beam.ShadowEnabled = shadows || beam.LightProjector != null;
-            beam.Visible = enabled;
+            beam.Visible = enabled && castsBeam;
         }
     }
 

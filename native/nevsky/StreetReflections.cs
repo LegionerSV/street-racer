@@ -18,6 +18,8 @@ internal sealed class StreetReflections(Node3D owner, Func<Vector3, float, bool>
     private sealed record Capture(ReflectionProbe Probe, Vector3 Anchor, Vector3 Sun, float Clouds, float Wetness, int ReadyFrame);
     private Capture? current, neighbour;
     private int sequence;
+    internal int LastCaptureFrame { get; private set; } = -1;
+    internal bool SeparateUploads { get; init; }
 
     internal void Update(Vector3 point, Vector3 velocity, Vector3 sun, float clouds, float wetness,
         int frame, bool allowCapture = true)
@@ -52,6 +54,7 @@ internal sealed class StreetReflections(Node3D owner, Func<Vector3, float, bool>
         var lightChanged = sun.Dot(current.Sun) < SunRefreshDot || Mathf.Abs(clouds - current.Clouds) >= .20f ||
             Mathf.Abs(wetness - current.Wetness) >= .25f;
         if (!outside && !advancing && !lightChanged) return;
+        if (SeparateUploads && !allowCapture) return;
         if (neighbour != null && Distance(point, neighbour.Anchor) < HalfWidth - 4 &&
             Mathf.Abs(point.Y - neighbour.Anchor.Y) < 11 && (forward != Vector3.Zero || !lightChanged)) return;
 
@@ -68,6 +71,7 @@ internal sealed class StreetReflections(Node3D owner, Func<Vector3, float, bool>
 
     private Capture Prepare(Vector3 anchor, Vector3 sun, float clouds, float wetness, int frame)
     {
+        LastCaptureFrame = frame;
         var probe = new ReflectionProbe
         {
             Name = $"CityReflectionProbe{sequence++}",

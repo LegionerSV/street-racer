@@ -146,9 +146,12 @@ internal static class StreamRoutes
         var digits = "0123456789abcdefghijklmnopqrstuvwxyz";
         var shortId = "";
         do { shortId = digits[(int)(hash % 36)] + shortId; hash /= 36; } while (hash > 0);
-        return new RaceInfo($"{kind}-{first.Way}-{first.From}-{first.To}-{shortId}", kind,
+        var route = new RaceInfo($"{kind}-{first.Way}-{first.From}-{first.To}-{shortId}", kind,
             circuit ? "Ночной круг" : "Через район", circuit ? 3 : 1, length,
             points.Select(StreetMapBuilder.ArrayPoint).ToArray(), path.Select(e => e.Road.Id).ToArray());
+        var travel = new TravelPath(route.Points);
+        var gates = RaceGateSite.Along(route, travel, RaceTurn.Along(travel, route), path.Select(edge => edge.Road));
+        return route with { GateSites = gates };
     }
 
     private static float RingArea(List<Vector3> points)

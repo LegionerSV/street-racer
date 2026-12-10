@@ -53,7 +53,10 @@ internal sealed record RoadInfo(string Id, string Name, float Width, int Lanes, 
     internal bool ContinuesTaper(RoadInfo previous) => Way != previous.Way &&
         (previous.TaperTo != 0 && previous.TaperTo == Way || TaperFrom != 0 && TaperFrom == previous.Way);
 }
-internal sealed record RaceInfo(string Id, string Kind, string Title, int Laps, float Length, float[][] Points, string[] Edges);
+internal sealed record RaceInfo(string Id, string Kind, string Title, int Laps, float Length, float[][] Points, string[] Edges)
+{
+    internal RaceGateSite[]? GateSites { get; init; }
+}
 internal sealed partial record CityData(CityCenter Center, int Size, District[] Districts, CityChunk[] Chunks,
     RoadInfo[] Roads, RaceInfo[] Routes, float[][] Drive, float[][][] Water)
 {

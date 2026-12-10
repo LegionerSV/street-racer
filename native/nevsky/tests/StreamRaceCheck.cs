@@ -31,11 +31,14 @@ public partial class StreamRaceCheck : Node
             StreamLanes.Centerline(2, 3.4f, true) == CenterMarking.Solid,
             "Четыре полосы и широкие полосы требуют 1.3, запрет обгона даёт 1.1, обычная осевая остаётся 1.5");
         var linear = Enumerable.Range(0, 6).Select(i => new RoadInfo(i.ToString(), "Проверочная улица", 7, 2, false,
-            [1.75f], 13, false, false, [[i * 400, 0, 0], [(i + 1) * 400, 0, 0]], -1,
+            [1.75f], 13, false, false, [[i * 400, 0, 0], [(i + 1) * 400, 0, 0]], i == 0 ? 0 : -1,
             i < 5 ? [(i + 1).ToString()] : [], i + 1, i + 2, 1, "secondary")).ToArray();
         var open = StreamRoutes.Create(linear, [], Vector3.Zero, _ => true, CancellationToken.None);
         Check(open.Length == 1 && open[0].Kind == "sprint" && open[0].Length >= 2000,
             "На длинной прямой появляется только спринт, кольцо отсутствует");
+        Check(open.Length == 1 && open[0].GateSites is { Length: > 0 } sites &&
+            Math.Abs(sites[0].Station - 400f / 6) < .1f && Math.Abs(sites[^1].Station - open[0].Length) < .1f,
+            "План спринта включает светофор из графа до подгрузки кварталов и сохраняет финиш");
         Check(StreamRoutes.Create(linear, [], Vector3.Zero, p => p.X < 1550, CancellationToken.None).Length == 0,
             "Маршрут короче двух километров и путь за границу покрытия отклоняются");
 
@@ -53,7 +56,7 @@ public partial class StreamRaceCheck : Node
             var p = CityData.Point(race.Points[0]);
             var lat = city.Center.Lat - p.Z / 111320;
             var lon = city.Center.Lon + p.X / (111320 * Math.Cos(city.Center.Lat * Math.PI / 180));
-            GD.Print(FormattableString.Invariant($"{race.Title}: {race.Length:F0} м, {race.Laps} кругов, {race.Points.Length - 1} контрольных точек, {lat:F7}, {lon:F7}"));
+            GD.Print(FormattableString.Invariant($"{race.Title}: {race.Length:F0} м, {race.Laps} кругов, {race.GateSites?.Length ?? 0} контрольных точек, {lat:F7}, {lon:F7}"));
         }
         Check(races.Length == 2 && races.Any(race => race.Kind == "circuit" && race.Laps == 3) &&
             races.All(race => race.Length >= 2000 && race.Points.All(p => city.HasCoverage(CityData.Point(p)))),

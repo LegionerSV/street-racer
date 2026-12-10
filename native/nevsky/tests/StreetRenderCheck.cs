@@ -78,6 +78,12 @@ public partial class StreetRenderCheck : Node
 
         CheckSkyPhotoProfile(Check);
         CheckLocalReflections(Check);
+        var crossingSign = StreetMapBuilder.CrossingSign();
+        var blueFaces = crossingSign.Normals.Zip(crossingSign.Colors!)
+            .Where(item => item.Second == new Color("#23599a")).Select(item => item.First).ToArray();
+        Check(blueFaces.Any(normal => normal.Dot(Vector3.Forward) > .95f) &&
+            blueFaces.Any(normal => normal.Dot(Vector3.Back) > .95f),
+            "Знак перехода имеет синее поле с обеих сторон одной стойки");
         foreach (var clip in new[] { 850f, 1200f, 1700f })
         {
             var transition = StreetHorizon.TowerEnterRange(clip);
