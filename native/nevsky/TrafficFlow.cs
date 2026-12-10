@@ -45,6 +45,13 @@ internal static class TrafficFlow
             Mathf.Abs(relative.Dot(sideB)) < b.Y + a.X * perpendicular + a.Y * parallel;
     }
 
+    internal static bool MovementsConflict(TrafficFootprint[] movement, TrafficFootprint other)
+    {
+        foreach (var footprint in movement)
+            if (Overlaps(footprint, other)) return true;
+        return false;
+    }
+
     internal static bool PreviewBody(Vector3 relative, Vector3 camera, Vector3 heading, float speed, bool turn, bool mobile)
     {
         var distance = relative.Length();

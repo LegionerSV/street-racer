@@ -130,6 +130,7 @@ internal partial class TrafficVehicle : RigidBody3D
     private readonly bool[] frontWheels = new bool[4];
     private readonly Vector3[] wheelScales = new Vector3[4];
     private Node3D? brakes, left, right;
+    private VehicleHeadlamps? headlamps;
     private float rotation, wheelTurn;
     private float impact;
     private bool placed;
@@ -200,6 +201,7 @@ internal partial class TrafficVehicle : RigidBody3D
     internal void Park()
     {
         Visible = false;
+        headlamps?.SetEnabled(false);
         Freeze = true;
         CollisionLayer = 0;
         CollisionMask = 0;
@@ -214,6 +216,14 @@ internal partial class TrafficVehicle : RigidBody3D
         indicator = 0;
         previousVelocity = LinearVelocity = AngularVelocity = Vector3.Zero;
         Lights(false, 0, 0);
+    }
+
+    internal void SetHeadlights(bool night)
+    {
+        if (night && Visible)
+            headlamps ??= new VehicleHeadlamps(this, player: false, new Vector3(
+                Spec.Width * .37f, .65f - Spec.RideHeight, -Spec.Length * .5f - .04f));
+        headlamps?.SetEnabled(night && Visible);
     }
     internal bool ReactingToImpact => impact > 0 && !Freeze;
     internal TrafficMotion Motion(Vector3 routePoint, Vector3 routeForward, float routeSpeed)

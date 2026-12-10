@@ -56,7 +56,7 @@ public partial class PlayerCar : RigidBody3D
     private float lastRoadSpeed, roadAcceleration;
     private int rearLeftWheel, rearRightWheel;
     private Node3D? brakeLamps;
-    private SpotLight3D? beam;
+    private VehicleHeadlamps? headlamps;
     private Node3D? nitroJets;
     private CpuParticles3D? nitroPurge;
     internal bool StreetMode { get; init; }
@@ -160,13 +160,7 @@ public partial class PlayerCar : RigidBody3D
         (FindChild("RightIndicator", true, false) as Node3D)?.Hide();
         if (StreetMode && !ComputerControls.HasValue)
         {
-            beam = new SpotLight3D
-            {
-                Name = "Headlight", Position = new Vector3(0, -.12f, -2.21f),
-                RotationDegrees = new Vector3(-3, 0, 0), SpotRange = 55, SpotAngle = 23,
-                LightColor = new Color(.91f, .95f, 1), LightEnergy = 2.65f, Visible = false
-            };
-            AddChild(beam);
+            headlamps = new VehicleHeadlamps(this, player: true, new Vector3(.66f, -.12f, -2.21f));
             if (DisplayServer.GetName() != "headless")
             {
                 AddNitroFlame();
@@ -177,9 +171,7 @@ public partial class PlayerCar : RigidBody3D
 
     internal void SetHeadlight(bool enabled, bool shadows)
     {
-        if (beam == null) return;
-        beam.Visible = enabled;
-        beam.ShadowEnabled = shadows;
+        headlamps?.SetEnabled(enabled, shadows);
     }
 
     internal void ShowBrake(bool braking)

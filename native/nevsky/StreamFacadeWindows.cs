@@ -265,8 +265,13 @@ internal static class StreamFacadeWindows
             }
             else
             {
-                glass.Paint(Glass.Darkened(tone));
-                Face(glass, left, right, low, high, -recess);
+                var room = StreetMapBuilder.Seed((area.Id ^ (area.Id >> 32)) * 397 +
+                    Mathf.RoundToInt(a.X * 17 + a.Z * 31) + bay * 71 + story * 173);
+                var lit = room < (shop ? .36 : kind is "office" or "industrial" ? .13 : .26);
+                glass.Paint(Glass.Darkened(tone) with { A = lit ? .1f + (float)room : 1 });
+                glass.Polygon([Point(left, low, -recess), Point(left, high, -recess),
+                    Point(right, high, -recess), Point(right, low, -recess)], false,
+                    point => new Vector2(((point - a).Dot(along) - left) / (right - left), (point.Y - low) / (high - low)));
             }
             trim.Paint(sash);
             const float frame = .063f;

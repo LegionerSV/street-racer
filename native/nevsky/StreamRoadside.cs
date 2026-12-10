@@ -380,6 +380,26 @@ internal sealed class StreamRoadside
         return false;
     }
 
+    internal bool PierBlocksRoad(Vector3 center, Vector3 along, float depth, float breadth, float bottom, float top)
+    {
+        foreach (var road in At(center))
+        {
+            if (road.Tunnel && !road.OpenCut) continue;
+            var surface = road.Nearest(center).Y;
+            if (surface < bottom - .5f || surface >= top + .1f) continue;
+            var axis = road.Line.Normalized();
+            var parallel = Mathf.Abs(axis.Dot(Flat(along)));
+            var cross = Mathf.Abs(axis.Cross(Flat(along)));
+            var width = depth * cross + breadth * parallel;
+            var reach = depth * parallel + breadth * cross + .38f;
+            var probe = center with { Y = surface };
+            var offset = new Vector3(axis.X, 0, axis.Y) * reach;
+            if (CoveredFootprint(probe - offset, probe + offset, road, width + .38f, float.PositiveInfinity, out _, out _))
+                return true;
+        }
+        return false;
+    }
+
     internal Vector3? SignSite(Vector3 station, Vector3 outward, float halfWidth,
         IReadOnlyList<StreamJunctions.Crossing> crossings, Func<Vector3, float> ground, bool bridge, bool allowShift = true)
     {

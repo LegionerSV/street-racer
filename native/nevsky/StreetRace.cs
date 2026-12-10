@@ -176,8 +176,7 @@ public partial class StreetGame
             var point = t.Vehicle?.Position ?? t.Point;
             if (point.DistanceSquaredTo(pose) >= 5 * 5 &&
                 racers.All(racer => point.DistanceSquaredTo(racer.Vehicle.Position) >= 5 * 5)) continue;
-            ReleaseTrafficBody(t);
-            traffic.RemoveAt(i);
+            RemoveTrafficDriverAt(i);
         }
         mini.Route = route;
         if (raceMarkers != null)

@@ -61,6 +61,7 @@ internal partial class CityStream : Node3D
     private OmniLight3D[] lamps = [];
     private Vector3?[] lampTargets = [];
     private float nextLighting;
+    private const float LampEnergy = 3.2f;
     private readonly int size;
     private int rainGeometryVersion;
     internal int PhysicsDelay { get; set; } = 2;
@@ -142,10 +143,12 @@ internal partial class CityStream : Node3D
     internal void Held() => report.Hold();
 
     internal void UpdateLighting(Vector3 player, float seconds, float daylight, bool localLights, Vector3 forward = default,
-        float dt = .1f)
+        float dt = .1f, bool mobile = false)
     {
         decoration.Night = daylight < .35f;
-        if (!localLights || daylight >= 1)
+        var dusk = 1 - Mathf.SmoothStep(.15f, .52f, daylight);
+        scene.SetWindowLight(dusk);
+        if (!localLights || dusk <= 0)
         {
             foreach (var light in lamps) light.Hide();
             Array.Clear(lampTargets);
@@ -154,14 +157,15 @@ internal partial class CityStream : Node3D
         }
         if (lamps.Length == 0)
         {
-            lamps = new OmniLight3D[4];
+            lamps = new OmniLight3D[24];
             lampTargets = new Vector3?[lamps.Length];
             for (int i = 0; i < lamps.Length; i++)
             {
                 var light = new OmniLight3D
                 {
                     Name = "StreetLamp" + i, LightColor = new Color(1, .78f, .45f),
-                    OmniRange = 20, Visible = false
+                    OmniRange = 30, OmniAttenuation = 1.15f, Visible = false,
+                    DistanceFadeEnabled = true, DistanceFadeBegin = 210, DistanceFadeLength = 65
                 };
                 AddChild(light);
                 lamps[i] = light;
@@ -173,14 +177,14 @@ internal partial class CityStream : Node3D
             var points = active.Values.SelectMany(block => block.Props)
                 .Where(prop => GodotObject.IsInstanceValid(prop) && !prop.IsQueuedForDeletion() && prop.Lamp.HasValue)
                 .Select(prop => prop.Lamp.GetValueOrDefault());
-            var selected = SelectLamps(points, player, forward, lamps.Length).ToHashSet();
+            var selected = SelectLamps(points, player, forward, mobile ? 8 : lamps.Length).ToHashSet();
             for (int i = 0; i < lamps.Length; i++)
                 lampTargets[i] = lamps[i].Visible && selected.Remove(lamps[i].Position) ? lamps[i].Position : null;
             using var replacements = selected.GetEnumerator();
             for (int i = 0; i < lamps.Length; i++)
                 if (!lampTargets[i].HasValue && replacements.MoveNext()) lampTargets[i] = replacements.Current;
         }
-        var energy = 2 * (1 - daylight);
+        var energy = LampEnergy * dusk;
         for (var i = 0; i < lamps.Length; i++)
         {
             var light = lamps[i];
@@ -205,9 +209,11 @@ internal partial class CityStream : Node3D
     internal static Vector3[] SelectLamps(IEnumerable<Vector3> points, Vector3 player, Vector3 forward, int count)
     {
         var heading = new Vector2(forward.X, forward.Z).Normalized();
-        var look = new Vector2(player.X, player.Z) + heading * 50;
-        return points.OrderBy(point => new Vector2(point.X, point.Z).DistanceSquaredTo(look) +
-            .15f * new Vector2(point.X - player.X, point.Z - player.Z).LengthSquared()).Take(count).ToArray();
+        var position = new Vector2(player.X, player.Z);
+        var look = position + heading * 65;
+        return points.Where(point => new Vector2(point.X, point.Z).DistanceSquaredTo(position) < 280 * 280)
+            .OrderBy(point => new Vector2(point.X, point.Z).DistanceSquaredTo(look) +
+                .24f * new Vector2(point.X, point.Z).DistanceSquaredTo(position)).Take(count).ToArray();
     }
 
     internal Vector2I Cell(Vector3 p) => new(Mathf.FloorToInt(p.X / size), Mathf.FloorToInt(-p.Z / size));

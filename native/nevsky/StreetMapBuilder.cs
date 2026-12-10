@@ -580,11 +580,15 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
                         AddMarkings(road, normalA, normalB, lanes, fromTaper, toTaper);
                 }
                 roads.Add(new RoadSegment(plan, i - 1, profile));
-                if (way.Tag("lit") == "yes" && !tunnel && width >= 5)
+                if (!tunnel && LampSpacing(way, width, walkLeft || walkRight) is { } spacing)
                 {
                     var side = lanes.OneWay != 0 ? -lanes.OneWay : walkRight && !walkLeft ? -1 : 1;
+                    var start = way.Tag("lit") == "yes" ? 0 : Mathf.Min(spacing, station[^1]) / 2;
                     AddLamps(plan, profile, left * side, right * side, station[i - 1], bridge,
-                        side == 1 ? walkLeft : walkRight);
+                        side == 1 ? walkLeft : walkRight, spacing, start);
+                    if (!bridge && lanes.OneWay == 0 && width >= 15 && station[^1] >= spacing)
+                        AddLamps(plan, profile, -left * side, -right * side, station[i - 1], false,
+                            side == 1 ? walkRight : walkLeft, spacing, start + spacing / 2);
                 }
             }
         }
@@ -1043,10 +1047,11 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
             }
         }
 
-        void AddLamps(RoadPlan plan, Vector3[] profile, Vector3 left, Vector3 right, float traveled, bool bridge, bool walk)
+        void AddLamps(RoadPlan plan, Vector3[] profile, Vector3 left, Vector3 right, float traveled,
+            bool bridge, bool walk, float spacing, float stagger)
         {
             var meters = Flat(profile[0]).DistanceTo(Flat(profile[^1]));
-            for (float t = (32 - traveled % 32) % 32; t < meters; t += 32)
+            for (float t = Mathf.PosMod(stagger - traveled, spacing); t < meters; t += spacing)
             {
                 var fraction = t / meters;
                 var station = fraction * (profile.Length - 1);
@@ -1549,6 +1554,16 @@ internal sealed partial class StreetMapBuilder(MapTileCache cache, CityData city
 
     internal static bool IsLocalAsphalt(MapWay way, StreamLanes lanes) => lanes.Total <= 2 && lanes.Width <= 7.2f &&
         way.Tag("highway") is "residential" or "living_street" or "service" or "unclassified";
+
+    internal static float? LampSpacing(MapWay way, float width, bool sidewalk)
+    {
+        var lit = way.Tag("lit");
+        if (width < 5 || lit == "no") return null;
+        var main = way.Tag("highway") is "primary" or "secondary" or "tertiary";
+        var local = way.Tag("highway") is "residential" or "living_street" or "unclassified";
+        if (lit != "yes" && !main && !(local && sidewalk)) return null;
+        return main || width >= 11 || way.Tag("bridge") is not ("" or "no") ? 32 : 28;
+    }
 
     internal static float BuildingPassageClearance(MapWay way)
     {

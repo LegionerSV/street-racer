@@ -202,23 +202,26 @@ public partial class CityParity : Node3D
                 "Сгенерированные дороги у перекрёстка дают старт вдоль Садовой");
             var trees = CityTreeCheck.CountTreeInstances(stream);
             Check(trees > 0, $"У загруженного парка есть отрисованные деревья: {trees}");
-            for (var i = 0; i < 6; i++) stream.UpdateLighting(park, i * .1f, 0, true);
+            for (var i = 0; i < 9; i++) stream.UpdateLighting(park, i * .1f, 0, true);
             var lights = stream.GetChildren().OfType<OmniLight3D>().ToArray();
-            var night = lights.Length == 4 && lights.All(light => light.Visible && light.Position.Y > 5 && light.LightEnergy == 2);
+            var lit = lights.Where(light => light.Visible).ToArray();
+            var night = lit.Length > 4 && lit.All(light => light.Position.Y > 5 && light.LightEnergy > 3) &&
+                lit.Any(light => light.Position.DistanceTo(park) > 85);
             var positions = lights.Select(light => light.Position).ToArray();
-            var nextView = park + 125 * Vector3.Right;
-            stream.UpdateLighting(nextView, .7f, 0, true);
-            var fades = lights.Select((light, i) => light.Position == positions[i] && light.LightEnergy is > 0 and < 2).Any(fade => fade);
-            var stays = lights.Select((light, i) => light.Position == positions[i]).All(stay => stay);
-            for (var i = 0; i < 12; i++) stream.UpdateLighting(nextView, .8f + i * .1f, 0, true);
+            var nextView = park + 190 * Vector3.Right;
+            stream.UpdateLighting(nextView, 1, 0, true);
+            var fades = lit.Any(light => light.LightEnergy is > 0 and < 3);
+            var stays = lit.All(light => light.Position == positions[Array.IndexOf(lights, light)]);
+            for (var i = 0; i < 12; i++) stream.UpdateLighting(nextView, 1.1f + i * .1f, 0, true);
             Check(fades && stays && lights.Select((light, i) => light.Position != positions[i]).Any(moved => moved),
                 "При смене фонарей старые источники плавно гаснут на исходной позиции");
-            stream.UpdateLighting(park, 2.1f, 1, true);
+            stream.UpdateLighting(park, 2.4f, 1, true);
             var day = lights.All(light => !light.Visible);
-            stream.UpdateLighting(park, 2, 0, true);
+            stream.UpdateLighting(park, 2.5f, 0, true, mobile: true);
+            var mobile = lights.Count(light => light.Visible) is > 0 and <= 8;
             stream.UpdateLighting(park, 3, 0, false);
-            Check(night && day && lights.All(light => !light.Visible),
-                "Четыре фонаря освещают дорогу ночью и отключаются днём и в лёгком профиле");
+            Check(night && day && mobile && lights.All(light => !light.Visible),
+                "Фонари освещают ближний и дальний участок ночью, днём гаснут, на мобильном действует лимит");
             Check(water.IsReady(riverCell) && water.ErrorMessage == null,
                 "Водный квартал считается готовым без твёрдых поверхностей");
             Check(transfer > 3 && yaw > .08f,

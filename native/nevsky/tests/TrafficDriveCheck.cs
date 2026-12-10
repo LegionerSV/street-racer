@@ -14,6 +14,85 @@ public partial class StreetGame
     private sealed record ProbeRoute(StationPath Path, List<ProbeLane> Lanes);
     private TrafficDriveCheck? trafficDriveCheck;
 
+    internal static bool CheckJunctionClearance()
+    {
+        var game = new StreetGame { seconds = 5 };
+        try
+        {
+            var north = Road("север", 2, 3, Vector3.Zero, Vector3.Forward * 40);
+            var south = Road("юг", 1, 2, Vector3.Back * 30, Vector3.Zero, signal: 0);
+            var east = Road("восток", 7, 8, Vector3.Zero, Vector3.Right * 40);
+            var west = Road("запад", 6, 7, Vector3.Left * 30, Vector3.Zero);
+            var first = Driver(south, north, 0);
+            var parallel = Driver(south, north, 1);
+            var crossing = Driver(west, east, 0);
+            var waiting = Driver(north, north, 0);
+            waiting.Point = Vector3.Forward * 7;
+            waiting.Forward = Vector3.Forward;
+            waiting.Observed = new TrafficMotion(waiting.Point, waiting.Forward, 0);
+
+            var red = TrafficFlow.StopAtSignal(first.Travel, first.Path.Length, first.Road.Signal, 25);
+            var waitsOnRed = Limit(first, red) == null && game.junctions.Count == 0;
+            var far = Limit(first, float.PositiveInfinity, 24) == null && game.junctions.Count == 0;
+            game.trafficBins[TrafficCell(waiting.Point)] = [waiting];
+            var full = Limit(first) == "нет места за перекрёстком" && game.junctions.Count == 0;
+            var freeLane = Limit(parallel) == null && game.junctions[2].Count == 1;
+            game.trafficBins.Clear();
+            var movesTogether = Limit(first) == null && game.junctions[2].Count == 2;
+            game.seconds = 20;
+            first.Travel = first.Path.Length - 3;
+            game.PruneJunctionPasses();
+            var clearsOnRed = float.IsPositiveInfinity(game.JunctionSignalLimit(first)) &&
+                float.IsFinite(game.JunctionSignalLimit(parallel)) && game.junctions[2].Count == 1;
+            var yieldsOnCrossing = Limit(crossing) == "занят перекрёсток";
+            first.DistanceDriven = parallel.DistanceDriven = 100;
+            game.PruneJunctionPasses();
+            var released = game.junctions.Count == 0 && Limit(crossing) == null && game.junctions[7].Count == 1;
+            game.seconds = 23;
+            game.PruneJunctionPasses();
+            var expired = game.junctions.Count == 0;
+            game.seconds = 24;
+            var claimed = Limit(crossing) == null && game.junctions[7].Count == 1;
+            crossing.Travel = crossing.Path.Length - 3;
+            game.traffic.Add(crossing);
+            game.RemoveTrafficDriverAt(0);
+            game.PruneJunctionPasses();
+            var removed = game.traffic.Count == 0 && game.junctions.Count == 0;
+
+            var taper = south with { Offsets = [-5, -2] };
+            var taperExit = north with { Offsets = [-2, 2], TaperFrom = taper.Way };
+            var taperDriver = Driver(taper, taperExit, 1);
+            waiting.Road = taperExit;
+            waiting.Point = Vector3.Left * 2 + Vector3.Forward * 7;
+            waiting.Observed = new TrafficMotion(waiting.Point, waiting.Forward, 0);
+            game.trafficBins[TrafficCell(waiting.Point)] = [waiting];
+            var waitsForItsLane = Limit(taperDriver) == "нет места за перекрёстком";
+            return waitsOnRed && far && full && freeLane && movesTogether && clearsOnRed && yieldsOnCrossing &&
+                released && expired && claimed && removed && waitsForItsLane;
+
+            string? Limit(Driver driver, float stop = float.PositiveInfinity, float remaining = 8) =>
+                game.JunctionLimit(driver, float.PositiveInfinity, float.PositiveInfinity, remaining, stop,
+                    new TrafficMotion(Vector3.Back * 50, Vector3.Forward, 0));
+        }
+        finally { game.Free(); }
+
+        static RoadInfo Road(string id, long from, long to, Vector3 a, Vector3 b, int signal = -1) =>
+            new(id, id, 8, 2, false, [0, 3.8f], 13, false, false,
+                [[a.X, a.Y, a.Z], [b.X, b.Y, b.Z]], signal, [], from, to, from, "primary");
+
+        static Driver Driver(RoadInfo road, RoadInfo next, int lane)
+        {
+            var path = road.TrafficPath;
+            var offset = road.Offsets[lane];
+            return new Driver
+            {
+                Appearance = NativeFleet.Instance.Pick(11, true), Road = road, Path = path, Next = next,
+                Travel = path.Length - 8, Lane = lane, Offset = offset, LaneChange = new TrafficLaneChange(offset),
+                Guide = new StationPath(road.Points.Concat(next.Points.Skip(1)).Select(CityData.Point).ToArray(), 6)
+            };
+        }
+    }
+
     internal static bool CheckTrafficGraph()
     {
         var map = new CityData(new CityCenter(0, 0), 250, [], [], [], [], [], []);

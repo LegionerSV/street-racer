@@ -26,6 +26,16 @@ public partial class StreetRenderCheck : Node
         var noShoulder = residential with { Tags = new(residential.Tags) { ["shoulder"] = "no" } };
         var leftOnly = residential with { Tags = new(residential.Tags) { ["shoulder"] = "left" } };
         var overrideRight = leftOnly with { Tags = new(leftOnly.Tags) { ["shoulder:right"] = "yes" } };
+        var arterial = residential with { Tags = new(residential.Tags) { ["highway"] = "primary" } };
+        var unlit = arterial with { Tags = new(arterial.Tags) { ["lit"] = "no" } };
+        var explicitlyLit = residential with { Tags = new(residential.Tags) { ["lit"] = "yes" } };
+        Check(StreetMapBuilder.LampSpacing(arterial, 12, false) == 32 &&
+              StreetMapBuilder.LampSpacing(residential, 6.8f, true) == 28 &&
+              StreetMapBuilder.LampSpacing(residential, 6.8f, false) == null &&
+              StreetMapBuilder.LampSpacing(unlit, 12, true) == null &&
+              StreetMapBuilder.LampSpacing(explicitlyLit, 6.8f, false) == 28 &&
+              StreetMapBuilder.LampSpacing(explicitlyLit, 4, true) == null,
+            "Шаг фонарей зависит от класса дороги, тротуара, ширины и явной разметки освещения");
         Check(StreamRoadside.Shoulder(residential, true) && StreamRoadside.Shoulder(residential, false) &&
               !StreamRoadside.Shoulder(noShoulder, true) && !StreamRoadside.Shoulder(noShoulder, false) &&
               StreamRoadside.Shoulder(leftOnly, true) && !StreamRoadside.Shoulder(leftOnly, false) &&
@@ -39,6 +49,12 @@ public partial class StreetRenderCheck : Node
         var roadside = new StreamRoadside();
         roadside.Add(new StreamRoadside.Road(new Vector3(0, 0, -8), new Vector3(0, 0, 8), 3,
             residential.Id, false, false, false, false, LeftA: Vector3.Right * 3, LeftB: Vector3.Right * 3));
+        Check(roadside.PierBlocksRoad(new Vector3(3.2f, 4, 0), Vector3.Right, .52f, 1.5f, -.4f, 4) &&
+              !roadside.PierBlocksRoad(new Vector3(4.5f, 4, 0), Vector3.Right, .52f, 1.5f, -.4f, 4) &&
+              roadside.PierBlocksRoad(new Vector3(0, 4, 8.4f), Vector3.Right, .52f, 1.5f, -.4f, 4) &&
+              !roadside.PierBlocksRoad(new Vector3(0, 4, 10.1f), Vector3.Right, .52f, 1.5f, -.4f, 4) &&
+              !roadside.PierBlocksRoad(Vector3.Up * 7, Vector3.Right, .52f, 1.5f, 3, 7),
+            "Опора учитывает габарит у кромки и торца дороги, свободную обочину и дорогу ниже фундамента");
         var strip = new MeshTriangles();
         StreamJunctions.AddOutside(strip, [new(2.94f, .02f, -1), new(3.48f, .02f, -1), new(3.48f, .02f, 1),
             new(2.94f, .02f, 1)], new Rect2(-10, -10, 20, 20), [], roadside, residential.Id, clipSameWay: true);

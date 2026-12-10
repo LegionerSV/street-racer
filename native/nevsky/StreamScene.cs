@@ -9,6 +9,7 @@ internal sealed class StreamScene
     private Texture2D[]? roadTextures;
     private float wetness;
     private float rain;
+    private float windowLight;
     private ShaderMaterial? water;
     private ShaderMaterial? palaceWater;
     private float waterDetail = 1;
@@ -16,6 +17,15 @@ internal sealed class StreamScene
     private float waterSkyEnergy = 1;
 
     internal bool HasPalaceWater => palaceWater != null;
+
+    internal void SetWindowLight(float value)
+    {
+        if (Mathf.IsEqualApprox(windowLight, value)) return;
+        windowLight = value;
+        foreach (var (key, material) in materials)
+            if (key.Surface == MapSurface.FacadeGlass)
+                ((ShaderMaterial)material).SetShaderParameter("night", value);
+    }
 
     internal void SetRiverReflection(Texture2D? texture)
     {
@@ -173,6 +183,12 @@ internal sealed class StreamScene
         {
             var color = data.Colors == null ? layer.Item2 : Colors.White;
             if (surface == MapSurface.TreeGroundShade) mat = GroundShade();
+            else if (surface == MapSurface.FacadeGlass)
+            {
+                var windows = new ShaderMaterial { Shader = GD.Load<Shader>("res://StreetWindow.gdshader") };
+                windows.SetShaderParameter("night", windowLight);
+                mat = windows;
+            }
             else if (surface is MapSurface.Road or MapSurface.Junction) mat = Asphalt(color, data.Colors != null);
             else if (surface == MapSurface.Water) mat = Water(palaceRiver);
             else if (surface is MapSurface.PalacePaving or MapSurface.PalaceQuay or MapSurface.PalaceSlabs)

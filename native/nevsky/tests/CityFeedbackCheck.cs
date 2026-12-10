@@ -32,6 +32,7 @@ public partial class CityFeedbackCheck : Node3D
         builder = new StreetMapBuilder(cache, city);
         CheckObvodnyOverview();
         CheckBorovoyRailings();
+        CheckLigovskyRailSupports();
         CheckBorovayaFuel();
         CheckTunnel();
         CheckTunnelDivider("Большеохтинский", city.ToLocal(59.94275, 30.39769), 23093985, 23093997, clearSpan: true);
@@ -61,6 +62,36 @@ public partial class CityFeedbackCheck : Node3D
             return overview != null && overview.Water.Any(fill => fill.Bounds.HasPoint(point) &&
                 fill.Indices.Chunk(3).Any(triangle => Geometry2D.IsPointInPolygon(point,
                     triangle.Select(index => fill.Vertices[index]).ToArray())));
+        }
+    }
+
+    private void CheckLigovskyRailSupports()
+    {
+        var median = city.ToLocal(59.90232, 30.34028);
+        var blocks = new[] { median, median + Vector3.Forward * 20, median + Vector3.Back * 20 }
+            .Select(GeometryAt).Distinct().ToArray();
+        var supportVertices = blocks.Select(block => block.Surfaces.GetValueOrDefault(MapSurface.BridgeStone))
+            .OfType<SurfaceData>().Sum(stone => stone.Colors == null ? 0 : stone.Vertices.Where((point, index) =>
+                stone.Colors[index] == new Color("#838077") && Horizontal(point - median).LengthSquared() < 15 * 15 &&
+                point.Y > 5 && point.Y < 8.7f).Count());
+        Check(supportVertices >= 8,
+            $"Железнодорожный мост над Лиговским: {supportVertices} вершин опор в разделительной полосе");
+        var embankments = blocks.Select(block => block.Surfaces.GetValueOrDefault(MapSurface.RailEmbankment))
+            .OfType<SurfaceData>().ToArray();
+        var tracks = blocks.SelectMany(block => block.Rails).Where(rail => rail.Id is 23592465 or 128393669)
+            .DistinctBy(rail => rail.Id).ToArray();
+        var closed = tracks.Sum(rail => (Closed(rail.Points[0], rail.Points[1]) ? 1 : 0) +
+            (Closed(rail.Points[^1], rail.Points[^2]) ? 1 : 0));
+        Check(closed == 4, $"Железнодорожный мост над Лиговским: {closed}/4 стыков настила с насыпью закрыты по высоте");
+
+        bool Closed(float[] end, float[] next)
+        {
+            var center = CityData.Point(end);
+            var axis = Horizontal(CityData.Point(next) - center).Normalized();
+            var faces = embankments.SelectMany(mesh => mesh.Vertices.Where((point, index) =>
+                Math.Abs(Horizontal(point - center).Dot(axis)) < .42f && Horizontal(point - center).LengthSquared() < 12 * 12 &&
+                Math.Abs(Horizontal(mesh.Normals[index]).Dot(axis)) > .78f)).ToArray();
+            return faces.Any(point => point.Y > center.Y - .3f) && faces.Any(point => point.Y < center.Y - 2);
         }
     }
 

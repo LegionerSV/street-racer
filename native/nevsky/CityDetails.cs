@@ -36,7 +36,15 @@ internal sealed class CityDecoration
     private readonly Material steel;
     private readonly Material stone;
     private readonly Material concrete;
-    private readonly StandardMaterial3D lamp = new() { AlbedoColor = new Color("#b0aaa0"), Roughness = .72f, Emission = new Color("#ffe2a2") };
+    private readonly StandardMaterial3D lamp = new()
+    {
+        AlbedoColor = new Color("#b0aaa0"), Roughness = .72f, Emission = new Color("#ffe2a2"), EmissionEnergyMultiplier = 2.1f
+    };
+    private readonly StandardMaterial3D bridgeLampGlass = new()
+    {
+        VertexColorUseAsAlbedo = true, VertexColorIsSrgb = true, Roughness = .20f, Metallic = .25f,
+        Emission = new Color("#ffe2a2"), EmissionEnergyMultiplier = 1.65f
+    };
     private readonly HashSet<string> broken = new();
     private readonly Dictionary<Material, BoxMesh> boxes = new();
     private readonly Dictionary<BridgeLamp, ArrayMesh> bridgeLamps = new();
@@ -46,7 +54,14 @@ internal sealed class CityDecoration
     private ArrayMesh? lampPole;
     private ArrayMesh? crossingSign;
     private readonly Action<StreetProp, Node3D> attachDebrisVisual;
-    internal bool Night { set => lamp.EmissionEnabled = value; }
+    internal bool Night
+    {
+        set
+        {
+            if (lamp.EmissionEnabled == value) return;
+            lamp.EmissionEnabled = bridgeLampGlass.EmissionEnabled = value;
+        }
+    }
 
     internal CityDecoration(StreamMaterials? materials = null)
     {
@@ -201,7 +216,7 @@ internal sealed class CityDecoration
         mesh = StreamScene.UploadSurface(metal.Finish());
         StreamScene.UploadSurface(glass.Finish(), mesh);
         mesh.SurfaceSetMaterial(0, LampMaterial(.88f, 0));
-        mesh.SurfaceSetMaterial(1, LampMaterial(.20f, .25f));
+        mesh.SurfaceSetMaterial(1, bridgeLampGlass);
         bridgeLamps.Add(model, mesh);
         return mesh;
 

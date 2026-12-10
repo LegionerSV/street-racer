@@ -56,7 +56,9 @@ public partial class StreetGame
     private int trafficSequence = 10;
     private TrafficTurns trafficTurns = null!;
     private int trafficNetworkVersion;
-    private readonly Dictionary<long, (int Occupant, float Until)> junctions = new();
+    private sealed record JunctionPass(Driver Driver, RoadInfo Approach, RoadInfo Exit, int Lane,
+        TrafficFootprint[] Movement, float ClearAt, float RetryAt);
+    private readonly Dictionary<long, List<JunctionPass>> junctions = new();
     private readonly DriveAudioState cityEngine = new();
     private StreetDriveAudio? driveAudio;
     private RailTraffic? trains;
@@ -158,7 +160,7 @@ public partial class StreetGame
         trains?.Step(dt, player.Position, View.GetNode<Camera3D>("Chase"));
         if (visualDisplay)
             stream?.UpdateLighting(player.Position, seconds, CityWeather.At(seconds, hour, weather).Daylight,
-                quality < 2, -player.GlobalBasis.Z, dt);
+                true, previousTrafficCamera, dt, mobile: quality == 3);
         if (seconds - lastSystems < .10f) return;
         lastSystems = seconds;
         AdjustWeather();
@@ -182,6 +184,7 @@ public partial class StreetGame
         var p = car!.Position;
         var playerHeading = (-car.Basis.Z with { Y = 0 }).Normalized();
         var playerSpeed = (car.LinearVelocity with { Y = 0 }).Length();
+        var night = visualDisplay && CityWeather.At(seconds, hour, weather).Daylight < .52f;
         UpdateTrafficView(p, dt);
         var capacity = TrafficFlow.Budget(1000000, density, quality == 3);
         if (seconds >= nextSpawn && traffic.Count < capacity)
@@ -205,6 +208,7 @@ public partial class StreetGame
                 trafficBins[key] = bin = emptyTrafficBins.TryPop(out var empty) ? empty : [];
             bin.Add(driver);
         }
+        PruneJunctionPasses();
         for (int i = traffic.Count - 1; i >= 0; i--)
         {
             var t = traffic[i];
@@ -213,7 +217,7 @@ public partial class StreetGame
             if (relative.LengthSquared() > (quality == 3 ? 365 * 365 : 500 * 500) ||
                 t.Vehicle == null && relative.Dot(playerHeading) < (quality == 3 ? -190 : -245) ||
                 i >= capacity && t.Vehicle?.Visible != true)
-            { ReleaseTrafficBody(t); traffic.RemoveAt(i); continue; }
+            { RemoveTrafficDriverAt(i); continue; }
             var wantsBody = t.Vehicle != null || WantsTrafficBody(t.Point, p, playerHeading, playerSpeed, false);
             if (!wantsBody && seconds - t.LastTick < .10f) continue;
             if (t.Vehicle is { VisualOnly: true } && relative.LengthSquared() > 120 * 120 && seconds - t.LastTick < .031f)
@@ -221,7 +225,7 @@ public partial class StreetGame
             var step = Mathf.Clamp(seconds - t.LastTick, dt, .15f);
             t.LastTick = seconds;
             var remaining = t.Path.Length - t.Travel;
-            var stop = TrafficFlow.StopAtSignal(t.Travel, t.Path.Length, t.Road.Signal, seconds);
+            var stop = JunctionSignalLimit(t);
             t.StopReason = float.IsFinite(stop) ? "светофор" : null;
             EnsureGuide(t);
             var frame = t.Guide!.Sample(t.Travel + t.GuideOffset);
@@ -229,7 +233,7 @@ public partial class StreetGame
             {
                 if (remaining < 4 && t.Vehicle?.Visible != true && t.Road.Next.Length == 0 &&
                     (stream!.IsReady(CityData.Point(t.Road.Points[^1])) || !stream.InBounds(CityData.Point(t.Road.Points[^1]))))
-                { ReleaseTrafficBody(t); traffic.RemoveAt(i); continue; }
+                { RemoveTrafficDriverAt(i); continue; }
                 stop = Math.Min(stop, Math.Max(t.Travel, t.Path.Length - 3));
                 t.StopReason ??= t.Road.Next.Length == 0 ? "нет продолжения в графе" : "продолжение не загружено";
             }
@@ -315,17 +319,14 @@ public partial class StreetGame
             if (t.Next?.Shared == true && traffic.Any(other => other != t && other.Road.Way == t.Next.Way &&
                 other.Forward.Dot(frame.Forward) < 0))
                 stop = Math.Min(stop, Math.Max(t.Travel, t.Path.Length - 5));
-            if (t.Road.To != 0 && t.JunctionSize > 2 &&
-                remaining < Mathf.Min(65, Mathf.Max(22, t.Speed * t.Speed / 7 + 12)))
+            if (t.Road.To != 0 && (t.Road.Signal >= 0 || t.JunctionSize > 2) && t.Next != null &&
+                remaining < Mathf.Min(50, Mathf.Max(18, t.Speed * t.Speed / 12 + 8)))
             {
-                var reserved = junctions.TryGetValue(t.Road.To, out var claim) && claim.Until > seconds && claim.Occupant != t.Id;
-                var playerInJunction = CityData.Point(t.Road.Points[^1]).DistanceSquaredTo(p) < 81;
-                if (reserved || playerInJunction) stop = Math.Min(stop, Math.Max(t.Travel, t.Path.Length - 5));
-                if (reserved || playerInJunction) t.StopReason ??= playerInJunction ? "игрок на перекрёстке" : "занят перекрёсток";
-                yielding |= playerInJunction;
-                if (!reserved && !playerInJunction && float.IsPositiveInfinity(stop) && gap > 12 && conflict >= remaining)
+                var limit = JunctionLimit(t, gap, conflict, remaining, stop, playerMotion);
+                if (limit != null)
                 {
-                    junctions[t.Road.To] = (t.Id, seconds + 4);
+                    stop = Mathf.Min(stop, Mathf.Max(t.Travel, t.Path.Length - 5));
+                    t.StopReason ??= limit;
                 }
             }
             desired = Mathf.Min(desired, approachSpeed);
@@ -379,6 +380,7 @@ public partial class StreetGame
                 advance >= 0 && (t.Speed < wasMoving - .015f || desired < .2f), turnDirection, seconds, yielding: yielding && advance >= 0,
                 steer: laneMotion.Steering(t.Appearance.Spec.Wheelbase, roadCurvature),
                 collidable: relative.LengthSquared() < 74 * 74 || race != null || t.Vehicle.ReactingToImpact);
+            t.Vehicle.SetHeadlights(visualDisplay && (night || t.Road.Tunnel));
             if (!t.Vehicle.Visible) ReleaseTrafficBody(t);
 
             void Sense(TrafficMotion other, bool player, float length)
@@ -458,14 +460,96 @@ public partial class StreetGame
             }
         }
 
-        void NearbyTraffic(Vector3 point)
+    }
+
+    private void NearbyTraffic(Vector3 point)
+    {
+        trafficNeighbors.Clear();
+        var cell = TrafficCell(point);
+        for (int x = -1; x <= 1; x++)
+        for (int z = -1; z <= 1; z++)
+            if (trafficBins.TryGetValue(cell + new Vector2I(x, z), out var near))
+                trafficNeighbors.AddRange(near);
+    }
+
+    private float JunctionSignalLimit(Driver driver)
+    {
+        var stop = TrafficFlow.StopAtSignal(driver.Travel, driver.Path.Length, driver.Road.Signal, seconds);
+        if (float.IsFinite(stop) && driver.Travel > driver.Path.Length - 5 &&
+            junctions.TryGetValue(driver.Road.To, out var passes) &&
+            passes.Any(pass => pass.Driver == driver && pass.Approach == driver.Road))
+            return float.PositiveInfinity;
+        return stop;
+    }
+
+    private string? JunctionLimit(Driver driver, float gap, float conflict, float remaining, float stop, TrafficMotion player)
+    {
+        var next = driver.Next!;
+        var (outgoingLane, _, _, _) = TrafficDeparture(driver, next);
+        var approach = driver.Road;
+        var spec = driver.Appearance.Spec;
+        junctions.TryGetValue(approach.To, out var passes);
+        if (passes?.Any(pass => pass.Driver == driver) == true || !float.IsPositiveInfinity(stop)) return null;
+
+        var length = Mathf.Min(next.TrafficPath.Length, Mathf.Max(approach.Width, next.Width) * .5f + spec.Length + 4);
+        NearbyTraffic(CityData.Point(next.Points[0]));
+        var departure = next.TrafficPath.Sample(length * .5f);
+        var exitLane = next.LaneOffset(next.TrafficPath, length * .5f, outgoingLane);
+        var exitPoint = departure.Point + departure.Forward.Cross(Vector3.Up) * exitLane;
+        var exitSpace = new TrafficFootprint(exitPoint, departure.Forward, length, spec.Width);
+        if (trafficNeighbors.Any(other => other != driver && other.Observed.Speed < 2.5f &&
+            (other.Road.Id == next.Id || other.Observed.Forward.Dot(departure.Forward) > .72f) &&
+            TrafficFlow.Overlaps(exitSpace, Footprint(other))))
+            return "нет места за перекрёстком";
+
+        if (remaining > 11 && junctions.Count == 0) return null;
+        var movement = new TrafficFootprint[5];
+        var guideEnd = driver.GuideOffset + driver.Path.Length;
+        for (var i = 0; i < movement.Length; i++)
         {
-            trafficNeighbors.Clear();
-            var cell = TrafficCell(point);
-            for (int x = -1; x <= 1; x++)
-            for (int z = -1; z <= 1; z++)
-                if (trafficBins.TryGetValue(cell + new Vector2I(x, z), out var near))
-                    trafficNeighbors.AddRange(near);
+            var station = Mathf.Lerp(-5, length, i / (float)(movement.Length - 1));
+            var frame = driver.Guide!.Sample(guideEnd + station);
+            var offset = Mathf.Lerp(driver.Offset, exitLane, Mathf.Clamp((station + 5) / (length + 5), 0, 1));
+            movement[i] = new TrafficFootprint(frame.Point + frame.Forward.Cross(Vector3.Up) * offset,
+                frame.Forward, spec.Length, spec.Width);
+        }
+        if (TrafficFlow.MovementsConflict(movement, new TrafficFootprint(player.Point, player.Forward, 4.3f, 1.88f)))
+            return "игрок на перекрёстке";
+        foreach (var activePasses in junctions.Values)
+        foreach (var pass in activePasses)
+        {
+            if (pass.Driver == driver) continue;
+            if (pass.Exit.Id == next.Id && pass.Lane == outgoingLane ||
+                pass.Movement.Any(footprint => TrafficFlow.MovementsConflict(movement, footprint)))
+                return "занят перекрёсток";
+        }
+
+        if (remaining > 11 || gap < remaining + 2 || conflict < Mathf.Max(0, remaining - 6))
+            return null;
+        if (passes == null) junctions[approach.To] = passes = [];
+        passes.Add(new JunctionPass(driver, approach, next, outgoingLane, movement,
+            driver.DistanceDriven + remaining + length, seconds + 2.5f));
+        return null;
+    }
+
+    private void RemoveTrafficDriverAt(int index)
+    {
+        var driver = traffic[index];
+        foreach (var passes in junctions.Values)
+            passes.RemoveAll(pass => pass.Driver == driver);
+        ReleaseTrafficBody(driver);
+        traffic.RemoveAt(index);
+    }
+
+    private void PruneJunctionPasses()
+    {
+        foreach (var (node, passes) in junctions)
+        {
+            passes.RemoveAll(pass => pass.Driver.DistanceDriven >= pass.ClearAt ||
+                pass.Driver.Road == pass.Approach && pass.Driver.Travel <= pass.Driver.Path.Length - 5 &&
+                (seconds >= pass.RetryAt || pass.Driver.Next != pass.Exit ||
+                    float.IsFinite(TrafficFlow.StopAtSignal(pass.Driver.Travel, pass.Driver.Path.Length, pass.Approach.Signal, seconds))));
+            if (passes.Count == 0) junctions.Remove(node);
         }
     }
 
@@ -561,27 +645,35 @@ public partial class StreetGame
         if (driver.Travel >= stop) driver.Speed = 0;
     }
 
+    private static (int EffectiveLane, int HomeLane, bool Taper, bool EndPass) TrafficDeparture(Driver driver, RoadInfo next)
+    {
+        var passing = driver.Maneuver.Lane;
+        if (next.ContinuesTaper(driver.Road))
+        {
+            var lane = next.ContinuingLane(driver.Road, driver.Path, next.TrafficPath, passing ?? driver.Lane);
+            return (lane, lane, true, passing.HasValue);
+        }
+        if (driver.Exit is { Turn: not StreetMapBuilder.LaneTurn.Through } crossing)
+        {
+            var lane = crossing.DepartureLane(passing ?? driver.Lane);
+            return (lane, lane, false, true);
+        }
+        var home = Math.Clamp(driver.Lane, 0, Math.Max(0, next.Offsets.Length - 1));
+        if (passing is { } candidate && candidate < next.Offsets.Length && !next.Bridge && !next.Tunnel)
+            return (candidate, home, false, false);
+        return (home, home, false, passing.HasValue);
+    }
+
     private void CrossTrafficEdge(Driver driver, RoadInfo next)
     {
         var path = next.TrafficPath;
         var previous = driver.Road;
-        var taper = next.ContinuesTaper(previous);
-        var lane = next.ContinuingLane(previous, driver.Path, path, driver.Maneuver.Lane ?? driver.Lane);
-        if (driver.Maneuver.Lane is { } passing &&
-            (passing >= next.Offsets.Length || next.Bridge || next.Tunnel || taper))
-            driver.Maneuver.Cancel(seconds);
+        var (_, home, taper, endPass) = TrafficDeparture(driver, next);
+        if (endPass) driver.Maneuver.Cancel(seconds);
         var station = Mathf.Max(0, driver.Travel - driver.Path.Length);
+        driver.Lane = home;
         if (taper)
-        {
-            driver.Lane = lane;
-            driver.LaneChange = driver.LaneChange.CrossTaper(previous, driver.Path, next, path, station, lane, driver.Speed);
-        }
-        else if (driver.Exit is { } crossing && crossing.Turn != StreetMapBuilder.LaneTurn.Through)
-        {
-            driver.Maneuver.Cancel(seconds);
-            driver.Lane = crossing.DepartureLane(lane);
-        }
-        else driver.Lane = Math.Clamp(driver.Lane, 0, Math.Max(0, next.Offsets.Length - 1));
+            driver.LaneChange = driver.LaneChange.CrossTaper(previous, driver.Path, next, path, station, home, driver.Speed);
         driver.Travel = station;
         driver.Previous = previous;
         driver.Road = next;

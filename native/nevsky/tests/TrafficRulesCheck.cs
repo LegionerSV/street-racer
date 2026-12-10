@@ -62,6 +62,8 @@ public partial class TrafficRulesCheck : Node
             "Отмена снимает выбор полосы при исчезновении продолжения");
         Check(StreetGame.CheckTrafficGraph(),
             "При подгрузке перекрёстка водитель сохраняет выбранный выезд и обновляет число доступных направлений");
+        Check(StreetGame.CheckJunctionClearance(),
+            "Пропуск учитывает свободную полосу и занятый выезд, сохраняется при смене фазы после стоп-линии и снимается при удалении машины");
         var (courtyard, rightLane, leftLane) = StreetGame.CheckTrafficApproach();
         Check(courtyard is > 0 and <= 24, $"При наличии улицы въезд во двор редок: {courtyard} из 4000");
         Check(rightLane, "Слева перед перекрёстком можно ехать прямо или налево, а со средней полосы нельзя повернуть направо");

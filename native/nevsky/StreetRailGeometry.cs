@@ -52,6 +52,7 @@ internal sealed partial class StreetMapBuilder
             var points = new List<Vector3>();
             var bridge = way.Tag("bridge") is not ("" or "no");
             var finlandBridge = bridge && way.Tag("wikidata") == "Q3562936";
+            List<float>? deckStations = bridge && !finlandBridge ? [0] : null;
             var bridgeLength = bridge ? nodes.Zip(nodes.Skip(1),
                 (a, b) => Flat(a.Position).DistanceTo(Flat(b.Position))).Sum() : 0;
             var firstBank = bridge ? ground(nodes[0].Position).Y : 0;
@@ -84,7 +85,6 @@ internal sealed partial class StreetMapBuilder
                     if (bridge && !sharedTramDeck)
                     {
                         DrawDeck(prev, sample, railHalfWidth + 1.25f, from, to, finlandBridge ? bridgeLength : 0);
-                        if (!finlandBridge) DrawSupports(prev, sample, railHalfWidth + 1.25f, from, to, bridgeLength);
                     }
                     else if (tram && !bridge && !sharedTramDeck)
                     {
@@ -96,8 +96,15 @@ internal sealed partial class StreetMapBuilder
                             sample + baseOffset + side, sample + baseOffset - side, block);
                     }
                     else if (!tram)
-                        DrawEmbankment(prev, sample, normalA.Lerp(normalB, (j - 1f) / count), normalA.Lerp(normalB, j / (float)count),
-                            railHalfWidth + .5f);
+                    {
+                        var start = (j - 1f) / count;
+                        var end = j / (float)count;
+                        var startApproach = ApproachDistance(start);
+                        var endApproach = ApproachDistance(end);
+                        DrawEmbankment(prev, sample, normalA.Lerp(normalB, start), normalA.Lerp(normalB, end),
+                            railHalfWidth + .5f, startApproach, endApproach);
+                    }
+                    deckStations?.Add(to);
                 }
                 station += length;
                 if (tram && b.TramStop) stops.Add(points.Count - 1);
@@ -113,14 +120,18 @@ internal sealed partial class StreetMapBuilder
                         if (!bridge) return p with { Y = terrain(p) + .115f };
                     }
                     if (bridgeLength > .05f) p.Y = Mathf.Lerp(firstBank, lastBank, (station + t * length) / bridgeLength);
-                    var approach = Math.Min(distances.GetValueOrDefault(a.Id, float.PositiveInfinity) + t * length,
-                        distances.GetValueOrDefault(b.Id, float.PositiveInfinity) + (1 - t) * length);
-                    p.Y += (bridge ? 5 : 5 * Smoother(1 - approach / 350)) + .16f;
+                    p.Y += (bridge ? 5 : 5 * Smoother(1 - ApproachDistance(t) / 350)) + .16f;
                     return p;
                 }
+
+                float ApproachDistance(float fraction) =>
+                    Math.Min(distances.GetValueOrDefault(a.Id, float.PositiveInfinity) + fraction * length,
+                        distances.GetValueOrDefault(b.Id, float.PositiveInfinity) + (1 - fraction) * length);
             }
             if (points.Count >= 2)
             {
+                if (deckStations != null)
+                    DrawSupports(points, deckStations, railHalfWidth + 1.25f, tram);
                 var data = points.Select(ArrayPoint).ToArray();
                 var path = tram && stops.Count > 0 ? new TravelPath(data) : null;
                 var oneWay = way.Tag("oneway") switch { "yes" or "1" or "true" => 1, "-1" => -1, _ => 0 };
@@ -186,7 +197,8 @@ internal sealed partial class StreetMapBuilder
         }
         return tracks.ToArray();
 
-        void DrawEmbankment(Vector3 a, Vector3 b, Vector3 normalA, Vector3 normalB, float width)
+        void DrawEmbankment(Vector3 a, Vector3 b, Vector3 normalA, Vector3 normalB, float width,
+            float startApproach, float endApproach)
         {
             var middle = a.Lerp(b, .5f);
             if (!new Rect2(Flat(a), Vector2.Zero).Expand(Flat(b)).Grow(13).Intersects(block)) return;
@@ -196,8 +208,10 @@ internal sealed partial class StreetMapBuilder
             var length = Flat(a).DistanceTo(Flat(b));
             var mesh = meshes[MapSurface.RailEmbankment];
             var halfWidth = Math.Max(2.1f, width);
+            var landing = Math.Min(startApproach, endApproach) < 24;
+            var clearance = halfWidth + (landing ? .48f : Math.Min(9, depth * 1.7f));
             foreach (var (from, to) in roads.FreeSpans(a with { Y = terrain(a) }, b with { Y = terrain(b) },
-                margin: halfWidth + Math.Min(9, depth * 1.7f)))
+                margin: clearance))
             {
                 var u = Flat(a).DistanceTo(Flat(from)) / length;
                 var v = Flat(a).DistanceTo(Flat(to)) / length;
@@ -212,8 +226,10 @@ internal sealed partial class StreetMapBuilder
                 mesh.Paint(new Color("#62674e"));
                 mesh.ClipQuad(footLeft, topLeft, topRight, footRight, block);
                 mesh.ClipQuad(topFarLeft, footFarLeft, footFarRight, topFarRight, block);
-                if (u > .01f) mesh.ClipPolygon([footFarLeft, footLeft, topLeft, topFarLeft], block, top: false);
-                if (v < .99f) mesh.ClipPolygon([footRight, footFarRight, topFarRight, topRight], block, top: false);
+                if (u > .01f || startApproach < .01f)
+                    mesh.ClipPolygon([footFarLeft, footLeft, topLeft, topFarLeft], block, top: false);
+                if (v < .99f || endApproach < .01f)
+                    mesh.ClipPolygon([footRight, footFarRight, topFarRight, topRight], block, top: false);
             }
 
             (Vector3 Top, Vector3 Foot) Section(Vector3 point, Vector3 normal)
@@ -221,39 +237,68 @@ internal sealed partial class StreetMapBuilder
                 var top = point + normal * halfWidth + Vector3.Down * .115f;
                 var spread = Math.Clamp((top.Y - terrain(top)) * 1.7f, .1f, 9);
                 var foot = top + normal * spread;
+                if (landing)
+                {
+                    var inner = top with { Y = terrain(top) };
+                    var outer = foot with { Y = terrain(foot) };
+                    foot = inner + normal * .03f;
+                    foreach (var (begin, end) in roads.FreeSpans(inner, outer, margin: .48f, minLength: .02f))
+                    {
+                        if (Flat(begin).DistanceSquaredTo(Flat(inner)) < .01f) foot = end;
+                        break;
+                    }
+                }
                 foot.Y = Math.Min(top.Y, terrain(foot)) - .25f;
                 return (top, foot);
             }
         }
 
-        void DrawSupports(Vector3 a, Vector3 b, float width, float from, float to, float total)
+        void DrawSupports(List<Vector3> deck, List<float> stations, float width, bool tram)
         {
+            var length = stations[^1];
+            if (length < 3) return;
             SupportAt(1.25f, abutment: true);
-            SupportAt(total - 1.25f, abutment: true);
-            var firstPier = 15 + Math.Max(0, Mathf.Ceil((from - 15) / 30)) * 30;
-            for (var station = firstPier; total >= 42 && station < Math.Min(to, total - 8); station += 30)
-                SupportAt(station, abutment: false);
-
-            void SupportAt(float station, bool abutment)
+            SupportAt(length - 1.25f, abutment: true);
+            var spans = Mathf.CeilToInt(length / 29);
+            var spacing = length / spans;
+            var last = 0f;
+            for (var slot = 1; slot < spans; slot++)
             {
-                if (station < from || station >= to) return;
-                var center = a.Lerp(b, (station - from) / (to - from));
-                if (!Own(block, center)) return;
-                var top = center.Y - .79f;
+                var target = slot * spacing;
+                for (var shift = 0; shift <= 11; shift++)
+                {
+                    if (TryPier(target + shift) || shift != 0 && TryPier(target - shift)) break;
+                }
+            }
+
+            bool TryPier(float station)
+            {
+                if (station - last < 8 || station > length - 8 || !SupportAt(station, abutment: false)) return false;
+                last = station;
+                return true;
+            }
+
+            bool SupportAt(float station, bool abutment)
+            {
+                var index = stations.BinarySearch(station);
+                var end = Math.Clamp(index >= 0 ? index : ~index, 1, stations.Count - 1);
+                var a = deck[end - 1];
+                var b = deck[end];
+                var center = a.Lerp(b, (station - stations[end - 1]) / (stations[end] - stations[end - 1]));
+                var along = ((b - a) with { Y = 0 }).Normalized();
+                if (tram && tramSurface(center, true, along, 12).HasValue) return false;
+                var top = center.Y - .68f;
                 var bottom = terrain(center) - .45f;
                 if (waterLevel(center) is { } level) bottom = Math.Min(bottom, level - 3);
-                if (top - bottom < 1.2f || roads.At(center).Any(road =>
-                {
-                    if (road.Tunnel && !road.OpenCut) return false;
-                    var nearest = road.Nearest(center);
-                    return nearest.Y >= bottom - .5f && nearest.Y < top + 1 &&
-                        Flat(nearest - center).Length() < road.HalfWidth + (abutment ? width : 1.3f) + 1.5f;
-                })) return;
+                var halfDepth = abutment ? .8f : .52f;
+                var halfBreadth = abutment ? width : width * .74f;
+                if (top - bottom < 1.2f || roads.PierBlocksRoad(center, along, halfDepth, halfBreadth, bottom, top))
+                    return false;
+                if (!Own(block, center)) return true;
                 var stone = meshes[MapSurface.BridgeStone];
                 stone.Paint(new Color("#838077"));
-                var along = new Vector3(b.X - a.X, 0, b.Z - a.Z).Normalized();
-                stone.Box(center with { Y = bottom }, along * (abutment ? .8f : .65f),
-                    Lateral(a, b) * (abutment ? width : width * .8f), top - bottom);
+                stone.Box(center with { Y = bottom }, along * halfDepth, Lateral(a, b) * halfBreadth, top - bottom);
+                return true;
             }
         }
 
